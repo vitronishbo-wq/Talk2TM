@@ -9,7 +9,13 @@
  * 5. Zero armazenamento em Base64/texto simples de PIN ou credencial Auth.
  */
 
-import { PhoneDirectoryEntry, UsernameDirectoryEntry, UserProfile, UserAccount } from './types';
+import {
+  LoginDirectoryEntry,
+  PhoneDirectoryEntry,
+  UsernameDirectoryEntry,
+  UserProfile,
+  UserAccount,
+} from './types';
 import {
   getFirebaseDB,
   getFirebaseAuth,
@@ -21,6 +27,7 @@ import {
   signInWithEmailAndPassword,
   signOut,
   updateProfile,
+  updatePassword,
   sendEmailVerification,
   applyActionCode,
   sendPasswordResetEmail,
@@ -50,7 +57,10 @@ import {
 } from './utils/phone';
 import { t } from './i18n';
 import { checkAccountCreationThrottle, recordAccountCreationAttempt } from './safety';
-import { clearAccountScopedIndexedDBData } from './storage/indexeddb';
+import {
+  clearAccountScopedIndexedDBData,
+  getLocalConversationsForUser,
+} from './storage/indexeddb';
 import { deleteDatingPhotoFromStorage } from './media/photo';
 
 const LOCAL_IDENTITY_V1_KEY = 'talk2tm_identity_v1';
@@ -82,6 +92,15 @@ export interface LocalIdentity {
   internalSecret?: string;
   phoneHash?: string;
   phoneMasked?: string;
+  /** Sal por conta (hex) usado na derivação da credencial Auth portável e do diretório cego. */
+  accountSalt?: string;
+  /** Indica se a conta já usa credencial portável derivada de PIN+accountSalt e índice loginDirectory v2. */
+  portableAuthSynced?: boolean;
+  /** Pendente de sincronização com Firebase Auth / loginDirectory após troca offline de PIN. */
+  pendingAuthSync?: boolean;
+  /** Telefone E.164 selado localmente por AES-GCM com a chave do cofre (nunca em texto puro no localStorage). */
+  vaultPhoneIv?: string;
+  vaultPhoneCiphertext?: string;
   pinLength?: number;
   pinSalt?: string;
   pinFastHash?: string;
@@ -150,6 +169,14 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /**
@@ -313,6 +340,288 @@ export async function unsealAuthSecretWithPin(
   throw new Error(t('err.localCredentialUnavailable'));
 }
 
+export async function sealPhoneForVault(
+  e164Phone: string,
+  pin: string,
+  pinSalt: string
+): Promise<{ vaultPhoneIv: string; vaultPhoneCiphertext: string } | null> {
+  const cleanPhone = (e164Phone || '').trim();
+  if (!cleanPhone || !pinSalt) return null;
+  const iv = getRandomBytes(12);
+  const aesKey = await deriveVaultAesKey(pin, pinSalt);
+  const encrypted = await getWebCrypto().subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    aesKey,
+    toArrayBuffer(new TextEncoder().encode(cleanPhone))
+  );
+  return {
+    vaultPhoneIv: bytesToHex(iv),
+    vaultPhoneCiphertext: bytesToHex(new Uint8Array(encrypted)),
+  };
+}
+
+export async function unsealPhoneFromVault(
+  identity: Pick<LocalIdentity, 'pinSalt' | 'vaultPhoneIv' | 'vaultPhoneCiphertext'>,
+  pin: string
+): Promise<string | null> {
+  if (!identity.pinSalt || !identity.vaultPhoneIv || !identity.vaultPhoneCiphertext || !pin) {
+    return null;
+  }
+  try {
+    const aesKey = await deriveVaultAesKey(pin, identity.pinSalt);
+    const decrypted = await getWebCrypto().subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(identity.vaultPhoneIv)) },
+      aesKey,
+      toArrayBuffer(hexToBytes(identity.vaultPhoneCiphertext))
+    );
+    const value = new TextDecoder().decode(decrypted).trim();
+    return value.startsWith('+') ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export type LoginIdentifierKind = 'email' | 'phone' | 'username';
+
+export type ParsedLoginIdentifier =
+  | {
+      valid: true;
+      kind: LoginIdentifierKind;
+      normalized: string;
+      lookupTag: string;
+    }
+  | {
+      valid: false;
+      error: string;
+    };
+
+/**
+ * Deteta e normaliza o identificador único de entrada (Telefone E.164, @utilizador ou E-mail).
+ */
+export function parseLoginIdentifier(raw: string): ParsedLoginIdentifier {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, error: t('login.errIdentifierRequired') };
+  }
+
+  if (trimmed.startsWith('@')) {
+    const uCheck = validateUsername(trimmed.slice(1));
+    if (!uCheck.valid) {
+      return { valid: false, error: t('login.errInvalidIdentifier') };
+    }
+    return {
+      valid: true,
+      kind: 'username',
+      normalized: uCheck.usernameLower,
+      lookupTag: `username:${uCheck.usernameLower}`,
+    };
+  }
+
+  if (trimmed.includes('@')) {
+    const emailCheck = validateAccountEmail(trimmed);
+    if (!emailCheck.valid || !emailCheck.email) {
+      return { valid: false, error: emailCheck.error || t('login.errInvalidIdentifier') };
+    }
+    return {
+      valid: true,
+      kind: 'email',
+      normalized: emailCheck.email,
+      lookupTag: `email:${emailCheck.email}`,
+    };
+  }
+
+  if (trimmed.startsWith('+') || /^[\d\s().-]+$/.test(trimmed)) {
+    const phoneCheck = normalizePhoneNumber(trimmed);
+    if (!phoneCheck.valid || !phoneCheck.e164) {
+      return { valid: false, error: phoneCheck.error || t('login.errInvalidIdentifier') };
+    }
+    return {
+      valid: true,
+      kind: 'phone',
+      normalized: phoneCheck.e164,
+      lookupTag: `phone:${phoneCheck.e164}`,
+    };
+  }
+
+  const userCheck = validateUsername(trimmed);
+  if (userCheck.valid) {
+    return {
+      valid: true,
+      kind: 'username',
+      normalized: userCheck.usernameLower,
+      lookupTag: `username:${userCheck.usernameLower}`,
+    };
+  }
+
+  return { valid: false, error: t('login.errInvalidIdentifier') };
+}
+
+/**
+ * Deriva o ID de pesquisa cego (SHA-256 hex) usado como chave em /loginDirectory/{lookupId}.
+ */
+export async function buildLoginLookupId(lookupTag: string): Promise<string> {
+  const webCrypto = getWebCrypto();
+  const payload = new TextEncoder().encode(`talk2tm:login-id:v2:${lookupTag}`);
+  const digest = await webCrypto.subtle.digest('SHA-256', toArrayBuffer(payload));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/**
+ * Deriva a credencial Firebase Auth portável (32 bytes Base64URL) a partir de PIN + sal por conta.
+ * O PIN puro nunca é enviado como senha ao Firebase Auth.
+ */
+export async function derivePortableAuthCredential(pin: string, accountSalt: string): Promise<string> {
+  const cleanPin = (pin || '').trim();
+  const cleanSalt = (accountSalt || '').trim();
+  if (!cleanPin || !cleanSalt) {
+    throw new Error(t('err.corruptedCrypto'));
+  }
+  const webCrypto = getWebCrypto();
+  const encoder = new TextEncoder();
+  const baseKey = await webCrypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(encoder.encode(cleanPin)),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await webCrypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: toArrayBuffer(encoder.encode(`talk2tm:auth:v2:${cleanSalt}`)),
+      iterations: 150_000,
+    },
+    baseKey,
+    256
+  );
+  return bytesToBase64Url(new Uint8Array(bits));
+}
+
+async function deriveLoginDirectoryAesKey(
+  pin: string,
+  lookupTag: string,
+  accountSalt: string
+): Promise<CryptoKey> {
+  const webCrypto = getWebCrypto();
+  const encoder = new TextEncoder();
+  const baseKey = await webCrypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(encoder.encode(`${pin.trim()}:${lookupTag}`)),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return await webCrypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: toArrayBuffer(encoder.encode(`talk2tm:dir:v2:${accountSalt}`)),
+      iterations: 150_000,
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function sealLoginDirectoryEntry(params: {
+  uid: string;
+  email: string;
+  pin: string;
+  lookupTag: string;
+  accountSalt: string;
+  updatedAt?: string;
+}): Promise<LoginDirectoryEntry> {
+  const lookupId = await buildLoginLookupId(params.lookupTag);
+  const iv = getRandomBytes(12);
+  const aesKey = await deriveLoginDirectoryAesKey(params.pin, params.lookupTag, params.accountSalt);
+  const payload = JSON.stringify({ e: params.email.trim().toLowerCase() });
+  const encrypted = await getWebCrypto().subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    aesKey,
+    toArrayBuffer(new TextEncoder().encode(payload))
+  );
+  return {
+    lookupId,
+    uid: params.uid,
+    salt: params.accountSalt,
+    iv: bytesToHex(iv),
+    ciphertext: bytesToHex(new Uint8Array(encrypted)),
+    v: 2,
+    updatedAt: params.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function unsealLoginDirectoryEmail(
+  entry: LoginDirectoryEntry,
+  pin: string,
+  lookupTag: string
+): Promise<string> {
+  if (!entry || entry.v !== 2 || !entry.salt || !entry.iv || !entry.ciphertext) {
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+  try {
+    const aesKey = await deriveLoginDirectoryAesKey(pin, lookupTag, entry.salt);
+    const decrypted = await getWebCrypto().subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(entry.iv)) },
+      aesKey,
+      toArrayBuffer(hexToBytes(entry.ciphertext))
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(decrypted)) as { e?: string };
+    const email = typeof parsed?.e === 'string' ? parsed.e.trim().toLowerCase() : '';
+    if (!email || !email.includes('@')) {
+      throw new Error('invalid_payload');
+    }
+    return email;
+  } catch {
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+}
+
+export async function writeLoginDirectoryEntries(
+  db: NonNullable<ReturnType<typeof getFirebaseDB>>,
+  params: {
+    uid: string;
+    email: string;
+    pin: string;
+    accountSalt: string;
+    usernameLower?: string;
+    e164Phone?: string;
+  }
+): Promise<void> {
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const cleanPin = (params.pin || '').trim();
+  if (!params.uid || !cleanEmail || !cleanPin || !params.accountSalt) return;
+  if (PROTECTED_LEGACY_UIDS.has(params.uid) || cleanEmail.endsWith('@talk2tm.internal')) return;
+
+  const tags: string[] = [`email:${cleanEmail}`];
+  const cleanUsername = (params.usernameLower || '').trim().toLowerCase();
+  if (cleanUsername && /^[a-z0-9._]{3,30}$/.test(cleanUsername)) {
+    tags.push(`username:${cleanUsername}`);
+  }
+  const cleanPhone = (params.e164Phone || '').trim();
+  if (cleanPhone && cleanPhone.startsWith('+')) {
+    tags.push(`phone:${cleanPhone}`);
+  }
+
+  const updatedAt = new Date().toISOString();
+  await Promise.all(
+    tags.map(async (lookupTag) => {
+      const entry = await sealLoginDirectoryEntry({
+        uid: params.uid,
+        email: cleanEmail,
+        pin: cleanPin,
+        lookupTag,
+        accountSalt: params.accountSalt,
+        updatedAt,
+      });
+      await setDoc(doc(db, 'loginDirectory', entry.lookupId), entry);
+    })
+  );
+}
+
 function getStorageOrNull(
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 ): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
@@ -405,6 +714,19 @@ export function upsertLocalIdentity(
           : {}),
         phoneHash: identity.phoneHash,
         phoneMasked: identity.phoneMasked,
+        ...(identity.accountSalt ? { accountSalt: identity.accountSalt } : {}),
+        ...(typeof identity.portableAuthSynced === 'boolean'
+          ? { portableAuthSynced: identity.portableAuthSynced }
+          : {}),
+        ...(typeof identity.pendingAuthSync === 'boolean'
+          ? { pendingAuthSync: identity.pendingAuthSync }
+          : {}),
+        ...(identity.vaultPhoneIv && identity.vaultPhoneCiphertext
+          ? {
+              vaultPhoneIv: identity.vaultPhoneIv,
+              vaultPhoneCiphertext: identity.vaultPhoneCiphertext,
+            }
+          : {}),
         pinLength: identity.pinLength,
         pinSalt: identity.pinSalt,
         pinFastHash: identity.pinFastHash,
@@ -817,8 +1139,10 @@ export async function registerAccountWithEmail(
   const phoneMasked = maskPhoneNumber(e164Phone);
   const cleanEmail = emailCheck.email;
   const talk2tmId = generateTalk2TMId();
-  // Senha interna aleatória de alta entropia — nunca derivada nem igual ao PIN local
-  const authPassword = generateInternalSecret();
+  const cleanPin = params.pin.trim();
+  const accountSalt = bytesToHex(getRandomBytes(16));
+  // Credencial Auth portável derivada com PBKDF2(PIN, sal por conta) — o PIN puro nunca é enviado ao Firebase Auth
+  const authPassword = await derivePortableAuthCredential(cleanPin, accountSalt);
 
   await initFirebase();
   const auth = getFirebaseAuth();
@@ -906,12 +1230,22 @@ export async function registerAccountWithEmail(
     };
     await setDoc(doc(db, 'usernames', usernameCheck.usernameLower), usernameEntry);
 
+    await writeLoginDirectoryEntries(db, {
+      uid: user.uid,
+      email: cleanEmail,
+      pin: cleanPin,
+      accountSalt,
+      usernameLower: usernameCheck.usernameLower,
+      e164Phone,
+    });
+
     // Envia link de ativação da conta (fluxo distinto do link de recuperação)
     await sendEmailVerification(user, {
       url: getAuthActionContinueUrl('verifyEmail'),
     });
 
-    const sealed = await sealAuthSecretWithPin(authPassword, params.pin.trim());
+    const sealed = await sealAuthSecretWithPin(authPassword, cleanPin);
+    const sealedPhone = await sealPhoneForVault(e164Phone, cleanPin, sealed.pinSalt);
     const identity: LocalIdentity = {
       uid: user.uid,
       talk2tmId,
@@ -921,6 +1255,10 @@ export async function registerAccountWithEmail(
       emailVerified: Boolean(user.emailVerified),
       phoneHash,
       phoneMasked,
+      accountSalt,
+      portableAuthSynced: true,
+      pendingAuthSync: false,
+      ...(sealedPhone || {}),
       pinLength: sealed.pinLength,
       pinSalt: sealed.pinSalt,
       pinFastHash: sealed.pinFastHash,
@@ -1075,8 +1413,10 @@ export async function resendEmailActivationLink(): Promise<{
  */
 export async function authenticateVaultIdentity(
   identity: LocalIdentity,
-  pin?: string
+  pin?: string,
+  options?: { persistLocally?: boolean }
 ): Promise<{ user: User | null; displayName: string; identity: LocalIdentity }> {
+  const persistLocally = options?.persistLocally !== false;
   await initFirebase();
   const auth = getFirebaseAuth();
   const db = getFirebaseDB();
@@ -1138,7 +1478,9 @@ export async function authenticateVaultIdentity(
     }
   }
 
-  upsertLocalIdentity(currentIdentity, true);
+  if (persistLocally) {
+    upsertLocalIdentity(currentIdentity, true);
+  }
 
   let latestDisplayName = currentIdentity.displayName;
   if (db && auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
@@ -1157,7 +1499,9 @@ export async function authenticateVaultIdentity(
             displayName: latestDisplayName,
             ...(nextUsername ? { username: nextUsername } : {}),
           };
-          upsertLocalIdentity(currentIdentity, true);
+          if (persistLocally) {
+            upsertLocalIdentity(currentIdentity, true);
+          }
         }
       }
     } catch {
@@ -1168,16 +1512,265 @@ export async function authenticateVaultIdentity(
   return { user: auth.currentUser, displayName: latestDisplayName, identity: currentIdentity };
 }
 
+export interface LoginWithIdentifierParams {
+  identifier: string;
+  pin: string;
+  rememberOnDevice?: boolean;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}
+
+export interface LoginWithIdentifierResult {
+  identity: LocalIdentity;
+  emailVerified: boolean;
+  rememberOnDevice: boolean;
+}
+
+/**
+ * Autentica uma conta existente num aparelho novo (ou sessão temporária) usando
+ * Telefone/Utilizador/E-mail + PIN, consultando o índice cego cifrado loginDirectory.
+ */
+export async function loginWithIdentifierAndPin(
+  params: LoginWithIdentifierParams
+): Promise<LoginWithIdentifierResult> {
+  const { storage } = params;
+  const rememberOnDevice = params.rememberOnDevice !== false;
+
+  const guardStatus = getPinAttemptStatus(Date.now(), storage);
+  if (!guardStatus.allowed) {
+    throw new Error(formatPinLockoutError(guardStatus.remainingMs));
+  }
+
+  const parsed = parseLoginIdentifier(params.identifier);
+  if (!parsed.valid) {
+    throw new Error(parsed.error);
+  }
+
+  const cleanPin = (params.pin || '').trim();
+  if (!/^\d{6,}$/.test(cleanPin)) {
+    throw new Error(t('login.errPinRequired'));
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(t('login.errNetworkRequired'));
+  }
+
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  if (!auth || !db) {
+    throw new Error(t('err.firebaseUnavailable'));
+  }
+
+  const recordFailureAndThrow = (): never => {
+    const failStatus = recordFailedPinAttempt(Date.now(), storage);
+    if (!failStatus.allowed) {
+      throw new Error(formatPinLockoutError(failStatus.remainingMs));
+    }
+    throw new Error(t('login.errInvalidCredentials'));
+  };
+
+  const lookupId = await buildLoginLookupId(parsed.lookupTag);
+  let dirSnap;
+  try {
+    dirSnap = await getDoc(doc(db, 'loginDirectory', lookupId));
+  } catch {
+    throw new Error(t('login.errNetworkRequired'));
+  }
+
+  if (!dirSnap.exists()) {
+    return recordFailureAndThrow();
+  }
+
+  const entry = dirSnap.data() as LoginDirectoryEntry;
+  let email: string;
+  try {
+    email = await unsealLoginDirectoryEmail(entry, cleanPin, parsed.lookupTag);
+  } catch {
+    return recordFailureAndThrow();
+  }
+
+  const authPassword = await derivePortableAuthCredential(cleanPin, entry.salt);
+  let user: User;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email, authPassword);
+    user = cred.user;
+    if (entry.uid && user.uid !== entry.uid) {
+      await signOut(auth).catch(() => {});
+      syncAuthState(null);
+      return recordFailureAndThrow();
+    }
+  } catch (err: any) {
+    if (err?.code === 'auth/too-many-requests') {
+      throw new Error(t('err.tooManyRequests'));
+    }
+    if (err?.code === 'auth/network-request-failed') {
+      throw new Error(t('login.errNetworkRequired'));
+    }
+    return recordFailureAndThrow();
+  }
+
+  resetPinAttemptGuard(storage);
+  syncAuthState(user);
+  await user.getIdToken(true).catch(() => {});
+
+  const userSnap = await getDoc(doc(db, 'users', user.uid));
+  if (!userSnap.exists()) {
+    await signOut(auth).catch(() => {});
+    syncAuthState(null);
+    throw new Error(t('err.accountMetadataMissing'));
+  }
+  const accountData = userSnap.data() as UserAccount;
+  if (accountData.accountStatus === 'deleting') {
+    await signOut(auth).catch(() => {});
+    syncAuthState(null);
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
+  const talk2tmId = accountData.talk2tmId;
+  const profileSnap = await getDoc(doc(db, 'userProfiles', talk2tmId)).catch(() => null);
+  const profileData = profileSnap?.exists() ? (profileSnap.data() as UserProfile) : null;
+  const username = accountData.username || profileData?.username || user.displayName || undefined;
+  const displayName = profileData?.displayName || username || user.displayName || 'Utilizador';
+
+  const sealed = await sealAuthSecretWithPin(authPassword, cleanPin);
+  const sealedPhone =
+    parsed.kind === 'phone'
+      ? await sealPhoneForVault(parsed.normalized, cleanPin, sealed.pinSalt)
+      : null;
+
+  const identity: LocalIdentity = {
+    uid: user.uid,
+    talk2tmId,
+    ...(username ? { username } : {}),
+    displayName,
+    internalEmail: (user.email || email).trim().toLowerCase(),
+    emailVerified: Boolean(user.emailVerified),
+    phoneHash: accountData.phoneHash,
+    phoneMasked: accountData.phoneMasked,
+    accountSalt: entry.salt,
+    portableAuthSynced: true,
+    pendingAuthSync: false,
+    ...(sealedPhone || {}),
+    pinLength: sealed.pinLength,
+    pinSalt: sealed.pinSalt,
+    pinFastHash: sealed.pinFastHash,
+    vaultIv: sealed.vaultIv,
+    vaultCiphertext: sealed.vaultCiphertext,
+    createdAt: accountData.createdAt || new Date().toISOString(),
+  };
+
+  if (rememberOnDevice) {
+    upsertLocalIdentity(identity, true, storage);
+  }
+
+  return {
+    identity,
+    emailVerified: Boolean(user.emailVerified),
+    rememberOnDevice,
+  };
+}
+
+/**
+ * Sincroniza em segundo plano a credencial Auth portável e as entradas cegas de loginDirectory
+ * (para migração silenciosa de contas antigas ou sincronização após troca offline de PIN).
+ */
+export async function syncPortableAuthInBackground(
+  identity: LocalIdentity,
+  pin: string,
+  options?: { e164Phone?: string; storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> }
+): Promise<boolean> {
+  const cleanPin = (pin || '').trim();
+  if (!identity?.uid || !/^\d{6,}$/.test(cleanPin)) return false;
+  if (
+    PROTECTED_LEGACY_UIDS.has(identity.uid) ||
+    identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal')
+  ) {
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+
+  try {
+    await initFirebase();
+    const auth = getFirebaseAuth();
+    const db = getFirebaseDB();
+    const user = auth?.currentUser;
+    if (!auth || !db || !user || user.uid !== identity.uid) {
+      return false;
+    }
+
+    const activeEmail = (user.email || identity.internalEmail).trim().toLowerCase();
+    if (!activeEmail || activeEmail.endsWith('@talk2tm.internal')) return false;
+
+    const accountSalt = identity.accountSalt || bytesToHex(getRandomBytes(16));
+    const targetPassword = await derivePortableAuthCredential(cleanPin, accountSalt);
+    const currentSecret = await unsealAuthSecretWithPin(identity, cleanPin);
+
+    if (currentSecret !== targetPassword) {
+      try {
+        await updatePassword(user, targetPassword);
+      } catch (err: any) {
+        if (err?.code === 'auth/requires-recent-login') {
+          const cred = EmailAuthProvider.credential(activeEmail, currentSecret);
+          await reauthenticateWithCredential(user, cred);
+          await updatePassword(user, targetPassword);
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const e164Phone = options?.e164Phone || (await unsealPhoneFromVault(identity, cleanPin)) || undefined;
+    await writeLoginDirectoryEntries(db, {
+      uid: identity.uid,
+      email: activeEmail,
+      pin: cleanPin,
+      accountSalt,
+      usernameLower: (identity.username || '').trim().toLowerCase(),
+      e164Phone,
+    });
+
+    const sealed = await sealAuthSecretWithPin(targetPassword, cleanPin);
+    const sealedPhone = e164Phone ? await sealPhoneForVault(e164Phone, cleanPin, sealed.pinSalt) : null;
+
+    const isStoredLocally = getAllLocalIdentities(options?.storage).some((a) => a.uid === identity.uid);
+    if (isStoredLocally) {
+      upsertLocalIdentity(
+        {
+          ...identity,
+          internalEmail: activeEmail,
+          accountSalt,
+          portableAuthSynced: true,
+          pendingAuthSync: false,
+          ...(sealedPhone || {}),
+          pinLength: sealed.pinLength,
+          pinSalt: sealed.pinSalt,
+          pinFastHash: sealed.pinFastHash,
+          vaultIv: sealed.vaultIv,
+          vaultCiphertext: sealed.vaultCiphertext,
+        },
+        getLocalIdentity(options?.storage)?.uid === identity.uid,
+        options?.storage
+      );
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Altera o PIN numérico local deste aparelho exclusivamente para o UID informado
- * (sem custo de rede, sem alterar o Firebase Auth e sem afetar outras contas).
+ * (sem custo de rede, sem afetar outras contas e preservando compatibilidade offline).
  */
 export async function updateLocalPinForAccount(
   uid: string,
   currentPin: string,
   newPin: string,
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
-): Promise<void> {
+): Promise<LocalIdentity> {
   const guardStatus = getPinAttemptStatus(Date.now(), storage);
   if (!guardStatus.allowed) {
     throw new Error(formatPinLockoutError(guardStatus.remainingMs));
@@ -1205,19 +1798,29 @@ export async function updateLocalPinForAccount(
     throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
   }
 
-  const sealed = await sealAuthSecretWithPin(authPassword, newPin.trim());
-  upsertLocalIdentity(
-    {
-      ...identity,
-      pinLength: sealed.pinLength,
-      pinSalt: sealed.pinSalt,
-      pinFastHash: sealed.pinFastHash,
-      vaultIv: sealed.vaultIv,
-      vaultCiphertext: sealed.vaultCiphertext,
-    },
-    true,
-    storage
-  );
+  const cleanNewPin = newPin.trim();
+  const unsealedPhone = await unsealPhoneFromVault(identity, currentPin.trim());
+  const sealed = await sealAuthSecretWithPin(authPassword, cleanNewPin);
+  const sealedPhone = unsealedPhone
+    ? await sealPhoneForVault(unsealedPhone, cleanNewPin, sealed.pinSalt)
+    : null;
+  const isLegacyAccount =
+    PROTECTED_LEGACY_UIDS.has(identity.uid) ||
+    identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+
+  const updatedIdentity: LocalIdentity = {
+    ...identity,
+    ...(sealedPhone || {}),
+    pinLength: sealed.pinLength,
+    pinSalt: sealed.pinSalt,
+    pinFastHash: sealed.pinFastHash,
+    vaultIv: sealed.vaultIv,
+    vaultCiphertext: sealed.vaultCiphertext,
+    ...(isLegacyAccount ? {} : { pendingAuthSync: true }),
+  };
+
+  upsertLocalIdentity(updatedIdentity, true, storage);
+  return updatedIdentity;
 }
 
 /**
@@ -1295,7 +1898,9 @@ export async function completePasswordResetInApp(params: {
     throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
   }
 
-  const newAuthPassword = generateInternalSecret();
+  const cleanNewPin = params.newPin.trim();
+  const accountSalt = bytesToHex(getRandomBytes(16));
+  const newAuthPassword = await derivePortableAuthCredential(cleanNewPin, accountSalt);
   await confirmPasswordReset(auth, params.oobCode, newAuthPassword);
 
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, newAuthPassword);
@@ -1315,7 +1920,15 @@ export async function completePasswordResetInApp(params: {
   const username = accountData.username || profileData?.username || user.displayName || undefined;
   const displayName = profileData?.displayName || username || user.displayName || 'Utilizador';
 
-  const sealed = await sealAuthSecretWithPin(newAuthPassword, params.newPin.trim());
+  await writeLoginDirectoryEntries(db, {
+    uid: user.uid,
+    email: cleanEmail,
+    pin: cleanNewPin,
+    accountSalt,
+    usernameLower: username ? username.trim().toLowerCase() : undefined,
+  }).catch(() => {});
+
+  const sealed = await sealAuthSecretWithPin(newAuthPassword, cleanNewPin);
   const identity: LocalIdentity = {
     uid: user.uid,
     talk2tmId,
@@ -1325,6 +1938,9 @@ export async function completePasswordResetInApp(params: {
     emailVerified: Boolean(user.emailVerified),
     phoneHash: accountData.phoneHash,
     phoneMasked: accountData.phoneMasked,
+    accountSalt,
+    portableAuthSynced: true,
+    pendingAuthSync: false,
     pinLength: sealed.pinLength,
     pinSalt: sealed.pinSalt,
     pinFastHash: sealed.pinFastHash,
@@ -1520,6 +2136,33 @@ export function removeAccountFromLocalVault(
   }
 }
 
+/**
+ * Remove uma conta apenas deste dispositivo (cofre + caches locais exclusivos),
+ * sem apagar nada na nuvem e sem tocar em contas/conversas partilhadas restantes.
+ */
+export async function forgetAccountFromDevice(
+  uid: string,
+  conversationIds: string[] = [],
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): Promise<void> {
+  if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return;
+
+  const otherAccounts = getAllLocalIdentities(storage).filter((acc) => acc.uid !== uid);
+  const sharedConvIds = new Set<string>();
+  if (conversationIds.length > 0 && otherAccounts.length > 0) {
+    for (const acc of otherAccounts) {
+      const convs = await getLocalConversationsForUser(acc.uid).catch(() => []);
+      convs.forEach((c) => {
+        if (c?.conversationId) sharedConvIds.add(c.conversationId);
+      });
+    }
+  }
+  const exclusiveConvIds = conversationIds.filter((cid) => !sharedConvIds.has(cid));
+
+  removeAccountFromLocalVault(uid, exclusiveConvIds, storage);
+  await clearAccountScopedIndexedDBData(exclusiveConvIds, uid);
+}
+
 async function commitBatchDeletionsInChunks(
   db: NonNullable<ReturnType<typeof getFirebaseDB>>,
   refs: DocumentReference[]
@@ -1708,7 +2351,20 @@ export async function deleteOwnAccountCompletely(params: {
   // Executa todas as deleções de relacionamento e histórico antes da remoção final da raiz da conta
   await commitBatchDeletionsInChunks(db, batchDeleteRefs);
 
-  // 7. Deleção final atômica de userRateLimits, datingProfiles, referralStats, referralAttributions, usernames, phoneLookup, userProfiles e users/{uid}
+  // 7. Deleção final atômica de userRateLimits, datingProfiles, referralStats, referralAttributions, usernames, phoneLookup, loginDirectory, userProfiles e users/{uid}
+  const cleanEmailForDir = (user.email || identity.internalEmail || '').trim().toLowerCase();
+  const unsealedPhoneForDir = await unsealPhoneFromVault(identity, cleanPin);
+  const loginLookupIds: string[] = [];
+  if (cleanEmailForDir && !cleanEmailForDir.endsWith('@talk2tm.internal')) {
+    loginLookupIds.push(await buildLoginLookupId(`email:${cleanEmailForDir}`));
+  }
+  if (usernameLower && /^[a-z0-9._]{3,30}$/.test(usernameLower)) {
+    loginLookupIds.push(await buildLoginLookupId(`username:${usernameLower}`));
+  }
+  if (unsealedPhoneForDir) {
+    loginLookupIds.push(await buildLoginLookupId(`phone:${unsealedPhoneForDir}`));
+  }
+
   const finalBatch = writeBatch(db);
   const optionalRefs: DocumentReference[] = [
     doc(db, 'userRateLimits', uid),
@@ -1716,6 +2372,7 @@ export async function deleteOwnAccountCompletely(params: {
     doc(db, 'referralStats', uid),
     doc(db, 'referralAttributions', uid),
     doc(db, 'growthTelemetry', uid),
+    ...loginLookupIds.map((lid) => doc(db, 'loginDirectory', lid)),
     ...(usernameLower ? [doc(db, 'usernames', usernameLower)] : []),
     ...(phoneHash ? [doc(db, 'phoneLookup', phoneHash)] : []),
     ...(talk2tmId ? [doc(db, 'userProfiles', talk2tmId)] : []),

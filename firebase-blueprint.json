@@ -546,6 +546,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "lastActiveAt", "lastActiveDay", "updatedAt"]
+    },
+    "LoginDirectoryEntry": {
+      "title": "LoginDirectoryEntry",
+      "description": "Índice cego cifrado por PBKDF2 + AES-256-GCM para entrada em aparelhos novos sem expor PII.",
+      "type": "object",
+      "properties": {
+        "lookupId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 1024
+        },
+        "v": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["lookupId", "uid", "salt", "iv", "ciphertext", "v", "updatedAt"]
     }
   },
   "firestore": {
@@ -624,6 +663,10 @@
     "/growthTelemetry/{uid}": {
       "schema": "GrowthTelemetry",
       "description": "Telemetria mínima privada/administrativa de atividade semanal e cidade ativa sem PII."
+    },
+    "/loginDirectory/{lookupId}": {
+      "schema": "LoginDirectoryEntry",
+      "description": "Índice cego para autenticação por Telefone/Utilizador/E-mail + PIN em novos aparelhos (listagem bloqueada)."
     }
   }
 }

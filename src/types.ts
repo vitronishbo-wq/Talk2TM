@@ -128,6 +128,19 @@ export interface UsernameDirectoryEntry {
 }
 
 /**
+ * 2d. loginDirectory/{lookupId} — Índice cego cifrado para login em novos aparelhos (sem listagem)
+ */
+export interface LoginDirectoryEntry {
+  lookupId: string;
+  uid: string;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  v: number;
+  updatedAt: string;
+}
+
+/**
  * 3. conversations/{conversationId} — Vínculo estrito bilateral (exatamente 2 participantes)
  */
 export interface Conversation {

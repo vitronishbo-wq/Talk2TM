@@ -515,6 +515,50 @@ service cloud.firestore {
                        isAccountDeletionInProgress(request.auth.uid);
     }
 
+    // 2d. loginDirectory/{lookupId} — Índice cego cifrado para login em novos aparelhos (listagem bloqueada)
+    function isValidLoginDirectoryData(data, lookupId) {
+      return data.keys().hasAll(['lookupId', 'uid', 'salt', 'iv', 'ciphertext', 'v', 'updatedAt']) &&
+             data.keys().hasOnly(['lookupId', 'uid', 'salt', 'iv', 'ciphertext', 'v', 'updatedAt']) &&
+             data.lookupId == lookupId &&
+             data.uid == request.auth.uid &&
+             data.salt is string &&
+             data.salt.size() >= 16 &&
+             data.salt.size() <= 128 &&
+             data.iv is string &&
+             data.iv.size() >= 16 &&
+             data.iv.size() <= 64 &&
+             data.ciphertext is string &&
+             data.ciphertext.size() >= 32 &&
+             data.ciphertext.size() <= 1024 &&
+             data.v == 2 &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 1 &&
+             data.updatedAt.size() <= 64;
+    }
+
+    match /loginDirectory/{lookupId} {
+      allow get: if isValidPhoneHash(lookupId);
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+                       isValidPhoneHash(lookupId) &&
+                       !isProtectedLegacyUid(request.auth.uid) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       isCallerNotDeleting() &&
+                       isValidLoginDirectoryData(request.resource.data, lookupId);
+      allow update: if isAuthenticated() &&
+                       isValidPhoneHash(lookupId) &&
+                       !isProtectedLegacyUid(request.auth.uid) &&
+                       resource.data.uid == request.auth.uid &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       isCallerNotDeleting() &&
+                       isValidLoginDirectoryData(request.resource.data, lookupId);
+      allow delete: if isAuthenticated() &&
+                       isValidPhoneHash(lookupId) &&
+                       resource != null &&
+                       resource.data.uid == request.auth.uid &&
+                       isAccountDeletionInProgress(request.auth.uid);
+    }
+
     // 3. conversations/{conversationId} — Vínculo estrito bilateral (exatamente 2 identidades distintas)
     function isConversationParticipant(convData) {
       return isAuthenticated() && (

@@ -15,11 +15,16 @@ export function getTalk2TMIconSvg(size: number = 64, className: string = 'ttm-br
 
 export interface Talk2TMLockCallbacks {
   onUnlock: (user: AllowedUser, pin: string) => void;
-  onCheckCustomPin?: (displayValue: string, inputSequence: string) => Promise<boolean>;
+  onCheckCustomPin?: (
+    displayValue: string,
+    inputSequence: string,
+    selectedUid?: string | null
+  ) => Promise<boolean>;
   onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenOnboarding: () => void;
   onOpenRecovery: () => void;
+  onOpenLogin?: () => void;
   onOpenAdminRoute?: () => void;
 }
 
@@ -31,16 +36,20 @@ export class Talk2TMLockScreen {
   private checkSeq: number = 0;
   private isVisible: boolean = false;
   private hasUnreadDotState: boolean = false;
+  private selectedUid: string | null = null;
 
   private rootEl!: HTMLElement;
   private logoWrapEl!: HTMLElement;
   private unreadDotEl!: HTMLElement;
   private subtitleEl!: HTMLElement;
+  private accountChipsBarEl!: HTMLElement;
   private pinDotsEl!: HTMLElement;
   private backspaceBtnEl!: HTMLButtonElement;
   private feedbackEl!: HTMLElement;
   private createBtnEl!: HTMLButtonElement;
   private recoverBtnEl!: HTMLButtonElement;
+  private switchAccountBtnEl!: HTMLButtonElement;
+  private switchSepEl!: HTMLElement;
   private asteriskBtnEl?: HTMLButtonElement;
   private hashBtnEl?: HTMLButtonElement;
   private feedbackTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -52,6 +61,12 @@ export class Talk2TMLockScreen {
     this.callbacks = callbacks;
     this.buildDOM();
     this.setupKeyboard();
+  }
+
+  private getShortAccountName(displayName: string, username?: string): string {
+    const raw = (displayName || username || 'U').trim();
+    const firstWord = raw.split(/\s+/)[0] || raw;
+    return firstWord.length > 14 ? `${firstWord.slice(0, 13)}…` : firstWord;
   }
 
   private buildDOM(): void {
@@ -85,6 +100,11 @@ export class Talk2TMLockScreen {
     heroEl.appendChild(this.logoWrapEl);
     heroEl.appendChild(titleEl);
     heroEl.appendChild(this.subtitleEl);
+
+    // Barra compacta de seleção rápida de perfil (visível apenas quando há 2+ contas locais)
+    this.accountChipsBarEl = document.createElement('div');
+    this.accountChipsBarEl.className = 'ttm-lock-chips';
+    this.accountChipsBarEl.style.display = 'none';
 
     // Visor limpo do PIN
     const pinBarEl = document.createElement('div');
@@ -138,7 +158,7 @@ export class Talk2TMLockScreen {
       keypad.appendChild(btn);
     });
 
-    // Ações secundárias discretas (Criar conta · Recuperar acesso)
+    // Ações secundárias discretas (Criar conta · Recuperar acesso · Entrar noutra conta)
     const footerActions = document.createElement('div');
     footerActions.className = 'ttm-lock-footer';
 
@@ -163,11 +183,27 @@ export class Talk2TMLockScreen {
       this.callbacks.onOpenRecovery();
     });
 
+    this.switchSepEl = document.createElement('span');
+    this.switchSepEl.className = 'ttm-lock-sep';
+    this.switchSepEl.setAttribute('aria-hidden', 'true');
+    this.switchSepEl.textContent = '·';
+
+    this.switchAccountBtnEl = document.createElement('button');
+    this.switchAccountBtnEl.type = 'button';
+    this.switchAccountBtnEl.className = 'ttm-lock-link';
+    this.switchAccountBtnEl.textContent = t('lock.switchAccountLink');
+    this.switchAccountBtnEl.addEventListener('click', () => {
+      this.callbacks.onOpenLogin?.();
+    });
+
     footerActions.appendChild(this.createBtnEl);
     footerActions.appendChild(sep);
     footerActions.appendChild(this.recoverBtnEl);
+    footerActions.appendChild(this.switchSepEl);
+    footerActions.appendChild(this.switchAccountBtnEl);
 
     this.rootEl.appendChild(heroEl);
+    this.rootEl.appendChild(this.accountChipsBarEl);
     this.rootEl.appendChild(pinBarEl);
     this.rootEl.appendChild(this.feedbackEl);
     this.rootEl.appendChild(keypad);
@@ -175,6 +211,80 @@ export class Talk2TMLockScreen {
 
     this.container.appendChild(this.rootEl);
     this.renderPinVisor();
+  }
+
+  private renderAccountChips(): void {
+    const accounts = getAllLocalIdentities();
+    if (this.selectedUid && !accounts.some((a) => a.uid === this.selectedUid)) {
+      this.selectedUid = null;
+    }
+
+    const showLoginOption = Boolean(this.callbacks.onOpenLogin);
+    if (accounts.length < 2) {
+      this.accountChipsBarEl.innerHTML = '';
+      this.accountChipsBarEl.style.display = 'none';
+      this.switchSepEl.style.display = showLoginOption ? '' : 'none';
+      this.switchAccountBtnEl.style.display = showLoginOption ? '' : 'none';
+      return;
+    }
+
+    this.accountChipsBarEl.innerHTML = '';
+    this.accountChipsBarEl.style.display = 'flex';
+    this.switchSepEl.style.display = 'none';
+    this.switchAccountBtnEl.style.display = 'none';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `ttm-lock-chip ${this.selectedUid === null ? 'is-active' : ''}`;
+    allBtn.textContent = t('lock.allAccountsChip');
+    allBtn.addEventListener('click', () => {
+      this.setSelectedUid(null);
+    });
+    this.accountChipsBarEl.appendChild(allBtn);
+
+    for (const acc of accounts) {
+      const shortName = this.getShortAccountName(acc.displayName, acc.username);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `ttm-lock-chip ${this.selectedUid === acc.uid ? 'is-active' : ''}`;
+      chip.setAttribute('aria-pressed', String(this.selectedUid === acc.uid));
+
+      const avatar = document.createElement('span');
+      avatar.className = 'ttm-lock-chip-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = shortName.charAt(0).toUpperCase() || 'U';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'ttm-lock-chip-name';
+      nameSpan.textContent = shortName;
+
+      chip.appendChild(avatar);
+      chip.appendChild(nameSpan);
+      chip.addEventListener('click', () => {
+        this.setSelectedUid(acc.uid);
+      });
+      this.accountChipsBarEl.appendChild(chip);
+    }
+
+    if (showLoginOption) {
+      const addChip = document.createElement('button');
+      addChip.type = 'button';
+      addChip.className = 'ttm-lock-chip ttm-lock-chip-add';
+      addChip.textContent = t('lock.addAccountChip');
+      addChip.addEventListener('click', () => {
+        this.callbacks.onOpenLogin?.();
+      });
+      this.accountChipsBarEl.appendChild(addChip);
+    }
+  }
+
+  public setSelectedUid(uid: string | null): void {
+    this.selectedUid = uid;
+    this.sequence = '';
+    this.cancelPendingFailTimer();
+    this.clearFeedback();
+    this.renderPinVisor();
+    this.refreshLocale();
   }
 
   private setupKeyboard(): void {
@@ -294,14 +404,20 @@ export class Talk2TMLockScreen {
     const seqId = ++this.checkSeq;
     const snap = this.sequence;
     try {
-      const unlocked = await this.callbacks.onCheckCustomPin(snap, snap);
+      const unlocked = await this.callbacks.onCheckCustomPin(snap, snap, this.selectedUid);
       if (unlocked && seqId === this.checkSeq) {
         this.cancelPendingFailTimer();
         this.clear();
         return true;
       }
       if (seqId === this.checkSeq && snap.length > 0) {
-        const activeLengths = getActiveVaultPinLengths();
+        const selectedAcc = this.selectedUid
+          ? getAllLocalIdentities().find((a) => a.uid === this.selectedUid)
+          : null;
+        const activeLengths =
+          selectedAcc && typeof selectedAcc.pinLength === 'number' && selectedAcc.pinLength >= 6
+            ? [selectedAcc.pinLength]
+            : getActiveVaultPinLengths();
         const matchesCandidateLen =
           /^\d{6,}$/.test(snap) && activeLengths.includes(snap.length);
         if (showErrorOnMiss) {
@@ -424,16 +540,27 @@ export class Talk2TMLockScreen {
   }
 
   public refreshLocale(): void {
-    const hasVault = getAllLocalIdentities().length > 0;
-    this.subtitleEl.textContent = hasVault
-      ? t('lock.subtitleDefault')
-      : t('lock.subtitleNoVault');
+    const accounts = getAllLocalIdentities();
+    this.renderAccountChips();
+    const selectedAcc = this.selectedUid
+      ? accounts.find((a) => a.uid === this.selectedUid)
+      : null;
+
+    if (selectedAcc) {
+      this.subtitleEl.textContent = t('lock.subtitleForAccount', {
+        name: this.getShortAccountName(selectedAcc.displayName, selectedAcc.username),
+      });
+    } else {
+      this.subtitleEl.textContent =
+        accounts.length > 0 ? t('lock.subtitleDefault') : t('lock.subtitleNoVault');
+    }
     this.unreadDotEl.setAttribute('aria-label', t('lock.unreadLabel'));
     this.unreadDotEl.title = t('lock.unreadLabel');
     this.backspaceBtnEl.title = t('lock.backspaceLabel');
     this.backspaceBtnEl.setAttribute('aria-label', t('lock.backspaceLabel'));
     this.createBtnEl.textContent = t('lock.createAccount');
     this.recoverBtnEl.textContent = t('lock.recoverAccess');
+    this.switchAccountBtnEl.textContent = t('lock.switchAccountLink');
     this.asteriskBtnEl?.setAttribute('aria-label', t('lock.keyAsterisk'));
     this.hashBtnEl?.setAttribute('aria-label', t('lock.keyHash'));
   }
