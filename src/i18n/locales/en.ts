@@ -517,7 +517,7 @@ export const en = {
 
   'dating.photoLabel': 'Profile photo (optional · 1 photo)',
   'dating.photoPlaceholder': 'No photo',
-  'dating.photoHint': 'Lightweight WebP (max 420px · up to 140 KB). Visible after moderation approval.',
+  'dating.photoHint': 'Choose any regular photo (up to 25 MB): we optimize it automatically on your device. Visible after moderation.',
   'dating.photoChooseBtn': 'Choose photo',
   'dating.photoReplaceBtn': 'Replace photo',
   'dating.photoRemoveBtn': 'Remove photo',
@@ -531,7 +531,7 @@ export const en = {
   'dating.photoStatusRejected': 'Status: Rejected by moderation. Upload another one.',
   'dating.photoStatusRejectedNote': 'Status: Rejected ({note}).',
   'dating.photoErrType': 'Unsupported format. Use JPEG, PNG, or WebP.',
-  'dating.photoErrSize': 'Image is still too large after WebP compression.',
+  'dating.photoErrSize': 'Photo exceeds 25 MB or could not be optimized. Try another photo from your gallery.',
   'dating.photoErrUnsupported': 'Could not process this image on this device.',
 
   'referral.cardTitle': 'Invite to Talk2TM',

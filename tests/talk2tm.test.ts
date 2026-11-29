@@ -184,7 +184,9 @@ import {
   validateDatingProfileInput,
 } from '../src/dating';
 import {
+  DATING_PHOTO_MAX_BYTES,
   DATING_PHOTO_MAX_DIMENSION,
+  DATING_PHOTO_MAX_RAW_BYTES,
   DATING_PHOTO_MIN_DIMENSION,
   buildDatingPhotoStoragePath,
   computeTargetPhotoDimensions,
@@ -2282,12 +2284,19 @@ export function runTalk2TMTests(): { passed: number; total: number } {
   });
 
   // 66. Fase 4: Fotografia Opcional (WebP) & Moderação de Visibilidade na Descoberta
-  check('Fase 4: Fotografia WebP (dimensões 300-420px, MIME) e visibilidade estrita por aprovação', () => {
+  check('Fase 4: Fotografia WebP (300-720px, 180 KB saída, 25 MB entrada, MIME) e visibilidade estrita por aprovação', () => {
+    assert(DATING_PHOTO_MAX_DIMENSION === 720, 'Teto de resolução WebP deve ser 720px');
+    assert(DATING_PHOTO_MAX_BYTES === 180 * 1024, 'Teto WebP no cliente deve ser 180 KB');
+    assert(DATING_PHOTO_MAX_RAW_BYTES === 25 * 1024 * 1024, 'Entrada original deve aceitar até 25 MB sem exigir edição prévia');
+
+    const storageRulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+    assert(storageRulesSrc.includes('200 * 1024'), 'storage.rules deve permitir até 200 KB com margem sobre 180 KB do cliente');
+
     const landscape = computeTargetPhotoDimensions(1600, 800, DATING_PHOTO_MAX_DIMENSION);
-    assert(landscape.width === 420 && landscape.height === 210, 'Imagem horizontal deve escalar preservando proporção no teto de 420px');
+    assert(landscape.width === 720 && landscape.height === 360, 'Imagem horizontal deve escalar preservando proporção no teto de 720px');
 
     const portrait = computeTargetPhotoDimensions(900, 1800, DATING_PHOTO_MAX_DIMENSION);
-    assert(portrait.width === 210 && portrait.height === 420, 'Imagem vertical deve escalar preservando proporção no teto de 420px');
+    assert(portrait.width === 360 && portrait.height === 720, 'Imagem vertical deve escalar preservando proporção no teto de 720px');
 
     const small = computeTargetPhotoDimensions(280, 200, DATING_PHOTO_MAX_DIMENSION);
     assert(small.width === 280 && small.height === 200, 'Imagem já menor que o teto não deve sofrer upscale');

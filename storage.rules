@@ -12,14 +12,14 @@ service firebase.storage {
              request.auth.token.email_verified == true;
     }
 
-    // Fotografia única opcional de perfil Dating (WebP comprimido no cliente <= 150 KB)
+    // Fotografia única opcional de perfil Dating (WebP comprimido no cliente <= 200 KB)
     match /datingPhotos/{uid}/{fileName} {
       allow read: if isSignedIn() || isAdmin();
       allow write: if isSignedIn() &&
                       request.auth.uid == uid &&
                       fileName == 'avatar.webp' &&
                       request.resource != null &&
-                      request.resource.size <= 150 * 1024 &&
+                      request.resource.size <= 200 * 1024 &&
                       request.resource.contentType == 'image/webp';
       allow delete: if isSignedIn() &&
                        fileName == 'avatar.webp' &&

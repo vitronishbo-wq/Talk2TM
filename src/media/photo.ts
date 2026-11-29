@@ -2,10 +2,10 @@ import { FirebaseApp } from 'firebase/app';
 import { deleteObject, getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import { getFirebaseApp, initFirebase } from '../firebase/firestore';
 
-export const DATING_PHOTO_MAX_DIMENSION = 420;
+export const DATING_PHOTO_MAX_DIMENSION = 720;
 export const DATING_PHOTO_MIN_DIMENSION = 300;
-export const DATING_PHOTO_MAX_BYTES = 140 * 1024;
-export const DATING_PHOTO_MAX_RAW_BYTES = 12 * 1024 * 1024;
+export const DATING_PHOTO_MAX_BYTES = 180 * 1024;
+export const DATING_PHOTO_MAX_RAW_BYTES = 25 * 1024 * 1024;
 export const DATING_PHOTO_ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 
 export interface CompressedDatingPhoto {
@@ -32,7 +32,7 @@ export function computeTargetPhotoDimensions(
   height: number,
   maxDimension: number = DATING_PHOTO_MAX_DIMENSION
 ): { width: number; height: number } {
-  const safeMax = Math.max(DATING_PHOTO_MIN_DIMENSION, Math.min(500, Math.round(maxDimension)));
+  const safeMax = Math.max(DATING_PHOTO_MIN_DIMENSION, Math.min(720, Math.round(maxDimension)));
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return { width: safeMax, height: safeMax };
   }
@@ -85,8 +85,8 @@ function canvasToWebPBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
 }
 
 /**
- * Converte e comprime localmente para WebP (máx. 420px, <= 140 KB),
- * removendo metadados EXIF ao redesenhar em canvas.
+ * Converte e comprime localmente para WebP (máx. 720px, <= 180 KB),
+ * removendo metadados EXIF ao redesenhar em canvas sem exigir edição prévia.
  */
 export async function compressImageToDatingWebP(file: File): Promise<CompressedDatingPhoto> {
   if (!file || !isSupportedPhotoMimeType(file.type)) {
@@ -103,8 +103,8 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
     throw new Error('IMAGE_DECODE_FAILED');
   }
 
-  const dimensionAttempts = [DATING_PHOTO_MAX_DIMENSION, DATING_PHOTO_MIN_DIMENSION];
-  const qualitySteps = [0.8, 0.65, 0.5, 0.38];
+  const dimensionAttempts = [DATING_PHOTO_MAX_DIMENSION, 540, 420, DATING_PHOTO_MIN_DIMENSION];
+  const qualitySteps = [0.84, 0.74, 0.62, 0.48];
 
   for (const maxDim of dimensionAttempts) {
     const target = computeTargetPhotoDimensions(naturalW, naturalH, maxDim);
@@ -113,6 +113,8 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
       throw new Error('CANVAS_UNSUPPORTED');
     }
     ctx.clearRect(0, 0, target.width, target.height);
@@ -121,10 +123,14 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
     for (const q of qualitySteps) {
       const blob = await canvasToWebPBlob(canvas, q);
       if (!blob || blob.type !== 'image/webp') {
+        canvas.width = 0;
+        canvas.height = 0;
         throw new Error('WEBP_ENCODE_UNSUPPORTED');
       }
       if (blob.size <= DATING_PHOTO_MAX_BYTES) {
         const previewDataUrl = canvas.toDataURL('image/webp', q);
+        canvas.width = 0;
+        canvas.height = 0;
         return {
           blob,
           byteSize: blob.size,
@@ -134,6 +140,8 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
         };
       }
     }
+    canvas.width = 0;
+    canvas.height = 0;
   }
 
   throw new Error('PHOTO_COMPRESSION_EXCEEDED_LIMIT');

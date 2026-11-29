@@ -519,7 +519,7 @@ export const fr: TranslationDictionary = {
 
   'dating.photoLabel': 'Photo de profil (optionnel · 1 photo)',
   'dating.photoPlaceholder': 'Sans photo',
-  'dating.photoHint': 'WebP léger (max 420px · jusqu’à 140 Ko). Visible après approbation.',
+  'dating.photoHint': 'Choisissez n’importe quelle photo (jusqu’à 25 Mo) : elle est optimisée automatiquement sur votre appareil. Visible après modération.',
   'dating.photoChooseBtn': 'Choisir une photo',
   'dating.photoReplaceBtn': 'Changer la photo',
   'dating.photoRemoveBtn': 'Supprimer la photo',
@@ -533,7 +533,7 @@ export const fr: TranslationDictionary = {
   'dating.photoStatusRejected': 'Statut : Refusée par la modération. Envoyez-en une autre.',
   'dating.photoStatusRejectedNote': 'Statut : Refusée ({note}).',
   'dating.photoErrType': 'Format invalide. Utilisez JPEG, PNG ou WebP.',
-  'dating.photoErrSize': 'Image trop lourde même après compression WebP.',
+  'dating.photoErrSize': 'La photo dépasse 25 Mo ou n’a pas pu être optimisée. Essayez une autre photo.',
   'dating.photoErrUnsupported': 'Impossible de traiter cette image sur cet appareil.',
 
   'referral.cardTitle': 'Inviter sur Talk2TM',
