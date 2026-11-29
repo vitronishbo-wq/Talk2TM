@@ -1,7 +1,14 @@
-import { Conversation, ConversationMessage, Message, Room, UserSession } from '../types';
+import {
+  Conversation,
+  ConversationMessage,
+  Message,
+  PendingPhotoUploadRecord,
+  Room,
+  UserSession,
+} from '../types';
 
 const DB_NAME = 'talk2tm_local_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 let dbInstance: IDBDatabase | null = null;
 
@@ -37,6 +44,11 @@ export async function getLocalDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('hidden_messages')) {
         const hiddenStore = db.createObjectStore('hidden_messages', { keyPath: 'key' });
         hiddenStore.createIndex('room', 'room', { unique: false });
+      }
+
+      // Store durável por UID para recuperação de uploads de foto interrompidos após reload
+      if (!db.objectStoreNames.contains('pending_photo_uploads')) {
+        db.createObjectStore('pending_photo_uploads', { keyPath: 'uid' });
       }
     };
 
@@ -101,6 +113,10 @@ export function getHiddenMessageIds(roomId: string): Set<string> {
     inMemoryHiddenSets.set(roomId, set);
   }
   return set;
+}
+
+export function clearInMemoryHiddenMessageCache(): void {
+  inMemoryHiddenSets.clear();
 }
 
 /**
@@ -608,49 +624,72 @@ export async function clearBilateralLocalStores(): Promise<void> {
 }
 
 /**
- * Remove do IndexedDB exclusivamente as conversas e mensagens associadas à conta eliminada,
- * preservando integralmente truman-maezinha e conversas de outras contas no aparelho.
+ * Remove do IndexedDB exclusivamente as conversas, mensagens e eventual upload pendente
+ * associados à conta eliminada, preservando truman-maezinha e outras contas no aparelho.
  */
-export async function clearAccountScopedIndexedDBData(conversationIds: string[]): Promise<void> {
+export async function clearAccountScopedIndexedDBData(
+  conversationIds: string[],
+  accountUid?: string
+): Promise<void> {
+  const cleanUid = (accountUid || '').trim();
+  if (cleanUid) {
+    pendingPhotoMemoryFallback.delete(cleanUid);
+  }
+
   if (typeof indexedDB === 'undefined') return;
   const scopedIds = new Set(
     (conversationIds || [])
       .map((id) => (id || '').trim())
       .filter((id) => Boolean(id) && id !== 'truman-maezinha' && id.startsWith('conv_'))
   );
-  if (scopedIds.size === 0) return;
+  if (scopedIds.size === 0 && !cleanUid) return;
 
   try {
     const db = await getLocalDB();
+    const stores: string[] = ['conversations', 'messages', 'outbox', 'hidden_messages'];
+    if (cleanUid && db.objectStoreNames.contains('pending_photo_uploads')) {
+      stores.push('pending_photo_uploads');
+    }
+
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(['conversations', 'messages', 'outbox', 'hidden_messages'], 'readwrite');
-      const convStore = tx.objectStore('conversations');
-      scopedIds.forEach((cid) => {
+      const tx = db.transaction(stores, 'readwrite');
+      if (cleanUid && db.objectStoreNames.contains('pending_photo_uploads')) {
         try {
-          convStore.delete(cid);
+          tx.objectStore('pending_photo_uploads').delete(cleanUid);
         } catch {
           // ignora erro pontual
         }
-      });
+      }
 
-      const pruneScopedCursor = (storeName: 'messages' | 'outbox' | 'hidden_messages') => {
-        const store = tx.objectStore(storeName);
-        const req = store.openCursor();
-        req.onsuccess = (event) => {
-          const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
-          if (!cursor) return;
-          const val = cursor.value as { room?: string; conversationId?: string } | undefined;
-          const channel = val?.conversationId || val?.room || '';
-          if (scopedIds.has(channel)) {
-            cursor.delete();
+      if (scopedIds.size > 0) {
+        const convStore = tx.objectStore('conversations');
+        scopedIds.forEach((cid) => {
+          try {
+            convStore.delete(cid);
+          } catch {
+            // ignora erro pontual
           }
-          cursor.continue();
-        };
-      };
+        });
 
-      pruneScopedCursor('messages');
-      pruneScopedCursor('outbox');
-      pruneScopedCursor('hidden_messages');
+        const pruneScopedCursor = (storeName: 'messages' | 'outbox' | 'hidden_messages') => {
+          const store = tx.objectStore(storeName);
+          const req = store.openCursor();
+          req.onsuccess = (event) => {
+            const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
+            if (!cursor) return;
+            const val = cursor.value as { room?: string; conversationId?: string } | undefined;
+            const channel = val?.conversationId || val?.room || '';
+            if (scopedIds.has(channel)) {
+              cursor.delete();
+            }
+            cursor.continue();
+          };
+        };
+
+        pruneScopedCursor('messages');
+        pruneScopedCursor('outbox');
+        pruneScopedCursor('hidden_messages');
+      }
 
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -660,4 +699,90 @@ export async function clearAccountScopedIndexedDBData(conversationIds: string[])
     // Falha silenciosa se IndexedDB indisponível
   }
 }
+
+const pendingPhotoMemoryFallback = new Map<string, PendingPhotoUploadRecord>();
+
+export function clearPendingPhotoMemoryFallbackForTests(): void {
+  pendingPhotoMemoryFallback.clear();
+}
+
+export function pendingPhotoRecordToBlob(record: Pick<PendingPhotoUploadRecord, 'bytes' | 'mimeType'>): Blob {
+  return new Blob([record.bytes], { type: record.mimeType || 'image/webp' });
+}
+
+export async function savePendingPhotoUpload(record: PendingPhotoUploadRecord): Promise<void> {
+  const cleanUid = (record?.uid || '').trim();
+  if (!cleanUid) return;
+  const normalized: PendingPhotoUploadRecord = {
+    ...record,
+    uid: cleanUid,
+  };
+  pendingPhotoMemoryFallback.set(cleanUid, normalized);
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await getLocalDB();
+    if (!db.objectStoreNames.contains('pending_photo_uploads')) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('pending_photo_uploads', 'readwrite');
+      tx.objectStore('pending_photo_uploads').put(normalized);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Mantém fallback em memória se IndexedDB falhar em modo privado
+  }
+}
+
+export async function getPendingPhotoUpload(uid: string): Promise<PendingPhotoUploadRecord | null> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return null;
+
+  if (typeof indexedDB === 'undefined') {
+    return pendingPhotoMemoryFallback.get(cleanUid) ?? null;
+  }
+
+  try {
+    const db = await getLocalDB();
+    if (!db.objectStoreNames.contains('pending_photo_uploads')) {
+      return pendingPhotoMemoryFallback.get(cleanUid) ?? null;
+    }
+    return await new Promise<PendingPhotoUploadRecord | null>((resolve) => {
+      const tx = db.transaction('pending_photo_uploads', 'readonly');
+      const req = tx.objectStore('pending_photo_uploads').get(cleanUid);
+      req.onsuccess = () => {
+        const res = (req.result as PendingPhotoUploadRecord | undefined) ?? null;
+        if (res) {
+          pendingPhotoMemoryFallback.set(cleanUid, res);
+        }
+        resolve(res ?? pendingPhotoMemoryFallback.get(cleanUid) ?? null);
+      };
+      req.onerror = () => resolve(pendingPhotoMemoryFallback.get(cleanUid) ?? null);
+    });
+  } catch {
+    return pendingPhotoMemoryFallback.get(cleanUid) ?? null;
+  }
+}
+
+export async function clearPendingPhotoUpload(uid: string): Promise<void> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return;
+  pendingPhotoMemoryFallback.delete(cleanUid);
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await getLocalDB();
+    if (!db.objectStoreNames.contains('pending_photo_uploads')) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction('pending_photo_uploads', 'readwrite');
+      tx.objectStore('pending_photo_uploads').delete(cleanUid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // Falha silenciosa
+  }
+}
+
 

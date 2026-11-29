@@ -55,6 +55,19 @@ import { deleteDatingPhotoFromStorage } from './media/photo';
 
 const LOCAL_IDENTITY_V1_KEY = 'talk2tm_identity_v1';
 const LOCAL_VAULT_V2_KEY = 'talk2tm_identities_v2';
+const PIN_GUARD_STORAGE_KEY = 'talk2tm_pin_guard_v1';
+const PIN_GUARD_STALE_RESET_MS = 30 * 60_000;
+const PIN_PROGRESSIVE_DELAYS_MS = [
+  0,
+  0,
+  0,
+  2_000,
+  5_000,
+  15_000,
+  60_000,
+  300_000,
+  900_000,
+] as const;
 const RESERVED_SYSTEM_PINS = new Set(['852456', '135790']);
 const PROTECTED_LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 
@@ -530,15 +543,180 @@ export function applyLocalResetEpochIfNeeded(
   }
 }
 
+export interface PinAttemptStatus {
+  allowed: boolean;
+  failedAttempts: number;
+  remainingMs: number;
+  blockedUntilMs: number;
+}
+
+interface PinGuardState {
+  failedAttempts: number;
+  blockedUntilMs: number;
+  lastFailedAtMs: number;
+}
+
+let inMemoryPinGuardState: PinGuardState = {
+  failedAttempts: 0,
+  blockedUntilMs: 0,
+  lastFailedAtMs: 0,
+};
+
+function readPinGuardState(
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): PinGuardState {
+  const s = getStorageOrNull(storage);
+  if (!s) {
+    return storage ? { failedAttempts: 0, blockedUntilMs: 0, lastFailedAtMs: 0 } : { ...inMemoryPinGuardState };
+  }
+  try {
+    const raw = s.getItem(PIN_GUARD_STORAGE_KEY);
+    if (!raw) {
+      return { failedAttempts: 0, blockedUntilMs: 0, lastFailedAtMs: 0 };
+    }
+    const parsed = JSON.parse(raw) as Partial<PinGuardState>;
+    return {
+      failedAttempts:
+        typeof parsed.failedAttempts === 'number' && parsed.failedAttempts >= 0
+          ? Math.floor(parsed.failedAttempts)
+          : 0,
+      blockedUntilMs:
+        typeof parsed.blockedUntilMs === 'number' && parsed.blockedUntilMs >= 0
+          ? parsed.blockedUntilMs
+          : 0,
+      lastFailedAtMs:
+        typeof parsed.lastFailedAtMs === 'number' && parsed.lastFailedAtMs >= 0
+          ? parsed.lastFailedAtMs
+          : 0,
+    };
+  } catch {
+    return { failedAttempts: 0, blockedUntilMs: 0, lastFailedAtMs: 0 };
+  }
+}
+
+function writePinGuardState(
+  state: PinGuardState,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): void {
+  const s = getStorageOrNull(storage);
+  if (!s) {
+    if (!storage) {
+      inMemoryPinGuardState = { ...state };
+    }
+    return;
+  }
+  try {
+    if (state.failedAttempts === 0 && state.blockedUntilMs === 0) {
+      s.removeItem(PIN_GUARD_STORAGE_KEY);
+    } else {
+      s.setItem(PIN_GUARD_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Falha silenciosa se armazenamento restrito
+  }
+}
+
+export function getPinAttemptStatus(
+  nowMs: number = Date.now(),
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): PinAttemptStatus {
+  const state = readPinGuardState(storage);
+  if (
+    state.failedAttempts > 0 &&
+    nowMs > state.blockedUntilMs &&
+    state.lastFailedAtMs > 0 &&
+    nowMs - state.lastFailedAtMs >= PIN_GUARD_STALE_RESET_MS
+  ) {
+    writePinGuardState({ failedAttempts: 0, blockedUntilMs: 0, lastFailedAtMs: 0 }, storage);
+    return { allowed: true, failedAttempts: 0, remainingMs: 0, blockedUntilMs: 0 };
+  }
+
+  const remainingMs = state.blockedUntilMs > nowMs ? state.blockedUntilMs - nowMs : 0;
+  return {
+    allowed: remainingMs <= 0,
+    failedAttempts: state.failedAttempts,
+    remainingMs,
+    blockedUntilMs: state.blockedUntilMs,
+  };
+}
+
+export function recordFailedPinAttempt(
+  nowMs: number = Date.now(),
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): PinAttemptStatus {
+  const current = getPinAttemptStatus(nowMs, storage);
+  const failedAttempts = current.failedAttempts + 1;
+  const delayIdx = Math.min(failedAttempts - 1, PIN_PROGRESSIVE_DELAYS_MS.length - 1);
+  const delayMs = PIN_PROGRESSIVE_DELAYS_MS[delayIdx] || 0;
+  const blockedUntilMs = delayMs > 0 ? Math.max(current.blockedUntilMs, nowMs + delayMs) : 0;
+  const nextState: PinGuardState = {
+    failedAttempts,
+    blockedUntilMs,
+    lastFailedAtMs: nowMs,
+  };
+  writePinGuardState(nextState, storage);
+  const remainingMs = blockedUntilMs > nowMs ? blockedUntilMs - nowMs : 0;
+  return {
+    allowed: remainingMs <= 0,
+    failedAttempts,
+    remainingMs,
+    blockedUntilMs,
+  };
+}
+
+export function resetPinAttemptGuard(
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): void {
+  writePinGuardState({ failedAttempts: 0, blockedUntilMs: 0, lastFailedAtMs: 0 }, storage);
+}
+
+export function formatPinLockoutError(remainingMs: number): string {
+  const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
+  return t('err.pinLockedTemporary', { seconds });
+}
+
+export function maskEmailAddress(email: string): string {
+  const clean = (email || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!domain || domain === 'talk2tm.internal') return '';
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
+export interface PickerAccountSummary {
+  uid: string;
+  displayName: string;
+  username?: string;
+  maskedHint: string;
+}
+
+/**
+ * Constrói resumo mínimo e seguro para o seletor de perfil (nunca expõe talk2tmId, telefone completo, e-mail completo ou mensagens).
+ */
+export function buildPickerAccountSummary(identity: LocalIdentity): PickerAccountSummary {
+  const maskedEmail = maskEmailAddress(identity.internalEmail);
+  const maskedHint = maskedEmail || identity.phoneMasked || '';
+  return {
+    uid: identity.uid,
+    displayName: identity.displayName || identity.username || 'Utilizador',
+    ...(identity.username ? { username: identity.username } : {}),
+    maskedHint,
+  };
+}
+
 /**
  * Valida o PIN numérico local com mínimo de 6 dígitos (sem limite superior, aceita ex. 000000 ou 123456),
- * bloqueando códigos reservados do sistema (852456 / 135790) e colisões no mesmo dispositivo.
+ * bloqueando apenas códigos reservados do sistema (852456 / 135790).
+ * Permite que 2+ contas no mesmo dispositivo utilizem o mesmo PIN (desambiguação local na entrada).
  */
 export async function validateLocalPin(
   pin: string,
-  checkCollisions: boolean = true,
-  excludeUid?: string,
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  _checkCollisions: boolean = false,
+  _excludeUid?: string,
+  _storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 ): Promise<{ valid: boolean; error?: string }> {
   const clean = (pin || '').trim();
   if (!/^\d{6,}$/.test(clean)) {
@@ -550,42 +728,50 @@ export async function validateLocalPin(
       error: t('err.pinReserved'),
     };
   }
-  if (checkCollisions) {
-    const existing = await findLocalIdentityByPin(clean, storage);
-    if (existing && existing.uid !== excludeUid) {
-      return {
-        valid: false,
-        error: t('err.pinCollision'),
-      };
-    }
-  }
   return { valid: true };
 }
 
 /**
- * Procura no cofre local uma conta cujo PIN numérico (>= 6 dígitos) corresponda ao digitado.
+ * Procura no cofre local TODAS as contas cujo PIN numérico (>= 6 dígitos) corresponda ao digitado.
+ * Execução 100% local e offline (sem chamadas de rede).
  */
-export async function findLocalIdentityByPin(
+export async function findLocalIdentitiesByPin(
   pin: string,
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
-): Promise<LocalIdentity | null> {
+): Promise<LocalIdentity[]> {
   const clean = (pin || '').trim();
-  if (!/^\d{6,}$/.test(clean)) return null;
+  if (!/^\d{6,}$/.test(clean)) return [];
 
   const accounts = getAllLocalIdentities(storage);
+  const matched: LocalIdentity[] = [];
+  const seenUids = new Set<string>();
+
   for (const acc of accounts) {
+    if (!acc?.uid || seenUids.has(acc.uid)) continue;
     if (acc.pinLength === clean.length && acc.pinSalt && acc.pinFastHash) {
       try {
         const candidateHash = await hashPinFast(clean, acc.pinSalt);
         if (candidateHash === acc.pinFastHash) {
-          return acc;
+          seenUids.add(acc.uid);
+          matched.push(acc);
         }
       } catch {
         // Ignora conta com hash inválido
       }
     }
   }
-  return null;
+  return matched;
+}
+
+/**
+ * Compatibilidade: retorna a primeira conta local cujo PIN corresponda ao digitado.
+ */
+export async function findLocalIdentityByPin(
+  pin: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): Promise<LocalIdentity | null> {
+  const matches = await findLocalIdentitiesByPin(pin, storage);
+  return matches[0] || null;
 }
 
 export function getAuthActionContinueUrl(flow: 'verifyEmail' | 'resetPassword'): string {
@@ -901,16 +1087,33 @@ export async function authenticateVaultIdentity(
   let currentIdentity = identity;
 
   if (!auth.currentUser || auth.currentUser.uid !== currentIdentity.uid) {
+    const hadDifferentAuthUser = Boolean(auth.currentUser && auth.currentUser.uid !== currentIdentity.uid);
     let secret: string | null = null;
-    if (pin) {
-      secret = await unsealAuthSecretWithPin(currentIdentity, pin);
-    } else if (currentIdentity.internalSecret) {
-      secret = currentIdentity.internalSecret;
-    }
+    try {
+      if (pin) {
+        secret = await unsealAuthSecretWithPin(currentIdentity, pin);
+      } else if (currentIdentity.internalSecret) {
+        secret = currentIdentity.internalSecret;
+      }
 
-    if (secret) {
-      const cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
-      syncAuthState(cred.user);
+      if (secret) {
+        const cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
+        if (cred.user.uid !== currentIdentity.uid) {
+          await signOut(auth).catch(() => {});
+          syncAuthState(null);
+          throw new Error(t('err.localAccountNotFound'));
+        }
+        syncAuthState(cred.user);
+      } else if (hadDifferentAuthUser) {
+        await signOut(auth).catch(() => {});
+        syncAuthState(null);
+      }
+    } catch (err) {
+      if (auth.currentUser && auth.currentUser.uid !== currentIdentity.uid) {
+        await signOut(auth).catch(() => {});
+        syncAuthState(null);
+      }
+      throw err;
     }
   } else {
     syncAuthState(auth.currentUser);
@@ -966,20 +1169,38 @@ export async function authenticateVaultIdentity(
 }
 
 /**
- * Altera o PIN numérico local deste aparelho (sem custo de rede e sem alterar o Firebase Auth).
+ * Altera o PIN numérico local deste aparelho exclusivamente para o UID informado
+ * (sem custo de rede, sem alterar o Firebase Auth e sem afetar outras contas).
  */
 export async function updateLocalPinForAccount(
   uid: string,
   currentPin: string,
-  newPin: string
+  newPin: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 ): Promise<void> {
-  const identity = getAllLocalIdentities().find((a) => a.uid === uid);
+  const guardStatus = getPinAttemptStatus(Date.now(), storage);
+  if (!guardStatus.allowed) {
+    throw new Error(formatPinLockoutError(guardStatus.remainingMs));
+  }
+
+  const identity = getAllLocalIdentities(storage).find((a) => a.uid === uid);
   if (!identity) {
     throw new Error(t('err.localAccountNotFound'));
   }
 
-  const authPassword = await unsealAuthSecretWithPin(identity, currentPin.trim());
-  const pinCheck = await validateLocalPin(newPin, true, uid);
+  let authPassword: string;
+  try {
+    authPassword = await unsealAuthSecretWithPin(identity, currentPin.trim());
+    resetPinAttemptGuard(storage);
+  } catch (err: any) {
+    const failStatus = recordFailedPinAttempt(Date.now(), storage);
+    if (!failStatus.allowed) {
+      throw new Error(formatPinLockoutError(failStatus.remainingMs));
+    }
+    throw err;
+  }
+
+  const pinCheck = await validateLocalPin(newPin, false, uid, storage);
   if (!pinCheck.valid) {
     throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
   }
@@ -994,7 +1215,8 @@ export async function updateLocalPinForAccount(
       vaultIv: sealed.vaultIv,
       vaultCiphertext: sealed.vaultCiphertext,
     },
-    true
+    true,
+    storage
   );
 }
 
@@ -1337,12 +1559,27 @@ export async function deleteOwnAccountCompletely(params: {
     throw new Error(t('safety.errCannotDeleteLegacy'));
   }
 
+  const guardStatus = getPinAttemptStatus();
+  if (!guardStatus.allowed) {
+    throw new Error(formatPinLockoutError(guardStatus.remainingMs));
+  }
+
   const identity = getAllLocalIdentities().find((a) => a.uid === uid);
   if (!identity) {
     throw new Error(t('err.localAccountNotFound'));
   }
 
-  const authPassword = await unsealAuthSecretWithPin(identity, cleanPin);
+  let authPassword: string;
+  try {
+    authPassword = await unsealAuthSecretWithPin(identity, cleanPin);
+    resetPinAttemptGuard();
+  } catch (err: any) {
+    const failStatus = recordFailedPinAttempt();
+    if (!failStatus.allowed) {
+      throw new Error(formatPinLockoutError(failStatus.remainingMs));
+    }
+    throw err;
+  }
 
   await initFirebase();
   const auth = getFirebaseAuth();
@@ -1360,6 +1597,10 @@ export async function deleteOwnAccountCompletely(params: {
     const activeEmail = (user.email || identity.internalEmail).toLowerCase();
     const emailCred = EmailAuthProvider.credential(activeEmail, authPassword);
     await reauthenticateWithCredential(user, emailCred);
+  }
+
+  if (!user || user.uid !== uid) {
+    throw new Error(t('err.localAccountNotFound'));
   }
 
   await user.getIdToken(true).catch(() => {});
@@ -1503,7 +1744,7 @@ export async function deleteOwnAccountCompletely(params: {
   // 9. Limpa cofre local e IndexedDB exclusivamente para esta conta
   const deletedList = Array.from(deletedConversationIds);
   removeAccountFromLocalVault(uid, deletedList);
-  await clearAccountScopedIndexedDBData(deletedList);
+  await clearAccountScopedIndexedDBData(deletedList, uid);
 
   return { deletedConversationIds: deletedList };
 }

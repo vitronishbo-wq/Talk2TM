@@ -7,6 +7,7 @@
  */
 
 import { getUserByPin, AllowedUser } from '../config';
+import { getActiveVaultPinLengths } from '../identity';
 import { t } from '../i18n';
 
 const DEFAULT_ADMIN_ROUTE_TRIGGER = '*123456789*#';
@@ -46,6 +47,8 @@ export function isAdminRouteSequence(raw: string): boolean {
 export interface CalculatorCallbacks {
   onUnlock: (user: AllowedUser, pin: string) => void;
   onCheckCustomPin?: (displayValue: string, inputSequence: string) => Promise<boolean>;
+  onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
+  onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenManualEntry?: () => void;
   onOpenAdminRoute?: () => void;
 }
@@ -61,6 +64,8 @@ export class MobileCalculator {
   private waitingForOperand: boolean = false;
   private inputSequence: string = '';
   private customPinCheckSeq: number = 0;
+  private pendingPinFailTimerId: ReturnType<typeof setTimeout> | null = null;
+  private hasPendingFailedPinAttempt: boolean = false;
 
   private displayEl!: HTMLElement;
   private expressionEl!: HTMLElement;
@@ -235,15 +240,33 @@ export class MobileCalculator {
     this.expressionEl.textContent = this.expressionValue;
   }
 
+  private cancelPendingPinFailure(): void {
+    if (this.pendingPinFailTimerId) {
+      clearTimeout(this.pendingPinFailTimerId);
+      this.pendingPinFailTimerId = null;
+    }
+    this.hasPendingFailedPinAttempt = false;
+  }
+
+  private commitPendingPinFailure(): void {
+    if (!this.hasPendingFailedPinAttempt) return;
+    this.cancelPendingPinFailure();
+    this.callbacks.onRecordFailedPinAttempt?.();
+  }
+
   /**
    * Verifica se a senha de Truman (852456) ou Mãezinha (135790) foi digitada
    */
   public checkSecretUnlock(): boolean {
+    if (this.callbacks.onCheckPinAttemptBlocked?.()?.blocked) {
+      return false;
+    }
     const cleanDisplay = this.displayValue.trim();
 
     // 1. Verifica pelo display exato
     const userFromDisplay = getUserByPin(cleanDisplay);
     if (userFromDisplay) {
+      this.cancelPendingPinFailure();
       this.clear();
       this.callbacks.onUnlock(userFromDisplay, cleanDisplay);
       return true;
@@ -251,11 +274,13 @@ export class MobileCalculator {
 
     // 2. Verifica se o display termina com a senha (caso haja dígitos anteriores)
     if (cleanDisplay.endsWith('852456')) {
+      this.cancelPendingPinFailure();
       this.clear();
       this.callbacks.onUnlock('Truman', '852456');
       return true;
     }
     if (cleanDisplay.endsWith('135790')) {
+      this.cancelPendingPinFailure();
       this.clear();
       this.callbacks.onUnlock('Mãezinha', '135790');
       return true;
@@ -263,11 +288,13 @@ export class MobileCalculator {
 
     // 3. Verifica sequência contínua digitada
     if (this.inputSequence.endsWith('852456')) {
+      this.cancelPendingPinFailure();
       this.clear();
       this.callbacks.onUnlock('Truman', '852456');
       return true;
     }
     if (this.inputSequence.endsWith('135790')) {
+      this.cancelPendingPinFailure();
       this.clear();
       this.callbacks.onUnlock('Mãezinha', '135790');
       return true;
@@ -278,13 +305,32 @@ export class MobileCalculator {
 
   private triggerCustomPinCheck(): void {
     if (!this.callbacks.onCheckCustomPin || !this.isVisible) return;
+    if (this.callbacks.onCheckPinAttemptBlocked?.()?.blocked) {
+      return;
+    }
     const seq = ++this.customPinCheckSeq;
     const displaySnap = this.displayValue.trim();
     const sequenceSnap = this.inputSequence;
+    const isArithmeticContext = this.operator !== null;
 
     void this.callbacks.onCheckCustomPin(displaySnap, sequenceSnap).then((unlocked) => {
       if (unlocked && seq === this.customPinCheckSeq) {
+        this.cancelPendingPinFailure();
         this.clear();
+        return;
+      }
+      if (!unlocked && seq === this.customPinCheckSeq && !isArithmeticContext && /^\d{6,}$/.test(displaySnap)) {
+        const activeLengths = getActiveVaultPinLengths();
+        if (activeLengths.includes(displaySnap.length)) {
+          this.hasPendingFailedPinAttempt = true;
+          if (this.pendingPinFailTimerId) {
+            clearTimeout(this.pendingPinFailTimerId);
+          }
+          this.pendingPinFailTimerId = setTimeout(() => {
+            this.pendingPinFailTimerId = null;
+            this.commitPendingPinFailure();
+          }, 950);
+        }
       }
     }).catch(() => {
       // Silencioso: nunca quebra a calculadora
@@ -307,6 +353,7 @@ export class MobileCalculator {
   }
 
   public inputDigit(digit: string): void {
+    this.cancelPendingPinFailure();
     if (this.appendSequenceToken(digit)) {
       return;
     }
@@ -344,6 +391,7 @@ export class MobileCalculator {
   }
 
   public backspace(): void {
+    this.commitPendingPinFailure();
     if (this.displayValue.length > 1) {
       this.displayValue = this.displayValue.slice(0, -1);
     } else {
@@ -356,6 +404,7 @@ export class MobileCalculator {
   }
 
   public clear(): void {
+    this.commitPendingPinFailure();
     this.displayValue = '0';
     this.expressionValue = '';
     this.operator = null;
@@ -385,6 +434,7 @@ export class MobileCalculator {
   }
 
   public setOperator(nextOperator: string): void {
+    this.cancelPendingPinFailure();
     if (this.appendSequenceToken(nextOperator)) {
       return;
     }

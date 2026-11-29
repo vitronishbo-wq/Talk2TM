@@ -5,7 +5,7 @@
  */
 
 import { AllowedUser, getUserByPin } from '../config';
-import { getAllLocalIdentities } from '../identity';
+import { getActiveVaultPinLengths, getAllLocalIdentities } from '../identity';
 import { isAdminRouteSequence, normalizeCalculatorSequence } from './calculator';
 import { t } from '../i18n';
 
@@ -16,6 +16,8 @@ export function getTalk2TMIconSvg(size: number = 64, className: string = 'ttm-br
 export interface Talk2TMLockCallbacks {
   onUnlock: (user: AllowedUser, pin: string) => void;
   onCheckCustomPin?: (displayValue: string, inputSequence: string) => Promise<boolean>;
+  onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
+  onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenOnboarding: () => void;
   onOpenRecovery: () => void;
   onOpenAdminRoute?: () => void;
@@ -42,6 +44,8 @@ export class Talk2TMLockScreen {
   private asteriskBtnEl?: HTMLButtonElement;
   private hashBtnEl?: HTMLButtonElement;
   private feedbackTimerId: ReturnType<typeof setTimeout> | null = null;
+  private pendingFailTimerId: ReturnType<typeof setTimeout> | null = null;
+  private hasUncommittedFailedAttempt: boolean = false;
 
   constructor(container: HTMLElement, callbacks: Talk2TMLockCallbacks) {
     this.container = container;
@@ -198,10 +202,36 @@ export class Talk2TMLockScreen {
     });
   }
 
+  private showBlockedFeedback(remainingMs: number): void {
+    const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
+    this.showError(t('err.pinLockedTemporary', { seconds }));
+  }
+
+  private cancelPendingFailTimer(): void {
+    if (this.pendingFailTimerId) {
+      clearTimeout(this.pendingFailTimerId);
+      this.pendingFailTimerId = null;
+    }
+    this.hasUncommittedFailedAttempt = false;
+  }
+
+  private commitPendingFailedAttempt(showErrorMsg: boolean = false): void {
+    if (!this.hasUncommittedFailedAttempt) return;
+    this.cancelPendingFailTimer();
+    const res = this.callbacks.onRecordFailedPinAttempt?.();
+    if (res?.blocked) {
+      this.showBlockedFeedback(res.remainingMs);
+    } else if (showErrorMsg) {
+      const hasAccounts = getAllLocalIdentities().length > 0;
+      this.showError(hasAccounts ? t('lock.wrongPin') : t('lock.noAccount'));
+    }
+  }
+
   public inputToken(rawToken: string): void {
     const clean = normalizeCalculatorSequence(rawToken);
     if (!clean) return;
 
+    this.cancelPendingFailTimer();
     this.clearFeedback();
     this.sequence += clean;
     if (this.sequence.length > 256) {
@@ -210,8 +240,18 @@ export class Talk2TMLockScreen {
     this.renderPinVisor();
 
     if (isAdminRouteSequence(this.sequence)) {
+      this.cancelPendingFailTimer();
       this.clear();
       this.callbacks.onOpenAdminRoute?.();
+      return;
+    }
+
+    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
+    if (blockState?.blocked) {
+      this.cancelPendingFailTimer();
+      this.sequence = '';
+      this.renderPinVisor();
+      this.showBlockedFeedback(blockState.remainingMs);
       return;
     }
 
@@ -223,19 +263,25 @@ export class Talk2TMLockScreen {
   }
 
   private checkLegacyUnlock(): boolean {
+    if (this.callbacks.onCheckPinAttemptBlocked?.()?.blocked) {
+      return false;
+    }
     const exactUser = getUserByPin(this.sequence);
     if (exactUser) {
       const matched = this.sequence;
+      this.cancelPendingFailTimer();
       this.clear();
       this.callbacks.onUnlock(exactUser, matched);
       return true;
     }
     if (this.sequence.endsWith('852456')) {
+      this.cancelPendingFailTimer();
       this.clear();
       this.callbacks.onUnlock('Truman', '852456');
       return true;
     }
     if (this.sequence.endsWith('135790')) {
+      this.cancelPendingFailTimer();
       this.clear();
       this.callbacks.onUnlock('Mãezinha', '135790');
       return true;
@@ -250,14 +296,27 @@ export class Talk2TMLockScreen {
     try {
       const unlocked = await this.callbacks.onCheckCustomPin(snap, snap);
       if (unlocked && seqId === this.checkSeq) {
+        this.cancelPendingFailTimer();
         this.clear();
         return true;
       }
-      if (showErrorOnMiss && seqId === this.checkSeq && snap.length > 0) {
-        const hasAccounts = getAllLocalIdentities().length > 0;
-        this.showError(
-          hasAccounts ? t('lock.wrongPin') : t('lock.noAccount')
-        );
+      if (seqId === this.checkSeq && snap.length > 0) {
+        const activeLengths = getActiveVaultPinLengths();
+        const matchesCandidateLen =
+          /^\d{6,}$/.test(snap) && activeLengths.includes(snap.length);
+        if (showErrorOnMiss) {
+          this.hasUncommittedFailedAttempt = true;
+          this.commitPendingFailedAttempt(true);
+        } else if (matchesCandidateLen) {
+          this.hasUncommittedFailedAttempt = true;
+          if (this.pendingFailTimerId) {
+            clearTimeout(this.pendingFailTimerId);
+          }
+          this.pendingFailTimerId = setTimeout(() => {
+            this.pendingFailTimerId = null;
+            this.commitPendingFailedAttempt(true);
+          }, 950);
+        }
       }
     } catch {
       // Silencioso
@@ -267,8 +326,17 @@ export class Talk2TMLockScreen {
 
   private async verifyManualSubmit(): Promise<void> {
     if (isAdminRouteSequence(this.sequence)) {
+      this.cancelPendingFailTimer();
       this.clear();
       this.callbacks.onOpenAdminRoute?.();
+      return;
+    }
+    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
+    if (blockState?.blocked) {
+      this.cancelPendingFailTimer();
+      this.sequence = '';
+      this.renderPinVisor();
+      this.showBlockedFeedback(blockState.remainingMs);
       return;
     }
     if (this.checkLegacyUnlock()) {
@@ -282,6 +350,7 @@ export class Talk2TMLockScreen {
   }
 
   public backspace(): void {
+    this.commitPendingFailedAttempt(false);
     if (this.sequence.length > 0) {
       this.sequence = this.sequence.slice(0, -1);
       this.clearFeedback();
@@ -290,6 +359,7 @@ export class Talk2TMLockScreen {
   }
 
   public clear(): void {
+    this.commitPendingFailedAttempt(false);
     this.sequence = '';
     this.clearFeedback();
     this.renderPinVisor();

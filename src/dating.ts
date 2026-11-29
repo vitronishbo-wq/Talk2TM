@@ -61,7 +61,13 @@ import {
   loadLocalBlockedUids,
   saveLocalRateLimitState,
 } from './safety';
-import { deleteDatingPhotoFromStorage, uploadDatingPhotoWebP } from './media/photo';
+import {
+  DatingPhotoError,
+  deleteDatingPhotoFromStorage,
+  UploadDatingPhotoOptions,
+  uploadDatingPhotoWebP,
+  UploadedDatingPhoto,
+} from './media/photo';
 
 export const DATING_DAILY_DISCOVERY_LIMIT = 5;
 export const DATING_MIN_AGE = 18;
@@ -521,6 +527,142 @@ export function recordLocalEvaluation(
 // Persistência e Consultas Paginadas no Firestore (`datingProfiles`)
 // ====================================================================
 
+const DATING_DEFAULT_WRITE_TIMEOUT_MS = 6_000;
+const DATING_OFFLINE_WRITE_TIMEOUT_MS = 350;
+
+const profileMutationQueueByUid = new Map<string, Promise<unknown>>();
+const photoGenerationByUid = new Map<string, number>();
+
+export function getDatingPhotoGeneration(uid: string): number {
+  return photoGenerationByUid.get((uid || '').trim()) || 0;
+}
+
+export function bumpDatingPhotoGeneration(uid: string): number {
+  const cleanUid = (uid || '').trim();
+  const next = (photoGenerationByUid.get(cleanUid) || 0) + 1;
+  photoGenerationByUid.set(cleanUid, next);
+  return next;
+}
+
+export function enqueueDatingProfileMutation<T>(uid: string, task: () => Promise<T>): Promise<T> {
+  const cleanUid = (uid || '').trim();
+  const prev = profileMutationQueueByUid.get(cleanUid) || Promise.resolve();
+  const run = prev.catch(() => undefined).then(task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  profileMutationQueueByUid.set(cleanUid, tail);
+  void tail.then(() => {
+    if (profileMutationQueueByUid.get(cleanUid) === tail) {
+      profileMutationQueueByUid.delete(cleanUid);
+    }
+  });
+  return run;
+}
+
+export function clearDatingRuntimeStateForTests(): void {
+  profileMutationQueueByUid.clear();
+  photoGenerationByUid.clear();
+}
+
+export interface DatingProfileWriteResult {
+  profile: DatingProfile;
+  pendingOfflineSync: boolean;
+}
+
+export interface DatingProfilePersistenceDeps {
+  getExistingRemote?: (uid: string) => Promise<DatingProfile | null>;
+  createRemote?: (profile: DatingProfile) => Promise<void>;
+  updateRemote?: (uid: string, patch: Record<string, unknown>) => Promise<void>;
+  uploadPhoto?: (
+    uid: string,
+    blob: Blob,
+    opts?: UploadDatingPhotoOptions
+  ) => Promise<UploadedDatingPhoto>;
+  deletePhoto?: (uid: string) => Promise<void>;
+  isOnline?: () => boolean;
+}
+
+export interface UpsertDatingProfileOptions {
+  existingProfile?: DatingProfile | null;
+  writeTimeoutMs?: number;
+  deps?: DatingProfilePersistenceDeps;
+}
+
+function isOfflineState(deps?: DatingProfilePersistenceDeps): boolean {
+  if (deps?.isOnline) return !deps.isOnline();
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+async function awaitWriteWithOfflineFallback(
+  writePromise: Promise<void>,
+  opts: { writeTimeoutMs?: number; offline: boolean }
+): Promise<{ pendingOfflineSync: boolean }> {
+  const timeoutMs = opts.offline
+    ? Math.min(opts.writeTimeoutMs ?? DATING_OFFLINE_WRITE_TIMEOUT_MS, DATING_OFFLINE_WRITE_TIMEOUT_MS)
+    : Math.max(100, opts.writeTimeoutMs ?? DATING_DEFAULT_WRITE_TIMEOUT_MS);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+
+  // Evita unhandled rejection caso o servidor rejeite após o timeout de rede instável
+  const guardedWrite = writePromise.then(
+    () => ({ pendingOfflineSync: false }),
+    (err) => {
+      if (timedOut) {
+        console.warn('Talk2TM [Dating]: Sincronização em segundo plano falhou após gravação local:', err);
+        return { pendingOfflineSync: true };
+      }
+      throw err;
+    }
+  );
+
+  try {
+    return await Promise.race([
+      guardedWrite,
+      new Promise<{ pendingOfflineSync: boolean }>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve({ pendingOfflineSync: true });
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function createDefaultFirestoreDeps(uid: string): Promise<Required<DatingProfilePersistenceDeps>> {
+  await initFirebase();
+  const db = getFirebaseDB();
+  const auth = getFirebaseAuth();
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error(t('err.firebaseUnavailable'));
+  }
+
+  return {
+    getExistingRemote: (targetUid: string) => getOwnDatingProfile(targetUid),
+    createRemote: async (profile: DatingProfile) => {
+      try {
+        await setDoc(doc(db, 'datingProfiles', profile.uid), profile);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `datingProfiles/${profile.uid}`);
+      }
+    },
+    updateRemote: async (targetUid: string, patch: Record<string, unknown>) => {
+      try {
+        await updateDoc(doc(db, 'datingProfiles', targetUid), patch);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `datingProfiles/${targetUid}`);
+      }
+    },
+    uploadPhoto: (targetUid, blob, opts) => uploadDatingPhotoWebP(targetUid, blob, opts),
+    deletePhoto: (targetUid) => deleteDatingPhotoFromStorage(targetUid),
+    isOnline: () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+  };
+}
+
 export async function getOwnDatingProfile(uid: string): Promise<DatingProfile | null> {
   const cached = loadSavedDatingProfile(uid);
   await initFirebase();
@@ -544,61 +686,13 @@ export async function getOwnDatingProfile(uid: string): Promise<DatingProfile | 
   }
 }
 
-export async function upsertOwnDatingProfile(
-  uid: string,
-  talk2tmId: string,
-  input: DatingProfileInput
-): Promise<DatingProfile> {
-  const check = validateDatingProfileInput(input);
-  if (!check.valid || !check.normalized) {
-    throw new Error(check.error || t('dating.errProfileInvalid'));
-  }
-
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error(t('err.firebaseUnavailable'));
-  }
-
-  const existing = await getOwnDatingProfile(uid).catch(() => loadSavedDatingProfile(uid));
-  const nowIso = new Date().toISOString();
-  const norm = check.normalized;
-
-  if (!existing) {
-    const profile: DatingProfile = {
-      uid,
-      talk2tmId,
-      displayName: norm.displayName,
-      age: norm.age,
-      gender: norm.gender,
-      seeking: norm.seeking,
-      countryCode: norm.countryCode,
-      city: norm.city,
-      cityKey: norm.cityKey,
-      bio: norm.bio,
-      intent: norm.intent,
-      adultConfirmed: true,
-      termsAcceptedAt: nowIso,
-      termsVersion: DATING_TERMS_VERSION,
-      discoverable: norm.discoverable,
-      paused: norm.paused,
-      suspended: false,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    try {
-      await setDoc(doc(db, 'datingProfiles', uid), profile);
-      saveLocalDatingProfile(profile);
-      return profile;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `datingProfiles/${uid}`);
-    }
-  }
-
-  const updated: DatingProfile = {
-    ...existing,
+function buildUpdatedDatingProfileFields(
+  base: DatingProfile,
+  norm: NonNullable<ReturnType<typeof validateDatingProfileInput>['normalized']>,
+  nowIso: string
+): { merged: DatingProfile; patch: Record<string, unknown> } {
+  const merged: DatingProfile = {
+    ...base,
     displayName: norm.displayName,
     age: norm.age,
     gender: norm.gender,
@@ -609,36 +703,141 @@ export async function upsertOwnDatingProfile(
     bio: norm.bio,
     intent: norm.intent,
     adultConfirmed: true,
-    termsAcceptedAt: existing.termsAcceptedAt || nowIso,
-    termsVersion: existing.termsVersion || DATING_TERMS_VERSION,
+    termsAcceptedAt: base.termsAcceptedAt || nowIso,
+    termsVersion: base.termsVersion || DATING_TERMS_VERSION,
     discoverable: norm.discoverable,
     paused: norm.paused,
     updatedAt: nowIso,
   };
 
-  try {
-    await updateDoc(doc(db, 'datingProfiles', uid), {
-      displayName: updated.displayName,
-      age: updated.age,
-      gender: updated.gender,
-      seeking: updated.seeking,
-      countryCode: updated.countryCode,
-      city: updated.city,
-      cityKey: updated.cityKey,
-      bio: updated.bio,
-      intent: updated.intent,
-      adultConfirmed: true,
-      termsAcceptedAt: updated.termsAcceptedAt,
-      termsVersion: updated.termsVersion,
-      discoverable: updated.discoverable,
-      paused: updated.paused,
-      updatedAt: updated.updatedAt,
-    });
-    saveLocalDatingProfile(updated);
-    return updated;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `datingProfiles/${uid}`);
+  // Nunca sobrescreve campos de fotografia (photoUrl/photoPath/photoStatus) durante edição textual
+  const patch: Record<string, unknown> = {
+    displayName: merged.displayName,
+    age: merged.age,
+    gender: merged.gender,
+    seeking: merged.seeking,
+    countryCode: merged.countryCode,
+    city: merged.city,
+    cityKey: merged.cityKey,
+    bio: merged.bio,
+    intent: merged.intent,
+    adultConfirmed: true,
+    termsAcceptedAt: merged.termsAcceptedAt,
+    termsVersion: merged.termsVersion,
+    discoverable: merged.discoverable,
+    paused: merged.paused,
+    updatedAt: merged.updatedAt,
+  };
+
+  return { merged, patch };
+}
+
+export async function upsertOwnDatingProfileWithSyncMeta(
+  uid: string,
+  talk2tmId: string,
+  input: DatingProfileInput,
+  options: UpsertDatingProfileOptions = {}
+): Promise<DatingProfileWriteResult> {
+  const check = validateDatingProfileInput(input);
+  if (!check.valid || !check.normalized) {
+    throw new Error(check.error || t('dating.errProfileInvalid'));
   }
+
+  const norm = check.normalized;
+  const customDeps = options.deps;
+  const resolvedDeps: DatingProfilePersistenceDeps = customDeps
+    ? {
+        getExistingRemote: customDeps.getExistingRemote ?? ((id) => getOwnDatingProfile(id)),
+        createRemote: customDeps.createRemote ?? (async () => {}),
+        updateRemote: customDeps.updateRemote ?? (async () => {}),
+        uploadPhoto: customDeps.uploadPhoto ?? uploadDatingPhotoWebP,
+        deletePhoto: customDeps.deletePhoto ?? deleteDatingPhotoFromStorage,
+        isOnline: customDeps.isOnline,
+      }
+    : await createDefaultFirestoreDeps(uid);
+
+  return await enqueueDatingProfileMutation(uid, async () => {
+    const cached = loadSavedDatingProfile(uid);
+    let existing: DatingProfile | null;
+    if (options.existingProfile !== undefined) {
+      existing = cached || options.existingProfile;
+    } else if (cached) {
+      existing = cached;
+    } else {
+      existing = await resolvedDeps.getExistingRemote!(uid).catch(() => loadSavedDatingProfile(uid));
+    }
+
+    const nowIso = new Date().toISOString();
+    const offline = isOfflineState(resolvedDeps);
+
+    if (!existing) {
+      const profile: DatingProfile = {
+        uid,
+        talk2tmId,
+        displayName: norm.displayName,
+        age: norm.age,
+        gender: norm.gender,
+        seeking: norm.seeking,
+        countryCode: norm.countryCode,
+        city: norm.city,
+        cityKey: norm.cityKey,
+        bio: norm.bio,
+        intent: norm.intent,
+        adultConfirmed: true,
+        termsAcceptedAt: nowIso,
+        termsVersion: DATING_TERMS_VERSION,
+        discoverable: norm.discoverable,
+        paused: norm.paused,
+        suspended: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      saveLocalDatingProfile(profile);
+
+      const writePromise = (async () => {
+        try {
+          await resolvedDeps.createRemote!(profile);
+        } catch (createErr) {
+          // Caso raro: cache local vazio, mas documento já existia no Firestore -> recupera 1x e faz updateDoc
+          const remote = await resolvedDeps.getExistingRemote!(uid).catch(() => null);
+          if (!remote) {
+            throw createErr;
+          }
+          const { merged, patch } = buildUpdatedDatingProfileFields(remote, norm, nowIso);
+          saveLocalDatingProfile(merged);
+          await resolvedDeps.updateRemote!(uid, patch);
+        }
+      })();
+
+      const syncRes = await awaitWriteWithOfflineFallback(writePromise, {
+        writeTimeoutMs: options.writeTimeoutMs,
+        offline,
+      });
+      const finalProfile = loadSavedDatingProfile(uid) || profile;
+      return { profile: finalProfile, pendingOfflineSync: syncRes.pendingOfflineSync };
+    }
+
+    const { merged, patch } = buildUpdatedDatingProfileFields(existing, norm, nowIso);
+    saveLocalDatingProfile(merged);
+
+    const writePromise = resolvedDeps.updateRemote!(uid, patch);
+    const syncRes = await awaitWriteWithOfflineFallback(writePromise, {
+      writeTimeoutMs: options.writeTimeoutMs,
+      offline,
+    });
+    return { profile: merged, pendingOfflineSync: syncRes.pendingOfflineSync };
+  });
+}
+
+export async function upsertOwnDatingProfile(
+  uid: string,
+  talk2tmId: string,
+  input: DatingProfileInput,
+  options?: UpsertDatingProfileOptions
+): Promise<DatingProfile> {
+  const res = await upsertOwnDatingProfileWithSyncMeta(uid, talk2tmId, input, options);
+  return res.profile;
 }
 
 /**
@@ -658,128 +857,204 @@ export function shouldDisplayCandidatePhoto(
 export async function updateOwnDatingPhoto(params: {
   uid: string;
   fileBlob: Blob;
+  existingProfile?: DatingProfile | null;
+  expectedGeneration?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
+  writeTimeoutMs?: number;
+  deps?: DatingProfilePersistenceDeps;
 }): Promise<DatingProfile> {
   const { uid, fileBlob } = params;
-  const existing = await getOwnDatingProfile(uid);
-  if (!existing) {
+  const cachedOrProvided = loadSavedDatingProfile(uid) ?? params.existingProfile ?? null;
+
+  const resolvedDeps: DatingProfilePersistenceDeps = params.deps
+    ? {
+        getExistingRemote: params.deps.getExistingRemote ?? ((id) => getOwnDatingProfile(id)),
+        createRemote: params.deps.createRemote ?? (async () => {}),
+        updateRemote: params.deps.updateRemote ?? (async () => {}),
+        uploadPhoto: params.deps.uploadPhoto ?? uploadDatingPhotoWebP,
+        deletePhoto: params.deps.deletePhoto ?? deleteDatingPhotoFromStorage,
+        isOnline: params.deps.isOnline,
+      }
+    : await createDefaultFirestoreDeps(uid);
+
+  const existingCheck =
+    cachedOrProvided || (await resolvedDeps.getExistingRemote!(uid).catch(() => null));
+  if (!existingCheck) {
     throw new Error(t('dating.errProfileNotFound'));
   }
 
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error(t('err.firebaseUnavailable'));
+  if (
+    params.expectedGeneration !== undefined &&
+    params.expectedGeneration !== getDatingPhotoGeneration(uid)
+  ) {
+    throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
   }
 
-  const { photoUrl, photoPath } = await uploadDatingPhotoWebP(uid, fileBlob);
-  const nowIso = new Date().toISOString();
-  const updated: DatingProfile = {
-    ...existing,
-    photoUrl,
-    photoPath,
-    photoStatus: 'pending',
-    photoUpdatedAt: nowIso,
-    photoModerationNote: null,
-    updatedAt: nowIso,
-  };
+  // Upload no Storage ocorre FORA da fila de escrita textual para nunca travar edições do perfil.
+  // Se falhar, a fotografia anterior no Firestore e no cache local permanece intacta.
+  const { photoUrl, photoPath } = await resolvedDeps.uploadPhoto!(uid, fileBlob, {
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    onProgress: params.onProgress,
+  });
 
-  try {
-    await updateDoc(doc(db, 'datingProfiles', uid), {
+  if (
+    params.signal?.aborted ||
+    (params.expectedGeneration !== undefined &&
+      params.expectedGeneration !== getDatingPhotoGeneration(uid))
+  ) {
+    throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
+  }
+
+  return await enqueueDatingProfileMutation(uid, async () => {
+    if (
+      params.signal?.aborted ||
+      (params.expectedGeneration !== undefined &&
+        params.expectedGeneration !== getDatingPhotoGeneration(uid))
+    ) {
+      throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
+    }
+
+    const latest = loadSavedDatingProfile(uid) || existingCheck;
+    const nowIso = new Date().toISOString();
+    const updated: DatingProfile = {
+      ...latest,
       photoUrl,
       photoPath,
       photoStatus: 'pending',
       photoUpdatedAt: nowIso,
       photoModerationNote: null,
       updatedAt: nowIso,
-    });
+    };
+
     saveLocalDatingProfile(updated);
+    const offline = isOfflineState(resolvedDeps);
+    await awaitWriteWithOfflineFallback(
+      resolvedDeps.updateRemote!(uid, {
+        photoUrl,
+        photoPath,
+        photoStatus: 'pending',
+        photoUpdatedAt: nowIso,
+        photoModerationNote: null,
+        updatedAt: nowIso,
+      }),
+      { writeTimeoutMs: params.writeTimeoutMs, offline }
+    );
     return updated;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `datingProfiles/${uid}`);
-  }
+  });
 }
 
-export async function removeOwnDatingPhoto(uid: string): Promise<DatingProfile> {
-  const existing = await getOwnDatingProfile(uid);
-  if (!existing) {
-    throw new Error(t('dating.errProfileNotFound'));
-  }
+export async function removeOwnDatingPhoto(
+  uid: string,
+  options: {
+    existingProfile?: DatingProfile | null;
+    writeTimeoutMs?: number;
+    deps?: DatingProfilePersistenceDeps;
+  } = {}
+): Promise<DatingProfile> {
+  // Invalida qualquer upload em voo antes mesmo de adquirir o lock
+  bumpDatingPhotoGeneration(uid);
 
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error(t('err.firebaseUnavailable'));
-  }
+  const resolvedDeps: DatingProfilePersistenceDeps = options.deps
+    ? {
+        getExistingRemote: options.deps.getExistingRemote ?? ((id) => getOwnDatingProfile(id)),
+        createRemote: options.deps.createRemote ?? (async () => {}),
+        updateRemote: options.deps.updateRemote ?? (async () => {}),
+        uploadPhoto: options.deps.uploadPhoto ?? uploadDatingPhotoWebP,
+        deletePhoto: options.deps.deletePhoto ?? deleteDatingPhotoFromStorage,
+        isOnline: options.deps.isOnline,
+      }
+    : await createDefaultFirestoreDeps(uid);
 
-  const nowIso = new Date().toISOString();
-  const updated: DatingProfile = {
-    ...existing,
-    photoUrl: null,
-    photoPath: null,
-    photoStatus: 'none',
-    photoUpdatedAt: nowIso,
-    photoModerationNote: null,
-    updatedAt: nowIso,
-  };
+  return await enqueueDatingProfileMutation(uid, async () => {
+    const existing =
+      loadSavedDatingProfile(uid) ??
+      options.existingProfile ??
+      (await resolvedDeps.getExistingRemote!(uid).catch(() => null));
+    if (!existing) {
+      throw new Error(t('dating.errProfileNotFound'));
+    }
 
-  try {
-    await updateDoc(doc(db, 'datingProfiles', uid), {
+    const nowIso = new Date().toISOString();
+    const updated: DatingProfile = {
+      ...existing,
       photoUrl: null,
       photoPath: null,
       photoStatus: 'none',
       photoUpdatedAt: nowIso,
       photoModerationNote: null,
       updatedAt: nowIso,
-    });
-    await deleteDatingPhotoFromStorage(uid);
+    };
+
     saveLocalDatingProfile(updated);
+    const offline = isOfflineState(resolvedDeps);
+    await awaitWriteWithOfflineFallback(
+      resolvedDeps.updateRemote!(uid, {
+        photoUrl: null,
+        photoPath: null,
+        photoStatus: 'none',
+        photoUpdatedAt: nowIso,
+        photoModerationNote: null,
+        updatedAt: nowIso,
+      }),
+      { writeTimeoutMs: options.writeTimeoutMs, offline }
+    );
+    await resolvedDeps.deletePhoto!(uid);
     return updated;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `datingProfiles/${uid}`);
-  }
+  });
 }
 
 export async function setDatingProfileVisibility(
   uid: string,
-  opts: { discoverable?: boolean; paused?: boolean }
+  opts: { discoverable?: boolean; paused?: boolean },
+  options: { existingProfile?: DatingProfile | null; writeTimeoutMs?: number; deps?: DatingProfilePersistenceDeps } = {}
 ): Promise<DatingProfile> {
-  const existing = await getOwnDatingProfile(uid);
-  if (!existing) {
-    throw new Error(t('dating.errProfileNotFound'));
-  }
+  const resolvedDeps: DatingProfilePersistenceDeps = options.deps
+    ? {
+        getExistingRemote: options.deps.getExistingRemote ?? ((id) => getOwnDatingProfile(id)),
+        createRemote: options.deps.createRemote ?? (async () => {}),
+        updateRemote: options.deps.updateRemote ?? (async () => {}),
+        uploadPhoto: options.deps.uploadPhoto ?? uploadDatingPhotoWebP,
+        deletePhoto: options.deps.deletePhoto ?? deleteDatingPhotoFromStorage,
+        isOnline: options.deps.isOnline,
+      }
+    : await createDefaultFirestoreDeps(uid);
 
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error(t('err.firebaseUnavailable'));
-  }
+  return await enqueueDatingProfileMutation(uid, async () => {
+    const existing =
+      loadSavedDatingProfile(uid) ??
+      options.existingProfile ??
+      (await resolvedDeps.getExistingRemote!(uid).catch(() => null));
+    if (!existing) {
+      throw new Error(t('dating.errProfileNotFound'));
+    }
 
-  const nextDiscoverable =
-    typeof opts.discoverable === 'boolean' ? opts.discoverable : existing.discoverable;
-  const nextPaused = typeof opts.paused === 'boolean' ? opts.paused : existing.paused;
-  const nowIso = new Date().toISOString();
+    const nextDiscoverable =
+      typeof opts.discoverable === 'boolean' ? opts.discoverable : existing.discoverable;
+    const nextPaused = typeof opts.paused === 'boolean' ? opts.paused : existing.paused;
+    const nowIso = new Date().toISOString();
 
-  const updated: DatingProfile = {
-    ...existing,
-    discoverable: nextDiscoverable,
-    paused: nextPaused,
-    updatedAt: nowIso,
-  };
-
-  try {
-    await updateDoc(doc(db, 'datingProfiles', uid), {
+    const updated: DatingProfile = {
+      ...existing,
       discoverable: nextDiscoverable,
       paused: nextPaused,
       updatedAt: nowIso,
-    });
+    };
+
     saveLocalDatingProfile(updated);
+    const offline = isOfflineState(resolvedDeps);
+    await awaitWriteWithOfflineFallback(
+      resolvedDeps.updateRemote!(uid, {
+        discoverable: nextDiscoverable,
+        paused: nextPaused,
+        updatedAt: nowIso,
+      }),
+      { writeTimeoutMs: options.writeTimeoutMs, offline }
+    );
     return updated;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `datingProfiles/${uid}`);
-  }
+  });
 }
 
 export async function syncEvaluationsFromFirestore(uid: string): Promise<void> {

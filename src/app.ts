@@ -29,6 +29,7 @@ import {
   DatingProfile,
   DatingProfileInput,
   Message,
+  PendingPhotoUploadRecord,
   ReportReason,
   ReportSourceType,
   Room,
@@ -65,9 +66,10 @@ import {
   subscribeToDatingMatches,
   unmatchDatingConnection,
   updateOwnDatingPhoto,
-  upsertOwnDatingProfile,
+  upsertOwnDatingProfileWithSyncMeta,
   validateDatingFilters,
 } from './dating';
+import { DatingPhotoError } from './media/photo';
 import { dispatchDiscreetNotification } from './notifications';
 import { recordUserWeeklyActivityIfNeeded } from './growth';
 import {
@@ -111,6 +113,9 @@ import {
   saveLocalLastReadTimestamp,
   getLocalLastReadTimestamp,
   clearBilateralLocalStores,
+  clearInMemoryHiddenMessageCache,
+  getPendingPhotoUpload,
+  clearPendingPhotoUpload,
 } from './storage/indexeddb';
 import {
   initFirebase,
@@ -163,12 +168,16 @@ import {
   completeEmailActivationInApp,
   completePasswordResetInApp,
   deleteOwnAccountCompletely,
-  findLocalIdentityByPin,
+  findLocalIdentitiesByPin,
+  formatPinLockoutError,
   getActiveVaultPinLengths,
   getAllLocalIdentities,
   getLocalIdentity,
+  getPinAttemptStatus,
+  recordFailedPinAttempt,
   registerAccountWithEmail,
   resendEmailActivationLink,
+  resetPinAttemptGuard,
   restoreLocalIdentity,
   sendRecoveryEmailLink,
   updateLocalPinForAccount,
@@ -230,6 +239,32 @@ export function verifyPassword(inputPassword: string): AuthVerificationResult {
   };
 }
 
+/**
+ * Filtra mensagens da fila offline (outbox) pertencentes estritamente ao utilizador autenticado atual,
+ * impedindo que mensagens offline de outro perfil sejam enviadas durante uma troca de conta.
+ */
+export function filterOutboxMessagesForAuthUser(
+  messages: Message[],
+  authUid?: string | null,
+  authEmail?: string | null
+): Message[] {
+  if (!authUid || !Array.isArray(messages)) return [];
+  const cleanEmail = (authEmail || '').trim().toLowerCase();
+  return messages.filter((msg) => {
+    if (!msg) return false;
+    if (msg.senderId === authUid) return true;
+    if (!msg.conversationId && msg.room === ACCESS_CONFIG.DEFAULT_ROOM) {
+      if (cleanEmail === 'truman@talk2tm.internal' && msg.senderId === 'usr_truman') {
+        return true;
+      }
+      if (cleanEmail === 'maezinha@talk2tm.internal' && msg.senderId === 'usr_maezinha') {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 export class Talk2TMApp {
   public ui: ChatUI;
   public currentSession: UserSession | null = null;
@@ -273,6 +308,7 @@ export class Talk2TMApp {
   private unsubscribeUserBlocks: Unsubscribe | null = null;
   private unsubscribeDatingMatches: Unsubscribe | null = null;
   private unsubscribeActiveChatMatch: Unsubscribe | null = null;
+  private datingPhotoAbortController: AbortController | null = null;
   private blockedPeerUids: Set<string> = new Set();
   private hubDatingMatches: DatingMatch[] = [];
   private notifiedUnseenMatchIds: Set<string> = new Set();
@@ -281,6 +317,9 @@ export class Talk2TMApp {
   private lastMonitorChannelId: string | null = null;
   private knownRealtimeMsgIds: Set<string> = new Set();
   private hasInitializedRealtimeMsgs: boolean = false;
+  private unsubscribeRealtimeAuthWait: Unsubscribe | null = null;
+  private unsubscribeLegacyBgAuthWait: Unsubscribe | null = null;
+  private activeSwitchNonce: number = 0;
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
@@ -289,6 +328,14 @@ export class Talk2TMApp {
       onUnlockByPin: (password: string) => this.unlockChatWithPassword(password),
       onCheckCustomPin: async (displayValue: string, inputSequence: string) => {
         return await this.tryUnlockCustomPinFromCalculator(displayValue, inputSequence);
+      },
+      onCheckPinAttemptBlocked: () => {
+        const status = getPinAttemptStatus();
+        return { blocked: !status.allowed, remainingMs: status.remainingMs };
+      },
+      onRecordFailedPinAttempt: () => {
+        const status = recordFailedPinAttempt();
+        return { blocked: !status.allowed, remainingMs: status.remainingMs };
       },
       onOpenAdminRoute: () => {
         void this.openAdminOverlay();
@@ -302,7 +349,11 @@ export class Talk2TMApp {
         const channelId = this.currentSession.conversationId || this.currentSession.roomId;
         if (!channelId) return;
         const isConv = Boolean(this.currentSession.conversationId);
-        const effectiveUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+        const isVaultAccount = Boolean(this.currentSession.talk2tmId);
+        const currentAuth = getCurrentAuthUser();
+        const effectiveUid = isVaultAccount
+          ? this.currentSession.userId
+          : currentAuth?.uid || this.currentSession.userId;
 
         // 1. Marca tombstone no armazenamento local/IndexedDB para o canal ativo
         hideMessagesLocally(channelId, messageIds);
@@ -364,8 +415,11 @@ export class Talk2TMApp {
       onLoadDatingWorkspace: async () => {
         return await this.handleLoadDatingWorkspace();
       },
-      onSaveDatingProfile: async (input: DatingProfileInput) => {
-        return await this.handleSaveDatingProfile(input);
+      onSaveDatingProfile: async (
+        input: DatingProfileInput,
+        existingProfile?: DatingProfile | null
+      ) => {
+        return await this.handleSaveDatingProfile(input, existingProfile);
       },
       onSetDatingVisibility: async (opts: { discoverable?: boolean; paused?: boolean }) => {
         return await this.handleSetDatingVisibility(opts);
@@ -400,8 +454,8 @@ export class Talk2TMApp {
       onDeleteOwnAccount: async (currentPin: string) => {
         await this.handleDeleteOwnAccount(currentPin);
       },
-      onUploadDatingPhoto: async (blob: Blob) => {
-        return await this.handleUploadDatingPhoto(blob);
+      onUploadDatingPhoto: async (params) => {
+        return await this.handleUploadDatingPhoto(params);
       },
       onRemoveDatingPhoto: async () => {
         return await this.handleRemoveDatingPhoto();
@@ -458,6 +512,9 @@ export class Talk2TMApp {
     inputSequence: string
   ): Promise<boolean> {
     if (this.adminOverlayController || this.currentSession || this.isCheckingCustomPin) return false;
+    const guardStatus = getPinAttemptStatus();
+    if (!guardStatus.allowed) return false;
+
     const lengths = getActiveVaultPinLengths();
     if (lengths.length === 0) return false;
 
@@ -486,9 +543,22 @@ export class Talk2TMApp {
       }
 
       for (const pin of candidates) {
-        const matched = await findLocalIdentityByPin(pin);
-        if (matched) {
-          await this.unlockWithLocalIdentity(matched, pin);
+        const matches = await findLocalIdentitiesByPin(pin);
+        if (matches.length === 1) {
+          resetPinAttemptGuard();
+          await this.unlockWithLocalIdentity(matches[0], pin);
+          return true;
+        }
+        if (matches.length >= 2) {
+          resetPinAttemptGuard();
+          this.ui.clearLockAndCalculatorInputs();
+          this.ui.openAccountPickerModal(
+            matches,
+            async (selected) => {
+              await this.unlockWithLocalIdentity(selected, pin);
+            },
+            () => this.ui.clearLockAndCalculatorInputs()
+          );
           return true;
         }
       }
@@ -505,13 +575,35 @@ export class Talk2TMApp {
    */
   public async unlockChatWithPassword(password: string): Promise<boolean> {
     if (this.adminOverlayController) return false;
+
+    const guardStatus = getPinAttemptStatus();
+    if (!guardStatus.allowed) {
+      const lockedMsg = formatPinLockoutError(guardStatus.remainingMs);
+      this.ui.showPassError(lockedMsg);
+      this.ui.showTemporaryNotice(lockedMsg);
+      return false;
+    }
+
     const cleanInput = (password || '').trim();
     const verification = verifyPassword(cleanInput);
 
     if (!verification.valid || !verification.user || !verification.userId) {
-      const vaultMatch = await findLocalIdentityByPin(cleanInput);
-      if (vaultMatch) {
-        return await this.unlockWithLocalIdentity(vaultMatch, cleanInput);
+      const vaultMatches = await findLocalIdentitiesByPin(cleanInput);
+      if (vaultMatches.length === 1) {
+        resetPinAttemptGuard();
+        return await this.unlockWithLocalIdentity(vaultMatches[0], cleanInput);
+      }
+      if (vaultMatches.length >= 2) {
+        resetPinAttemptGuard();
+        this.ui.clearLockAndCalculatorInputs();
+        this.ui.openAccountPickerModal(
+          vaultMatches,
+          async (selected) => {
+            await this.unlockWithLocalIdentity(selected, cleanInput);
+          },
+          () => this.ui.clearLockAndCalculatorInputs()
+        );
+        return true;
       }
 
       const legacyIdentity = getLocalIdentity();
@@ -520,13 +612,17 @@ export class Talk2TMApp {
         !legacyIdentity.pinFastHash &&
         cleanInput.toUpperCase() === legacyIdentity.talk2tmId.toUpperCase()
       ) {
+        resetPinAttemptGuard();
         return await this.unlockWithLocalIdentity(legacyIdentity);
       }
 
+      const failStatus = recordFailedPinAttempt();
       const isTmInput = /^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleanInput);
       const hasSavedVault = getAllLocalIdentities().length > 0;
       let errMsg: string;
-      if (isTmInput) {
+      if (!failStatus.allowed) {
+        errMsg = formatPinLockoutError(failStatus.remainingMs);
+      } else if (isTmInput) {
         errMsg = t('pass.errNeedNumericPin');
       } else if (!hasSavedVault) {
         errMsg = t('pass.errNoSavedVault');
@@ -536,6 +632,22 @@ export class Talk2TMApp {
       this.ui.showPassError(errMsg);
       this.ui.showTemporaryNotice(errMsg);
       return false;
+    }
+
+    resetPinAttemptGuard();
+    // Isolamento rigoroso ao entrar/alternar para conta legada (Truman / Mãezinha)
+    this.resetSessionStateForSwitch();
+    const switchNonce = this.activeSwitchNonce;
+
+    const currentAuth = getCurrentAuthUser();
+    const expectedLegacyEmail =
+      verification.user === 'Truman' ? 'truman@talk2tm.internal' : 'maezinha@talk2tm.internal';
+    if (currentAuth && (currentAuth.email || '').toLowerCase() !== expectedLegacyEmail) {
+      const auth = getFirebaseAuth();
+      if (auth) {
+        await signOut(auth).catch(() => {});
+      }
+      syncAuthState(null);
     }
 
     const roomId = ACCESS_CONFIG.DEFAULT_ROOM;
@@ -549,6 +661,7 @@ export class Talk2TMApp {
 
     const nowIso = new Date().toISOString();
     const existingRoom = await getLocalRoom(roomId).catch(() => null);
+    if (this.activeSwitchNonce !== switchNonce) return false;
     const roomToUse: Room = existingRoom || {
       roomId,
       participantA: userId,
@@ -564,9 +677,6 @@ export class Talk2TMApp {
     saveSession(session);
     this.persistMonitorContext(session);
     saveLocalRoom(roomToUse).catch(console.warn);
-
-    // Interrompe monitor passivo enquanto o chat ativo assume o canal
-    this.stopBackgroundMonitor();
 
     // 1. DESBLOQUEIO IMEDIATO DA INTERFACE DO CHAT (Zero latência)
     this.ui.showChatView(session, roomToUse);
@@ -606,6 +716,9 @@ export class Talk2TMApp {
     // Layer 4 — 2. Complete Silent Auth (if new session)
     // Autenticação transparente sem prompt visual na calculadora
     const authUser = await silentAuthenticateWithEmail(user);
+    if (this.activeSwitchNonce !== switchNonce || !this.currentSession) {
+      return false;
+    }
     const effectiveUid = authUser?.uid || userId;
     if (effectiveUid !== session.userId) {
       session.userId = effectiveUid;
@@ -631,6 +744,11 @@ export class Talk2TMApp {
    * 3. Apenas depois inicia os listeners do Firestore em tempo real
    */
   private async connectFirestoreBackground(roomId: string, userId: string, user: string): Promise<void> {
+    if (this.unsubscribeLegacyBgAuthWait) {
+      this.unsubscribeLegacyBgAuthWait();
+      this.unsubscribeLegacyBgAuthWait = null;
+    }
+
     // 1. Aguarda rigorosamente a consolidação do Firebase Auth não-anônimo
     let effectiveUid = getCurrentAuthUser()?.uid;
     if (!isAuthValidAndNonAnonymous() || !effectiveUid) {
@@ -644,10 +762,17 @@ export class Talk2TMApp {
 
       // Escuta reativa: quando a autenticação consolidar no Firebase Auth, re-dispara a amarração automaticamente
       const auth = getFirebaseAuth();
+      const switchNonce = this.activeSwitchNonce;
       if (auth) {
-        const unsub = onAuthStateChanged(auth, (resolvedUser) => {
+        this.unsubscribeLegacyBgAuthWait = onAuthStateChanged(auth, (resolvedUser) => {
           if (resolvedUser && !resolvedUser.isAnonymous) {
-            unsub();
+            if (this.unsubscribeLegacyBgAuthWait) {
+              this.unsubscribeLegacyBgAuthWait();
+              this.unsubscribeLegacyBgAuthWait = null;
+            }
+            if (this.activeSwitchNonce !== switchNonce || !this.currentSession || this.currentSession.talk2tmId) {
+              return;
+            }
             console.info(`Talk2TM [Guard]: Auth consolidado (${resolvedUser.uid}). Conectando Firestore com UID real...`);
             this.connectFirestoreBackground(roomId, resolvedUser.uid, user);
           }
@@ -656,8 +781,12 @@ export class Talk2TMApp {
       return;
     }
 
-    // Atualiza a sessão ativa com o UID real do Firebase Auth
-    if (this.currentSession && this.currentSession.userId !== effectiveUid) {
+    if (!this.currentSession || this.currentSession.talk2tmId) {
+      return;
+    }
+
+    // Atualiza a sessão ativa com o UID real do Firebase Auth (apenas para contas legadas sem talk2tmId)
+    if (this.currentSession.userId !== effectiveUid) {
       this.currentSession.userId = effectiveUid;
       saveSession(this.currentSession);
       this.persistMonitorContext(this.currentSession);
@@ -832,14 +961,45 @@ export class Talk2TMApp {
     });
   }
 
-  public leaveSession(): void {
+  private abortActiveDatingPhotoUpload(): void {
+    if (this.datingPhotoAbortController) {
+      try {
+        this.datingPhotoAbortController.abort();
+      } catch {
+        // ignora
+      }
+      this.datingPhotoAbortController = null;
+    }
+  }
+
+  /**
+   * Isolamento rigoroso de sessão para troca de perfil ou bloqueio:
+   * encerra timers, listeners, subscrições, caches sensíveis e estados temporários anteriores.
+   */
+  public resetSessionStateForSwitch(options?: { preservePendingActivation?: boolean }): void {
+    this.activeSwitchNonce++;
+    if (this.datingPhotoAbortController) {
+      try {
+        this.datingPhotoAbortController.abort();
+      } catch {
+        // ignora
+      }
+      this.datingPhotoAbortController = null;
+    }
     this.stopAllTimers();
     this.stopActiveChatSyncLoop();
+    if (this.outboxRetryTimerId) {
+      clearTimeout(this.outboxRetryTimerId);
+      this.outboxRetryTimerId = null;
+    }
+    this.outboxRetryAttempt = 0;
+
     this.stopActiveChatMatchSubscription();
     this.stopConnectHubListeners();
     this.stopOwnProfileSubscription();
     this.stopUserBlocksSubscription();
-    this.blockedPeerUids.clear();
+    this.stopBackgroundMonitor();
+
     if (this.unsubscribeMessages) {
       this.unsubscribeMessages();
       this.unsubscribeMessages = null;
@@ -848,12 +1008,47 @@ export class Talk2TMApp {
       this.unsubscribeRoom();
       this.unsubscribeRoom = null;
     }
+    if (this.unsubscribeRealtimeAuthWait) {
+      this.unsubscribeRealtimeAuthWait();
+      this.unsubscribeRealtimeAuthWait = null;
+    }
+    if (this.unsubscribeLegacyBgAuthWait) {
+      this.unsubscribeLegacyBgAuthWait();
+      this.unsubscribeLegacyBgAuthWait = null;
+    }
+
+    this.blockedPeerUids.clear();
+    this.hubIncomingInvites = [];
+    this.hubOutgoingInvites = [];
+    this.hubConversations = [];
+    this.hubDatingMatches = [];
+    this.hubHasRemoteConversationsSnapshot = false;
+    this.knownAcceptedInviteIds.clear();
+    this.notifiedUnseenMatchIds.clear();
+    this.knownRealtimeMsgIds.clear();
+    this.hasInitializedRealtimeMsgs = false;
+    this.knownMonitorMsgIds.clear();
+    this.hasInitializedMonitorMsgs = false;
+    this.cachedMonitorMessages = [];
+    this.cachedMonitorChannel = null;
+    this.lastMonitorChannelId = null;
+    this.lastMarkedReadTime = 0;
+
+    if (!options?.preservePendingActivation) {
+      this.pendingActivationIdentity = null;
+      this.pendingActivationPin = null;
+    }
+
     this.currentSession = null;
     this.currentRoom = null;
     clearSession();
-    // Limpa mensagens do DOM ao encerrar sessão protegida por PIN
-    this.ui.clearMessages();
-    // Continua tentando drenar outbox pendente em segundo plano se houver Auth ativo
+    clearInMemoryHiddenMessageCache();
+    this.ui.resetSessionCaches();
+  }
+
+  public leaveSession(): void {
+    this.resetSessionStateForSwitch();
+    // Continua tentando drenar outbox pendente em segundo plano apenas para o UID autenticado atual
     void this.syncPendingOutbox();
     // Inicia monitor passivo na calculadora sem manter sessão PIN desbloqueada
     this.startBackgroundMonitor();
@@ -988,8 +1183,16 @@ export class Talk2TMApp {
     const nowIso = new Date().toISOString();
 
     const currentAuth = getCurrentAuthUser();
-    const effectiveSenderId = (currentAuth && !currentAuth.isAnonymous ? currentAuth.uid : null) || this.currentSession.userId;
-    if (currentAuth && !currentAuth.isAnonymous && this.currentSession.userId !== currentAuth.uid) {
+    const isVaultAccount = Boolean(this.currentSession.talk2tmId);
+    const hasMatchingAuth =
+      Boolean(currentAuth && !currentAuth.isAnonymous) &&
+      (!isVaultAccount || currentAuth!.uid === this.currentSession.userId);
+    const effectiveSenderId =
+      !isVaultAccount && currentAuth && !currentAuth.isAnonymous
+        ? currentAuth.uid
+        : this.currentSession.userId;
+
+    if (!isVaultAccount && currentAuth && !currentAuth.isAnonymous && this.currentSession.userId !== currentAuth.uid) {
       this.currentSession.userId = currentAuth.uid;
       saveSession(this.currentSession);
     }
@@ -1027,7 +1230,7 @@ export class Talk2TMApp {
     await addToOutbox(msg);
     this.ui.appendOrUpdateMessage(msg, true);
     this.markChatAsRead();
-    if (this.currentSession.conversationId) {
+    if (this.currentSession.conversationId && hasMatchingAuth) {
       void markDatingMatchChatStarted({
         conversationId: this.currentSession.conversationId,
         myUid: effectiveSenderId,
@@ -1036,15 +1239,20 @@ export class Talk2TMApp {
       });
     }
 
-    // Explicit guard check: procede APENAS se auth.currentUser != null e auth.currentUser.isAnonymous === false.
-    // Aguarda consolidação rápida do Auth se ainda estiver finalizando nos primeiros segundos após abrir o chat.
+    // Explicit guard check: procede APENAS se auth.currentUser != null, não-anônimo e pertencente ao UID da sessão.
     if (navigator.onLine) {
       if (!isAuthValidAndNonAnonymous()) {
         await waitForAuthCompletion(3000);
       }
-      if (isAuthValidAndNonAnonymous()) {
+      const verifiedAuth = getCurrentAuthUser();
+      const verifiedMatchesSession =
+        isAuthValidAndNonAnonymous() &&
+        Boolean(verifiedAuth) &&
+        (!isVaultAccount || verifiedAuth!.uid === effectiveSenderId);
+
+      if (verifiedMatchesSession) {
         try {
-          if (this.currentSession.conversationId) {
+          if (this.currentSession?.conversationId) {
             await sendFirestoreConversationMessage(msg);
           } else {
             await sendFirestoreMessage(msg);
@@ -1183,7 +1391,9 @@ export class Talk2TMApp {
         return;
       }
 
-      const pending = await getOutboxMessages();
+      const authUser = getCurrentAuthUser();
+      const allPending = await getOutboxMessages();
+      const pending = filterOutboxMessagesForAuthUser(allPending, authUser?.uid, authUser?.email);
       if (pending.length === 0) {
         this.outboxRetryAttempt = 0;
         return;
@@ -1204,7 +1414,11 @@ export class Talk2TMApp {
           await removeFromOutbox(msg.messageId);
           const syncedMsg: Message = { ...msg, status: 'synced' };
           await saveLocalMessage(syncedMsg);
-          if (this.currentSession && this.ui.isChatActive()) {
+          if (
+            this.currentSession &&
+            this.ui.isChatActive() &&
+            (this.currentSession.conversationId || this.currentSession.roomId) === (msg.conversationId || msg.room)
+          ) {
             this.ui.appendOrUpdateMessage(syncedMsg, this.isOwnMessage(syncedMsg, this.currentSession));
           }
         } catch (err) {
@@ -1236,15 +1450,26 @@ export class Talk2TMApp {
       this.unsubscribeRoom();
       this.unsubscribeRoom = null;
     }
+    if (this.unsubscribeRealtimeAuthWait) {
+      this.unsubscribeRealtimeAuthWait();
+      this.unsubscribeRealtimeAuthWait = null;
+    }
 
     // Guarda estrita de ciclo de vida: nunca instancia listeners antes da autenticação consolidada
     if (!isAuthValidAndNonAnonymous()) {
       console.debug('Talk2TM [Guard]: setupRealtimeListeners aguardando consolidação do Firebase Auth...');
       const auth = getFirebaseAuth();
+      const switchNonce = this.activeSwitchNonce;
       if (auth) {
-        const unsubAuth = onAuthStateChanged(auth, (user) => {
+        this.unsubscribeRealtimeAuthWait = onAuthStateChanged(auth, (user) => {
           if (user && !user.isAnonymous) {
-            unsubAuth();
+            if (this.unsubscribeRealtimeAuthWait) {
+              this.unsubscribeRealtimeAuthWait();
+              this.unsubscribeRealtimeAuthWait = null;
+            }
+            if (this.activeSwitchNonce !== switchNonce || !this.currentSession) {
+              return;
+            }
             console.debug('Talk2TM [Guard]: Auth resolvido, ativando listeners em tempo real...');
             this.setupRealtimeListeners(channelId);
           }
@@ -2052,19 +2277,38 @@ export class Talk2TMApp {
 
   /**
    * Desbloqueio otimista (zero latência) para contas locais por PIN numérico.
-   * Abre a UI imediatamente do cache local e autentica/sincroniza o cofre em segundo plano.
+   * Executa isolamento rigoroso antes de abrir a nova sessão e autentica o UID selecionado em segundo plano.
    */
   private async unlockWithLocalIdentity(identity: LocalIdentity, pin?: string): Promise<boolean> {
+    this.resetSessionStateForSwitch();
+    const switchNonce = this.activeSwitchNonce;
+
+    const prevMonitor = getMonitorContext();
+    if (prevMonitor && prevMonitor.userId !== identity.uid) {
+      clearMonitorContext();
+    }
+
+    // Nunca reutiliza Firebase Auth de outro UID ao trocar de conta offline/otimisticamente
+    const currentAuth = getCurrentAuthUser();
+    if (currentAuth && currentAuth.uid !== identity.uid) {
+      const auth = getFirebaseAuth();
+      if (auth) {
+        await signOut(auth).catch(() => {});
+      }
+      syncAuthState(null);
+      if (this.activeSwitchNonce !== switchNonce) return false;
+    }
+
     const isLegacyAccount = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
     if (!isLegacyAccount && !identity.emailVerified) {
       const authRes = await authenticateVaultIdentity(identity, pin).catch(() => null);
+      if (this.activeSwitchNonce !== switchNonce) return false;
       if (authRes && authRes.identity.emailVerified) {
         identity = authRes.identity;
       } else {
         const pending = authRes?.identity || identity;
         this.pendingActivationIdentity = pending;
         this.pendingActivationPin = pin || null;
-        this.stopBackgroundMonitor();
         this.ui.showPendingActivationView(
           pending.internalEmail,
           pending.username || pending.displayName
@@ -2086,7 +2330,6 @@ export class Talk2TMApp {
 
     this.currentSession = session;
     saveSession(session);
-    this.stopBackgroundMonitor();
     this.startSessionTimeout();
     this.resetInactivityTimer();
 
@@ -2099,13 +2342,22 @@ export class Talk2TMApp {
       session.roomId = lastConvId;
       saveSession(session);
       const localConv = await getLocalConversation(lastConvId).catch(() => null);
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
+        return false;
+      }
       const localRoom = localConv ? conversationToRoom(localConv) : await getLocalRoom(lastConvId).catch(() => null);
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
+        return false;
+      }
       if (localRoom) this.currentRoom = localRoom;
       this.ui.showChatView(session, localRoom || undefined);
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
 
-      // Aguarda eventual troca de conta no Firebase Auth para multi-conta no mesmo aparelho
+      // Aguarda eventual troca de conta no Firebase Auth para o UID selecionado
       const authRes = await authPromise;
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
+        return false;
+      }
       if (authRes) {
         let changed = false;
         if (authRes.displayName && authRes.displayName !== session.displayName) {
@@ -2131,10 +2383,9 @@ export class Talk2TMApp {
         }
       }
       if (this.currentSession && this.currentSession.userId === identity.uid) {
-        const activeUid = getCurrentAuthUser()?.uid || identity.uid;
         this.attachOwnProfileSuspensionGuard(identity.talk2tmId);
-        this.attachUserBlocksSubscription(activeUid);
-        this.syncWeeklyActivityTelemetry(activeUid);
+        this.attachUserBlocksSubscription(identity.uid);
+        this.syncWeeklyActivityTelemetry(identity.uid);
         await this.connectToConversation(lastConvId);
       }
     } else {
@@ -2148,6 +2399,9 @@ export class Talk2TMApp {
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
       void this.preloadLocalHubConversations(session.userId);
       const authRes = await authPromise;
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
+        return false;
+      }
       if (authRes) {
         let changed = false;
         if (authRes.displayName && authRes.displayName !== session.displayName) {
@@ -2173,10 +2427,9 @@ export class Talk2TMApp {
         }
       }
       if (this.currentSession && this.currentSession.userId === identity.uid) {
-        const activeUid = getCurrentAuthUser()?.uid || identity.uid;
         this.attachOwnProfileSuspensionGuard(identity.talk2tmId);
-        this.attachUserBlocksSubscription(activeUid);
-        this.syncWeeklyActivityTelemetry(activeUid);
+        this.attachUserBlocksSubscription(identity.uid);
+        this.syncWeeklyActivityTelemetry(identity.uid);
         await this.openBilateralHub(session);
       }
     }
@@ -2263,7 +2516,7 @@ export class Talk2TMApp {
     if (!this.currentSession) {
       throw new Error(t('app.activeSessionRequired'));
     }
-    const uid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const uid = this.currentSession.userId;
     await updateLocalPinForAccount(uid, currentPin, newPin);
   }
 
@@ -2458,9 +2711,17 @@ export class Talk2TMApp {
 
     if (!isAuthValidAndNonAnonymous()) {
       const auth = getFirebaseAuth();
+      const switchNonce = this.activeSwitchNonce;
       if (auth) {
         this.unsubscribeHubAuthWait = onAuthStateChanged(auth, (resolved) => {
-          if (resolved && !resolved.isAnonymous && this.ui.isConnectViewActive()) {
+          if (
+            resolved &&
+            !resolved.isAnonymous &&
+            this.activeSwitchNonce === switchNonce &&
+            this.currentSession?.userId === session.userId &&
+            (!session.talk2tmId || resolved.uid === session.userId) &&
+            this.ui.isConnectViewActive()
+          ) {
             if (session.talk2tmId) {
               this.attachOwnProfileSuspensionGuard(session.talk2tmId);
             }
@@ -2473,7 +2734,11 @@ export class Talk2TMApp {
       return;
     }
 
-    const myUid = getCurrentAuthUser()?.uid || session.userId;
+    const authUid = getCurrentAuthUser()?.uid;
+    if (session.talk2tmId && authUid && authUid !== session.userId) {
+      return;
+    }
+    const myUid = session.talk2tmId ? session.userId : authUid || session.userId;
     let initialOutgoingSnapshot = true;
 
     this.unsubscribeIncomingInvites = subscribeToIncomingInvites(myUid, (invites) => {
@@ -2631,11 +2896,15 @@ export class Talk2TMApp {
     if (!this.currentSession || !this.currentSession.talk2tmId) {
       throw new Error(t('err.identityNeededInvite'));
     }
-    if (!isAuthValidAndNonAnonymous()) {
-      await restoreLocalIdentity();
+    const sessionUid = this.currentSession.userId;
+    if (!isAuthValidAndNonAnonymous() || getCurrentAuthUser()?.uid !== sessionUid) {
       await waitForAuthCompletion(3000);
     }
-    return getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const authUser = getCurrentAuthUser();
+    if (authUser && !authUser.isAnonymous && authUser.uid !== sessionUid) {
+      throw new Error(t('app.activeSessionRequired'));
+    }
+    return sessionUid;
   }
 
   private async handleLoadDatingWorkspace(): Promise<{
@@ -2643,9 +2912,13 @@ export class Talk2TMApp {
     filters: DatingDiscoveryFilters;
     discovery: DatingDiscoveryResult | null;
     matches: DatingMatch[];
+    pendingPhotoUpload: PendingPhotoUploadRecord | null;
   }> {
     const uid = await this.ensureActiveNonAnonUid();
-    const profile = await getOwnDatingProfile(uid);
+    const [profile, pendingPhotoUpload] = await Promise.all([
+      getOwnDatingProfile(uid),
+      getPendingPhotoUpload(uid).catch(() => null),
+    ]);
     if (profile) {
       void recordUserWeeklyActivityIfNeeded({
         uid,
@@ -2668,19 +2941,29 @@ export class Talk2TMApp {
     }
     const rawMatches = this.hubDatingMatches.length > 0 ? this.hubDatingMatches : loadLocalDatingMatches(uid);
     const matches = this.filterUnblockedDatingMatches(rawMatches, uid);
-    return { profile, filters, discovery, matches };
+    return { profile, filters, discovery, matches, pendingPhotoUpload };
   }
 
-  private async handleSaveDatingProfile(input: DatingProfileInput): Promise<{
+  private async handleSaveDatingProfile(
+    input: DatingProfileInput,
+    existingProfile?: DatingProfile | null
+  ): Promise<{
     profile: DatingProfile;
     discovery: DatingDiscoveryResult | null;
+    pendingOfflineSync: boolean;
   }> {
     const uid = await this.ensureActiveNonAnonUid();
     const talk2tmId = this.currentSession?.talk2tmId;
     if (!talk2tmId) {
       throw new Error(t('err.identityNeededInvite'));
     }
-    const profile = await upsertOwnDatingProfile(uid, talk2tmId, input);
+    const baseHint = existingProfile !== undefined ? existingProfile : loadSavedDatingProfile(uid) ?? undefined;
+    const { profile, pendingOfflineSync } = await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      talk2tmId,
+      input,
+      { existingProfile: baseHint }
+    );
     void recordUserWeeklyActivityIfNeeded({
       uid,
       city: profile.city,
@@ -2691,14 +2974,8 @@ export class Talk2TMApp {
     const filters = loadSavedDatingFilters(uid, profile.seeking, profile.countryCode);
     saveLocalDatingFilters(uid, filters);
 
-    let discovery: DatingDiscoveryResult | null = null;
-    if (profile.discoverable && !profile.paused && !profile.suspended) {
-      discovery = await discoverDatingProfiles({
-        viewerProfile: profile,
-        filters,
-      });
-    }
-    return { profile, discovery };
+    // Descoberta nunca bloqueia o cadastro/edição do perfil; executa depois em segundo plano na UI
+    return { profile, discovery: null, pendingOfflineSync };
   }
 
   private async handleSetDatingVisibility(opts: {
@@ -2706,17 +2983,50 @@ export class Talk2TMApp {
     paused?: boolean;
   }): Promise<DatingProfile> {
     const uid = await this.ensureActiveNonAnonUid();
-    return await setDatingProfileVisibility(uid, opts);
+    return await setDatingProfileVisibility(uid, opts, {
+      existingProfile: loadSavedDatingProfile(uid),
+    });
   }
 
-  private async handleUploadDatingPhoto(blob: Blob): Promise<DatingProfile> {
+  private async handleUploadDatingPhoto(params: {
+    blob: Blob;
+    existingProfile?: DatingProfile | null;
+    expectedGeneration?: number;
+    onProgress?: (percent: number) => void;
+  }): Promise<DatingProfile> {
+    const startNonce = this.activeSwitchNonce;
     const uid = await this.ensureActiveNonAnonUid();
-    return await updateOwnDatingPhoto({ uid, fileBlob: blob });
+    this.abortActiveDatingPhotoUpload();
+    const controller = new AbortController();
+    this.datingPhotoAbortController = controller;
+
+    try {
+      const updated = await updateOwnDatingPhoto({
+        uid,
+        fileBlob: params.blob,
+        existingProfile: params.existingProfile ?? loadSavedDatingProfile(uid),
+        expectedGeneration: params.expectedGeneration,
+        signal: controller.signal,
+        onProgress: params.onProgress,
+      });
+      if (this.activeSwitchNonce !== startNonce || this.currentSession?.userId !== uid) {
+        throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
+      }
+      return updated;
+    } finally {
+      if (this.datingPhotoAbortController === controller) {
+        this.datingPhotoAbortController = null;
+      }
+    }
   }
 
   private async handleRemoveDatingPhoto(): Promise<DatingProfile> {
     const uid = await this.ensureActiveNonAnonUid();
-    return await removeOwnDatingPhoto(uid);
+    this.abortActiveDatingPhotoUpload();
+    await clearPendingPhotoUpload(uid).catch(() => {});
+    return await removeOwnDatingPhoto(uid, {
+      existingProfile: loadSavedDatingProfile(uid),
+    });
   }
 
   private async handleDiscoverDating(
@@ -2724,7 +3034,7 @@ export class Talk2TMApp {
     cursorUpdatedAt?: string
   ): Promise<DatingDiscoveryResult> {
     const uid = await this.ensureActiveNonAnonUid();
-    const profile = await getOwnDatingProfile(uid);
+    const profile = loadSavedDatingProfile(uid) ?? (await getOwnDatingProfile(uid));
     if (!profile) {
       throw new Error(t('dating.errProfileNotFound'));
     }
@@ -2864,7 +3174,7 @@ export class Talk2TMApp {
     if (!this.currentSession || !this.currentSession.talk2tmId) {
       throw new Error(t('safety.errCannotDeleteLegacy'));
     }
-    const uid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const uid = this.currentSession.userId;
     const convIds = Array.from(
       new Set([
         ...this.hubConversations.map((c) => c.conversationId),
@@ -2872,44 +3182,20 @@ export class Talk2TMApp {
       ])
     );
 
+    this.abortActiveDatingPhotoUpload();
     await deleteOwnAccountCompletely({
       uid,
       currentPin,
       conversationIds: convIds,
     });
 
-    this.stopAllTimers();
-    this.stopActiveChatSyncLoop();
-    this.stopActiveChatMatchSubscription();
-    this.stopConnectHubListeners();
-    this.stopOwnProfileSubscription();
-    this.stopUserBlocksSubscription();
-    this.stopBackgroundMonitor();
-    this.blockedPeerUids.clear();
-    this.hubIncomingInvites = [];
-    this.hubOutgoingInvites = [];
-    this.hubConversations = [];
-    this.hubDatingMatches = [];
-
-    if (this.unsubscribeMessages) {
-      this.unsubscribeMessages();
-      this.unsubscribeMessages = null;
-    }
-    if (this.unsubscribeRoom) {
-      this.unsubscribeRoom();
-      this.unsubscribeRoom = null;
-    }
-
-    this.currentSession = null;
-    this.currentRoom = null;
-    clearSession();
+    this.resetSessionStateForSwitch();
 
     const monitor = getMonitorContext();
     if (monitor && monitor.userId === uid) {
       clearMonitorContext();
     }
 
-    this.ui.clearMessages();
     this.ui.hideAllPrimaryViews();
     this.ui.showLockView();
     this.ui.showTemporaryNotice(t('safety.deleteAccountDoneNotice'));
@@ -2925,7 +3211,7 @@ export class Talk2TMApp {
     this.stopConnectHubListeners();
     this.stopActiveChatMatchSubscription();
 
-    const effectiveUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const effectiveUid = this.currentSession.userId;
     this.currentSession.userId = effectiveUid;
     this.currentSession.conversationId = conversationId;
     this.currentSession.roomId = conversationId;

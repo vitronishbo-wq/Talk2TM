@@ -3199,6 +3199,47 @@ html, body {
   color: var(--text-main);
 }
 
+.ttm-dating-photo-status.is-error {
+  color: var(--danger);
+}
+
+.ttm-dating-photo-status.is-pending {
+  color: var(--accent-text, var(--text-main));
+}
+
+.ttm-dating-photo-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  font-size: 12.5px;
+}
+
+.ttm-dating-photo-banner.is-error {
+  border-color: var(--danger);
+}
+
+.ttm-dating-photo-banner-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-main);
+}
+
+.ttm-dating-photo-banner.is-error .ttm-dating-photo-banner-text {
+  color: var(--danger);
+}
+
+.ttm-dating-photo-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .ttm-dating-photo-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3451,3 +3492,77 @@ html, body {
   border-radius: 12px;
   margin-top: 4px;
 }
+
+/* Seletor Discreto de Perfil (1 PIN -> N contas) */
+.ttm-picker-box {
+  max-width: 360px;
+  gap: 12px;
+}
+
+.ttm-picker-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.ttm-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.ttm-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ttm-picker-item:hover:not(:disabled),
+.ttm-picker-item:focus-visible:not(:disabled) {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(59, 130, 246, 0.55);
+  outline: none;
+}
+
+.ttm-picker-item:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ttm-picker-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.ttm-picker-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ttm-picker-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+

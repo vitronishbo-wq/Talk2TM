@@ -192,6 +192,25 @@ export type DatingEvaluationDecision = 'seen' | 'pass' | 'like' | 'blocked';
 
 export type DatingPhotoStatus = 'none' | 'pending' | 'approved' | 'rejected';
 
+export type PendingPhotoUploadStatus = 'pending' | 'uploading' | 'failed';
+
+export interface PendingPhotoUploadRecord {
+  uid: string;
+  mimeType: 'image/webp';
+  bytes: ArrayBuffer;
+  byteSize: number;
+  width: number;
+  height: number;
+  previewDataUrl?: string;
+  status: PendingPhotoUploadStatus;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  attemptCount: number;
+  generation: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DatingProfile {
   uid: string;
   talk2tmId: string;

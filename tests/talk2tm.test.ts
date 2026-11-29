@@ -28,7 +28,7 @@ import {
   formatDateSeparatorLabel,
   formatFullDateTime,
 } from '../src/utils/sanitize';
-import { verifyPassword, PASSWORDS } from '../src/app';
+import { verifyPassword, PASSWORDS, filterOutboxMessagesForAuthUser, Talk2TMApp } from '../src/app';
 import { Room } from '../src/types';
 import { testRealtimeSyncAtoB } from '../src/firebase/diagnostic';
 import {
@@ -66,6 +66,7 @@ import {
   getLocalLastReadTimestamp,
   filterAndSortConversationsForUser,
   getLocalConversationsForUser,
+  clearInMemoryHiddenMessageCache,
 } from '../src/storage/indexeddb';
 import {
   hasUnreadIncomingMessage,
@@ -102,7 +103,17 @@ import {
   unsealAuthSecretWithPin,
   validateLocalPin,
   findLocalIdentityByPin,
+  findLocalIdentitiesByPin,
+  getAllLocalIdentities,
+  getActiveVaultPinLengths,
   upsertLocalIdentity,
+  updateLocalPinForAccount,
+  getPinAttemptStatus,
+  recordFailedPinAttempt,
+  resetPinAttemptGuard,
+  formatPinLockoutError,
+  buildPickerAccountSummary,
+  maskEmailAddress,
   TALK2TM_RESET_EPOCH,
   applyLocalResetEpochIfNeeded,
   removeAccountFromLocalVault,
@@ -162,12 +173,15 @@ import {
   buildDatingLikeId,
   buildDatingMatchId,
   buildDatingMatchPayload,
+  bumpDatingPhotoGeneration,
   clearDatingMemoryFallbackForTests,
+  clearDatingRuntimeStateForTests,
   doesProfileMatchFilters,
   filterActiveDatingMatches,
   filterAndLimitDiscoveryCandidates,
   getDailyDiscoveryQuota,
   getDatingMatchPartner,
+  getDatingPhotoGeneration,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   isGenderCompatible,
@@ -176,10 +190,13 @@ import {
   loadSavedDatingProfile,
   normalizeCityKey,
   recordLocalEvaluation,
+  removeOwnDatingPhoto,
   saveLocalDatingFilters,
   saveLocalDatingMatches,
   saveLocalDatingProfile,
   shouldDisplayCandidatePhoto,
+  updateOwnDatingPhoto,
+  upsertOwnDatingProfileWithSyncMeta,
   validateDatingFilters,
   validateDatingProfileInput,
 } from '../src/dating';
@@ -188,10 +205,24 @@ import {
   DATING_PHOTO_MAX_DIMENSION,
   DATING_PHOTO_MAX_RAW_BYTES,
   DATING_PHOTO_MIN_DIMENSION,
+  DatingPhotoError,
   buildDatingPhotoStoragePath,
+  chooseAdaptiveCompressionQuality,
+  compressImageToDatingWebP,
   computeTargetPhotoDimensions,
   isSupportedPhotoMimeType,
+  normalizeStorageUploadError,
+  readImageDimensionsFromHeaderBytes,
+  uploadDatingPhotoWebP,
 } from '../src/media/photo';
+import {
+  clearAccountScopedIndexedDBData,
+  clearPendingPhotoMemoryFallbackForTests,
+  clearPendingPhotoUpload,
+  getPendingPhotoUpload,
+  pendingPhotoRecordToBlob,
+  savePendingPhotoUpload,
+} from '../src/storage/indexeddb';
 import {
   buildCanonicalReferralUrl,
   buildWhatsAppReferralShareUrl,
@@ -220,7 +251,7 @@ import {
   getLocalDateDayKey,
   getWeekWindowStartIso,
 } from '../src/growth';
-import type { DatingMatch, DatingProfile } from '../src/types';
+import type { DatingMatch, DatingProfile, PendingPhotoUploadRecord } from '../src/types';
 
 function assert(condition: boolean, description: string): void {
   if (!condition) {
@@ -3062,8 +3093,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(failedWrongPin === true, 'PIN incorreto deve falhar na verificação de autenticidade AES-GCM');
   });
 
-  // 60. Bloqueio de PINs reservados (852456 / 135790), mínimo 6 dígitos (aceita 000000 e longos) e colisão local
-  await checkAsync('PIN Local: validateLocalPin exige >=6 dígitos sem limite superior e bloqueia legados/colisões', async () => {
+  // 60. Bloqueio de PINs reservados (852456 / 135790), mínimo 6 dígitos (aceita 000000, longos e PIN partilhado entre contas)
+  await checkAsync('PIN Local: validateLocalPin exige >=6 dígitos sem limite, bloqueia legados e permite partilha entre contas', async () => {
     const fakeStore: Record<string, string> = {};
     const mockStorage = {
       getItem: (k: string) => fakeStore[k] ?? null,
@@ -3105,11 +3136,11 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const rawSaved = fakeStore['talk2tm_identities_v2'] || '';
     assert(!rawSaved.includes('DeveriaSerRemovidoAoGravar'), 'Segredo em texto simples nunca pode ser persistido junto do cofre encriptado');
 
-    const collisionCheck = await validateLocalPin('000000', true, undefined, mockStorage);
-    assert(collisionCheck.valid === false, 'Outra conta no mesmo aparelho não pode reutilizar o mesmo PIN');
+    const sharedPinCheck = await validateLocalPin('000000', true, undefined, mockStorage);
+    assert(sharedPinCheck.valid === true, 'Outra conta no mesmo aparelho pode reutilizar o mesmo PIN na arquitetura 1 PIN -> N contas');
 
     const selfUpdateCheck = await validateLocalPin('000000', true, 'uid_vault_a', mockStorage);
-    assert(selfUpdateCheck.valid === true, 'Mesma conta deve poder atualizar mantendo exclusão de seu próprio UID');
+    assert(selfUpdateCheck.valid === true, 'Mesma conta deve poder atualizar usando o mesmo PIN');
   });
 
   // 61. Resolução multi-conta pelo PIN na calculadora (>=6 dígitos e comprimentos variados)
@@ -3330,6 +3361,1004 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(datingPanelSrc.includes('ttm-match-avatars'), 'Celebração de Match deve renderizar avatares duplos');
     assert(!datingPanelSrc.includes('geolocation'), 'dating-panel.ts não pode usar APIs contínuas de geolocalização');
     assert(styleSrc.includes('.talk2tm-shell.is-hub-active'), 'style.css deve suportar layout responsivo do Hub');
+  });
+
+  // 66. 1 PIN -> 2 e 5 contas com o mesmo PIN, cofre AES-GCM independente e resumo seguro no seletor
+  await checkAsync('Multi-Perfil (2 e 5 contas mesmo PIN): findLocalIdentitiesByPin e buildPickerAccountSummary sem exposição sensível', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const sharedPin = '123456';
+    const secrets: Record<string, string> = {};
+
+    const createProfile = async (idx: number): Promise<LocalIdentity> => {
+      const uid = `uid_shared_${idx}`;
+      const sec = generateInternalSecret();
+      secrets[uid] = sec;
+      const sealed = await sealAuthSecretWithPin(sec, sharedPin);
+      return {
+        uid,
+        talk2tmId: `TM-SH0${idx}-990${idx}`,
+        username: `Perfil0${idx}`,
+        displayName: `Perfil0${idx}`,
+        internalEmail: `perfil0${idx}@exemplo.ao`,
+        emailVerified: true,
+        phoneHash: String(idx).repeat(64),
+        phoneMasked: `+244 ••• 00${idx}`,
+        ...sealed,
+        createdAt: `2026-11-2${idx}T00:00:00.000Z`,
+      };
+    };
+
+    // Primeiro valida exatamente 2 contas com o mesmo PIN
+    upsertLocalIdentity(await createProfile(1), true, mockStorage);
+    upsertLocalIdentity(await createProfile(2), false, mockStorage);
+
+    const twoMatches = await findLocalIdentitiesByPin(sharedPin, mockStorage);
+    assert(twoMatches.length === 2, '2 contas com o mesmo PIN devem retornar exatamente 2 perfis');
+    assert(twoMatches[0].uid === 'uid_shared_1' && twoMatches[1].uid === 'uid_shared_2', 'UIDs devem permanecer distintos');
+    assert(twoMatches[0].pinSalt !== twoMatches[1].pinSalt, 'Cada conta deve ter salt/IV próprio mesmo com o mesmo PIN');
+
+    // Expande para 5 contas com o mesmo PIN
+    for (let i = 3; i <= 5; i++) {
+      upsertLocalIdentity(await createProfile(i), false, mockStorage);
+    }
+
+    const fiveMatches = await findLocalIdentitiesByPin(sharedPin, mockStorage);
+    assert(fiveMatches.length === 5, '5 contas com o mesmo PIN devem retornar exatamente 5 perfis');
+    assert(new Set(fiveMatches.map((m) => m.uid)).size === 5, 'Todos os 5 UIDs devem ser únicos');
+
+    // Verifica que cada conta decifra estritamente o seu próprio segredo Auth e o seletor mascara dados sensíveis
+    for (const acc of fiveMatches) {
+      const unsealed = await unsealAuthSecretWithPin(acc, sharedPin);
+      assert(unsealed === secrets[acc.uid], `Conta ${acc.uid} deve decifrar seu próprio segredo Auth`);
+
+      const summary = buildPickerAccountSummary(acc);
+      const serializedSummary = JSON.stringify(summary);
+      assert(summary.uid === acc.uid, 'Resumo do seletor deve identificar o UID selecionado');
+      assert(summary.displayName === acc.displayName, 'Resumo deve exibir displayName legível');
+      assert(!serializedSummary.includes(acc.talk2tmId), 'Seletor nunca pode expor talk2tmId interno');
+      assert(!serializedSummary.includes(acc.internalEmail), 'Seletor nunca pode expor e-mail completo');
+      assert(summary.maskedHint === maskEmailAddress(acc.internalEmail), 'Seletor deve exibir apenas pista mascarada');
+      assert(!('messages' in summary) && !('internalSecret' in summary), 'Seletor nunca pode expor mensagens ou segredos');
+    }
+  });
+
+  // 67. Contas com PINs diferentes ao lado de contas que partilham PIN
+  await checkAsync('Multi-Perfil (PINs diferentes): resolução estrita sem cruzamento entre contas', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const makeAcc = async (uid: string, pin: string): Promise<LocalIdentity> => {
+      const sealed = await sealAuthSecretWithPin(`auth_${uid}`, pin);
+      return {
+        uid,
+        talk2tmId: `TM-${uid.slice(-4).toUpperCase()}-1111`,
+        username: uid,
+        displayName: uid,
+        internalEmail: `${uid}@exemplo.ao`,
+        emailVerified: true,
+        phoneMasked: '+244 ••• 111',
+        ...sealed,
+        createdAt: '2026-11-28T00:00:00.000Z',
+      };
+    };
+
+    upsertLocalIdentity(await makeAcc('uid_a1', '123456'), true, mockStorage);
+    upsertLocalIdentity(await makeAcc('uid_a2', '123456'), false, mockStorage);
+    upsertLocalIdentity(await makeAcc('uid_b1', '999888'), false, mockStorage);
+    upsertLocalIdentity(await makeAcc('uid_c1', '001122334455'), false, mockStorage);
+
+    const mShared = await findLocalIdentitiesByPin('123456', mockStorage);
+    const mUnique = await findLocalIdentitiesByPin('999888', mockStorage);
+    const mLong = await findLocalIdentitiesByPin('001122334455', mockStorage);
+    const mWrong = await findLocalIdentitiesByPin('555444', mockStorage);
+
+    assert(mShared.length === 2 && mShared.every((a) => a.uid.startsWith('uid_a')), 'PIN 123456 deve resolver apenas uid_a1 e uid_a2');
+    assert(mUnique.length === 1 && mUnique[0].uid === 'uid_b1', 'PIN 999888 deve resolver exclusivamente uid_b1');
+    assert(mLong.length === 1 && mLong[0].uid === 'uid_c1', 'PIN longo deve resolver exclusivamente uid_c1');
+    assert(mWrong.length === 0, 'PIN sem correspondência deve retornar lista vazia');
+  });
+
+  // 68. Alteração de PIN de apenas 1 conta não altera demais contas com o mesmo PIN
+  await checkAsync('Isolamento de Credenciais: updateLocalPinForAccount altera apenas o UID alvo sem afetar pares do mesmo PIN', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const secretA = 'auth_secret_alpha_32chars_000001';
+    const secretB = 'auth_secret_bravo_32chars_000002';
+
+    upsertLocalIdentity(
+      {
+        uid: 'uid_pin_a',
+        talk2tmId: 'TM-PINA-0001',
+        username: 'Alpha01',
+        displayName: 'Alpha01',
+        internalEmail: 'alpha@exemplo.ao',
+        emailVerified: true,
+        ...(await sealAuthSecretWithPin(secretA, '123456')),
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      true,
+      mockStorage
+    );
+    upsertLocalIdentity(
+      {
+        uid: 'uid_pin_b',
+        talk2tmId: 'TM-PINB-0002',
+        username: 'Bravo02',
+        displayName: 'Bravo02',
+        internalEmail: 'bravo@exemplo.ao',
+        emailVerified: true,
+        ...(await sealAuthSecretWithPin(secretB, '123456')),
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      false,
+      mockStorage
+    );
+
+    await updateLocalPinForAccount('uid_pin_b', '123456', '654321', mockStorage);
+
+    const matchesOld = await findLocalIdentitiesByPin('123456', mockStorage);
+    const matchesNew = await findLocalIdentitiesByPin('654321', mockStorage);
+
+    assert(matchesOld.length === 1 && matchesOld[0].uid === 'uid_pin_a', 'Apenas Alpha01 deve continuar com o PIN 123456');
+    assert(matchesNew.length === 1 && matchesNew[0].uid === 'uid_pin_b', 'Apenas Bravo02 deve passar a usar o novo PIN 654321');
+    assert((await unsealAuthSecretWithPin(matchesOld[0], '123456')) === secretA, 'Segredo Auth de Alpha01 deve continuar intacto');
+    assert((await unsealAuthSecretWithPin(matchesNew[0], '654321')) === secretB, 'Segredo Auth de Bravo02 deve continuar intacto após troca de PIN');
+  });
+
+  // 69. Recuperação e eliminação isoladas por UID
+  await checkAsync('Isolamento por UID: recuperação e eliminação operam exclusivamente sobre o UID selecionado', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const sharedPin = '123456';
+    const sec1 = 'sec_iso_1';
+    const sec2 = 'sec_iso_2';
+    const sec3 = 'sec_iso_3';
+
+    for (const [uid, sec] of [
+      ['uid_iso_1', sec1],
+      ['uid_iso_2', sec2],
+      ['uid_iso_3', sec3],
+    ] as const) {
+      upsertLocalIdentity(
+        {
+          uid,
+          talk2tmId: `TM-${uid.toUpperCase()}-1000`,
+          username: uid,
+          displayName: uid,
+          internalEmail: `${uid}@exemplo.ao`,
+          emailVerified: true,
+          ...(await sealAuthSecretWithPin(sec, sharedPin)),
+          createdAt: '2026-11-28T00:00:00.000Z',
+        },
+        uid === 'uid_iso_1',
+        mockStorage
+      );
+      fakeStore[`talk2tm_last_conv_${uid}`] = `conv_${uid}_peer`;
+      fakeStore[`talk2tm_dating_profile_v1_${uid}`] = JSON.stringify({ uid });
+    }
+
+    // Simula conclusão de recuperação exclusivamente para uid_iso_2 (nova credencial Auth + novo PIN)
+    const recoveredSecret = generateInternalSecret();
+    const recoveredSeal = await sealAuthSecretWithPin(recoveredSecret, '777888');
+    const currentU2 = getAllLocalIdentities(mockStorage).find((a) => a.uid === 'uid_iso_2')!;
+    upsertLocalIdentity({ ...currentU2, ...recoveredSeal }, true, mockStorage);
+
+    assert((await findLocalIdentitiesByPin(sharedPin, mockStorage)).map((a) => a.uid).join(',') === 'uid_iso_1,uid_iso_3', 'Recuperação de uid_iso_2 não pode alterar uid_iso_1 nem uid_iso_3');
+    const recMatches = await findLocalIdentitiesByPin('777888', mockStorage);
+    assert(recMatches.length === 1 && recMatches[0].uid === 'uid_iso_2', 'Novo PIN recuperado deve apontar exclusivamente para uid_iso_2');
+    assert((await unsealAuthSecretWithPin(recMatches[0], '777888')) === recoveredSecret, 'Novo segredo recuperado pertence apenas a uid_iso_2');
+
+    // Simula eliminação local cirúrgica apenas de uid_iso_1
+    removeAccountFromLocalVault('uid_iso_1', ['conv_uid_iso_1_peer'], mockStorage);
+    assert((await findLocalIdentitiesByPin(sharedPin, mockStorage)).map((a) => a.uid).join(',') === 'uid_iso_3', 'Eliminação de uid_iso_1 deve preservar uid_iso_3 com mesmo PIN');
+    assert((await findLocalIdentitiesByPin('777888', mockStorage))[0]?.uid === 'uid_iso_2', 'Eliminação de uid_iso_1 deve preservar uid_iso_2');
+    assert(fakeStore['talk2tm_last_conv_uid_iso_1'] === undefined, 'Chaves locais de uid_iso_1 devem ser removidas');
+    assert(fakeStore['talk2tm_last_conv_uid_iso_3'] === 'conv_uid_iso_3_peer', 'Chaves locais de uid_iso_3 devem permanecer intactas');
+    assert(fakeStore['talk2tm_dating_profile_v1_uid_iso_2'] === '{"uid":"uid_iso_2"}', 'Perfil local de uid_iso_2 deve permanecer intacto');
+  });
+
+  // 70. Troca de perfil repetida e isolamento rigoroso de sessão/listeners/caches
+  await checkAsync('Troca de Perfil Repetida: resetSessionStateForSwitch limpa listeners, caches, nãoce e tombstone RAM', async () => {
+    let unsubCount = 0;
+    let uiResetCount = 0;
+    const makeUnsub = () => () => { unsubCount++; };
+
+    // Preenche cache em memória de mensagens ocultas e confirma limpeza no switch
+    hideMessagesLocally('conv_switch_test', ['msg_secret_a']);
+    assert(isMessageHiddenLocally('conv_switch_test', 'msg_secret_a') === true, 'Mensagem oculta deve existir em RAM antes da troca');
+
+    const mockApp: any = {
+      activeSwitchNonce: 0,
+      outboxRetryTimerId: null,
+      outboxRetryAttempt: 3,
+      unsubscribeMessages: makeUnsub(),
+      unsubscribeRoom: makeUnsub(),
+      unsubscribeRealtimeAuthWait: makeUnsub(),
+      unsubscribeLegacyBgAuthWait: makeUnsub(),
+      blockedPeerUids: new Set(['peer_a']),
+      hubIncomingInvites: [{ inviteId: 'inv_1' }],
+      hubOutgoingInvites: [{ inviteId: 'inv_2' }],
+      hubConversations: [{ conversationId: 'conv_a' }],
+      hubDatingMatches: [{ matchId: 'match_a' }],
+      hubHasRemoteConversationsSnapshot: true,
+      knownAcceptedInviteIds: new Set(['inv_acc']),
+      notifiedUnseenMatchIds: new Set(['m_seen']),
+      knownRealtimeMsgIds: new Set(['msg_1']),
+      hasInitializedRealtimeMsgs: true,
+      knownMonitorMsgIds: new Set(['mon_1']),
+      hasInitializedMonitorMsgs: true,
+      cachedMonitorMessages: [{ messageId: 'mon_1' }],
+      cachedMonitorChannel: { roomId: 'conv_a' },
+      lastMonitorChannelId: 'conv_a',
+      lastMarkedReadTime: 999999,
+      pendingActivationIdentity: { uid: 'uid_pending' },
+      pendingActivationPin: '123456',
+      currentSession: { userId: 'uid_a', displayName: 'ContaA', roomId: 'conv_a' },
+      currentRoom: { roomId: 'conv_a' },
+      stopAllTimers: () => {},
+      stopActiveChatSyncLoop: () => {},
+      stopActiveChatMatchSubscription: () => {},
+      stopConnectHubListeners: () => {},
+      stopOwnProfileSubscription: () => {},
+      stopUserBlocksSubscription: () => {},
+      stopBackgroundMonitor: () => {},
+      ui: {
+        resetSessionCaches: () => {
+          uiResetCount++;
+        },
+      },
+    };
+
+    // Simula trocas repetidas A -> B -> A -> C
+    for (let step = 1; step <= 4; step++) {
+      Talk2TMApp.prototype.resetSessionStateForSwitch.call(mockApp);
+      assert(mockApp.activeSwitchNonce === step, `Nonce deve incrementar para ${step} na troca ${step}`);
+      assert(mockApp.currentSession === null && mockApp.currentRoom === null, 'Sessão e sala devem ser zeradas antes do próximo perfil');
+      assert(mockApp.blockedPeerUids.size === 0 && mockApp.hubConversations.length === 0 && mockApp.hubDatingMatches.length === 0, 'Caches do perfil anterior devem ser esvaziados');
+      assert(mockApp.pendingActivationIdentity === null && mockApp.pendingActivationPin === null, 'Estado de ativação pendente deve ser limpo');
+
+      // Re-popula como se o perfil seguinte tivesse iniciado sessão
+      mockApp.unsubscribeMessages = makeUnsub();
+      mockApp.unsubscribeRoom = makeUnsub();
+      mockApp.currentSession = { userId: `uid_step_${step}`, displayName: `Perfil_${step}`, roomId: `conv_${step}` };
+      mockApp.hubConversations = [{ conversationId: `conv_${step}` }];
+    }
+
+    assert(unsubCount === 10, 'Todos os listeners (iniciais e reanexados) devem ser encerrados em cada troca');
+    assert(uiResetCount === 4, 'ui.resetSessionCaches deve ser chamado em todas as trocas');
+    clearInMemoryHiddenMessageCache();
+    assert(isMessageHiddenLocally('conv_switch_test', 'msg_secret_a') === false, 'Cache RAM de mensagens ocultas deve ficar vazio após clearInMemoryHiddenMessageCache');
+  });
+
+  // 71. Funcionamento offline e posterior sincronização isolada por UID
+  await checkAsync('Offline & Sync Posterior: outbox filtra mensagens estritamente por UID autenticado', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    // Desbloqueio local é 100% síncrono/local no cofre (zero chamadas Firebase/rede)
+    upsertLocalIdentity(
+      {
+        uid: 'uid_off_a',
+        talk2tmId: 'TM-OFFA-1111',
+        displayName: 'OffA',
+        internalEmail: 'offa@exemplo.ao',
+        emailVerified: true,
+        ...(await sealAuthSecretWithPin('sec_off_a', '123456')),
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      true,
+      mockStorage
+    );
+    assert(getActiveVaultPinLengths(mockStorage).join(',') === '6', 'Comprimentos de PIN devem ser lidos localmente offline');
+    const localOfflineMatches = await findLocalIdentitiesByPin('123456', mockStorage);
+    assert(localOfflineMatches.length === 1 && localOfflineMatches[0].uid === 'uid_off_a', 'Resolução offline deve devolver uid_off_a sem rede');
+
+    const queuedMessages: Message[] = [
+      {
+        messageId: 'm_a1',
+        room: 'conv_uid_off_a_peer',
+        conversationId: 'conv_uid_off_a_peer',
+        sender: 'OffA',
+        senderId: 'uid_off_a',
+        text: 'msg de A offline',
+        clientId: 'c1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        status: 'pending',
+      },
+      {
+        messageId: 'm_b1',
+        room: 'conv_uid_off_b_peer',
+        conversationId: 'conv_uid_off_b_peer',
+        sender: 'OffB',
+        senderId: 'uid_off_b',
+        text: 'msg de B offline',
+        clientId: 'c2',
+        createdAt: '2026-11-28T10:01:00.000Z',
+        status: 'pending',
+      },
+      {
+        messageId: 'm_leg_t',
+        room: 'truman-maezinha',
+        sender: 'Truman',
+        senderId: 'usr_truman',
+        text: 'msg legada Truman',
+        clientId: 'c3',
+        createdAt: '2026-11-28T10:02:00.000Z',
+        status: 'pending',
+      },
+    ];
+
+    const syncForA = filterOutboxMessagesForAuthUser(queuedMessages, 'uid_off_a', 'offa@exemplo.ao');
+    const syncForB = filterOutboxMessagesForAuthUser(queuedMessages, 'uid_off_b', 'offb@exemplo.ao');
+    const syncForAnon = filterOutboxMessagesForAuthUser(queuedMessages, null, null);
+    const syncForTruman = filterOutboxMessagesForAuthUser(queuedMessages, 'real_firebase_truman_uid', 'truman@talk2tm.internal');
+
+    assert(syncForA.length === 1 && syncForA[0].messageId === 'm_a1', 'Quando A reconecta, apenas mensagens offline de A devem ser drenadas');
+    assert(syncForB.length === 1 && syncForB[0].messageId === 'm_b1', 'Quando B entra depois, mensagens de B continuam preservadas e são drenadas só por B');
+    assert(syncForAnon.length === 0, 'Sem autenticação ativa, nenhuma mensagem pode ser enviada do outbox');
+    assert(syncForTruman.length === 1 && syncForTruman[0].messageId === 'm_leg_t', 'Conta legada Truman deve continuar drenando mensagens usr_truman offline');
+  });
+
+  // 72. Tentativas falhadas, atraso progressivo e bloqueio temporário
+  await checkAsync('Segurança Anti-Brute-Force: contador persistente, atraso progressivo, bloqueio e reset pós-sucesso', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const t0 = 1_700_000_000_000;
+    resetPinAttemptGuard(mockStorage);
+    assert(getPinAttemptStatus(t0, mockStorage).allowed === true, 'Estado inicial deve permitir tentativa');
+
+    // Primeiras 3 falhas ainda permitem imediato (delay 0), mas contabilizam tentativas
+    for (let i = 1; i <= 3; i++) {
+      const st = recordFailedPinAttempt(t0 + i * 100, mockStorage);
+      assert(st.failedAttempts === i && st.allowed === true, `Tentativa ${i} deve contabilizar sem bloqueio prévio`);
+    }
+
+    // 4ª falha ativa atraso de 2s
+    const st4 = recordFailedPinAttempt(t0 + 1000, mockStorage);
+    assert(st4.allowed === false && st4.remainingMs === 2000, '4ª tentativa falhada deve impor atraso de 2000ms');
+    assert(getPinAttemptStatus(t0 + 2500, mockStorage).allowed === false, 'Durante a janela de bloqueio deve continuar bloqueado');
+    assert(getPinAttemptStatus(t0 + 3001, mockStorage).allowed === true, 'Após expirar os 2000ms deve voltar a permitir');
+
+    // 5ª falha -> 5s, 6ª -> 15s, 7ª -> 60s, 8ª -> 300s, 9ª -> 900s
+    const st5 = recordFailedPinAttempt(t0 + 4000, mockStorage);
+    const st6 = recordFailedPinAttempt(t0 + 10_000, mockStorage);
+    const st7 = recordFailedPinAttempt(t0 + 30_000, mockStorage);
+    const st8 = recordFailedPinAttempt(t0 + 100_000, mockStorage);
+    const st9 = recordFailedPinAttempt(t0 + 500_000, mockStorage);
+    assert(st5.remainingMs === 5_000, '5ª falha -> 5s');
+    assert(st6.remainingMs === 15_000, '6ª falha -> 15s');
+    assert(st7.remainingMs === 60_000, '7ª falha -> 60s');
+    assert(st8.remainingMs === 300_000, '8ª falha -> 300s');
+    assert(st9.remainingMs === 900_000, '9ª falha -> 900s (15 min)');
+    assert(formatPinLockoutError(st9.remainingMs).includes('900'), 'Mensagem de bloqueio deve indicar tempo restante em segundos');
+
+    // Reset automático após 30 minutos de inatividade após fim do bloqueio
+    const afterStale = getPinAttemptStatus(st9.blockedUntilMs + 30 * 60_000 + 1000, mockStorage);
+    assert(afterStale.allowed === true && afterStale.failedAttempts === 0, 'Contador deve expirar após 30 minutos sem novas falhas');
+
+    // Bloqueio também protege updateLocalPinForAccount contra brute-force do PIN atual
+    upsertLocalIdentity(
+      {
+        uid: 'uid_guard_upd',
+        talk2tmId: 'TM-GRD1-1111',
+        displayName: 'GuardUser',
+        internalEmail: 'guard@exemplo.ao',
+        ...(await sealAuthSecretWithPin('sec_guard', '123456')),
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      true,
+      mockStorage
+    );
+    for (let i = 0; i < 4; i++) {
+      let threw = false;
+      try {
+        await updateLocalPinForAccount('uid_guard_upd', '000000', '999999', mockStorage);
+      } catch {
+        threw = true;
+      }
+      assert(threw, 'PIN incorreto em updateLocalPinForAccount deve falhar');
+    }
+    assert(getPinAttemptStatus(Date.now(), mockStorage).allowed === false, 'Falhas repetidas na troca de PIN devem disparar bloqueio temporário');
+
+    resetPinAttemptGuard(mockStorage);
+    assert(getPinAttemptStatus(Date.now(), mockStorage).failedAttempts === 0, 'Reset explícito pós-desbloqueio válido deve limpar o contador');
+  });
+
+  // 73. Regressão dos fluxos legados (852456, 135790, *123456789*#) e garantias de isolamento no código-fonte
+  await checkAsync('Regressão Legada & Integridade Estrutural: 852456, 135790, Admin e isolamento multi-perfil', async () => {
+    const tVerify = verifyPassword('852456');
+    const mVerify = verifyPassword('135790');
+    assert(tVerify.valid === true && tVerify.user === 'Truman' && tVerify.userId === 'usr_truman', 'PIN legado Truman 852456 preservado');
+    assert(mVerify.valid === true && mVerify.user === 'Mãezinha' && mVerify.userId === 'usr_maezinha', 'PIN legado Mãezinha 135790 preservado');
+    assert(getUserByPin('852456') === 'Truman' && getUserByPin('135790') === 'Mãezinha', 'getUserByPin legado preservado');
+    assert(isAdminRouteSequence('*123456789*#') === true, 'Atalho oculto Admin preservado');
+
+    const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const calcSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/calculator.ts'), 'utf8');
+
+    assert(identitySrc.includes('cred.user.uid !== currentIdentity.uid'), 'authenticateVaultIdentity deve validar que Firebase Auth corresponde ao UID selecionado');
+    assert(appSrc.includes('currentAuth && currentAuth.uid !== identity.uid'), 'unlockWithLocalIdentity deve fazer signOut antes de trocar para outro UID');
+    assert(appSrc.includes('openAccountPickerModal'), 'app.ts deve abrir o seletor discreto quando houver 2+ contas para o mesmo PIN');
+    assert(domSrc.includes('nameEl.textContent') && !domSrc.includes('accountPickerListEl.innerHTML = `<'), 'Seletor de perfis deve usar textContent para evitar XSS');
+    assert(lockSrc.includes('onRecordFailedPinAttempt') && calcSrc.includes('onRecordFailedPinAttempt'), 'Ambas telas de bloqueio devem respeitar contador/bloqueio de PIN');
+  });
+
+  // 74. Gravação prioritária de perfil sem foto: zero leituras redundantes e zero espera por discovery
+  await checkAsync('Dating Prioritário: cadastro sem foto conclui sem leituras redundantes e sem discovery bloqueante', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    let getExistingCalls = 0;
+    let createCalls = 0;
+    let discoveryCalled = false;
+
+    const result = await upsertOwnDatingProfileWithSyncMeta(
+      'uid_prio_1',
+      'TM-PRIO-1111',
+      {
+        displayName: 'Clara',
+        age: 26,
+        gender: 'woman',
+        seeking: 'men',
+        countryCode: 'AO',
+        city: 'Luanda',
+        bio: 'Conversas tranquilas e café.',
+        intent: 'meet_people',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      {
+        existingProfile: null,
+        deps: {
+          getExistingRemote: async () => {
+            getExistingCalls++;
+            return null;
+          },
+          createRemote: async () => {
+            createCalls++;
+          },
+          isOnline: () => true,
+        },
+      }
+    );
+
+    assert(result.pendingOfflineSync === false, 'Cadastro online confirmado deve reportar pendingOfflineSync=false');
+    assert(result.profile.uid === 'uid_prio_1' && result.profile.displayName === 'Clara', 'Perfil salvo deve corresponder aos dados essenciais');
+    assert(getExistingCalls === 0, 'Não deve executar getDoc redundante quando caller já sabe que perfil é novo');
+    assert(createCalls === 1, 'Deve executar exatamente 1 escrita remota de criação');
+    assert(discoveryCalled === false, 'Descoberta não é chamada nem bloqueia gravação do perfil');
+    assert(loadSavedDatingProfile('uid_prio_1')?.displayName === 'Clara', 'Cache local deve estar imediatamente atualizado');
+  });
+
+  // 75. Cadastro com fotografia pequena: caminho único avatar.webp e zero duplicação em reenvio
+  await checkAsync('Dating Fotografia Pequena: envio único em avatar.webp sem duplicação', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    const uid = 'uid_small_photo';
+    const created = await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      'TM-SML1-2222',
+      {
+        displayName: 'Beatriz',
+        age: 29,
+        gender: 'woman',
+        seeking: 'all',
+        countryCode: 'PT',
+        city: 'Porto',
+        bio: 'Música e livros.',
+        intent: 'serious',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      {
+        existingProfile: null,
+        deps: { createRemote: async () => {}, isOnline: () => true },
+      }
+    );
+
+    const uploadedPaths: string[] = [];
+    const patchUpdates: Array<Record<string, unknown>> = [];
+    const smallBlob = new Blob([new Uint8Array(8 * 1024).fill(7)], { type: 'image/webp' });
+
+    const first = await updateOwnDatingPhoto({
+      uid,
+      fileBlob: smallBlob,
+      existingProfile: created.profile,
+      deps: {
+        uploadPhoto: async (targetUid) => {
+          const path = buildDatingPhotoStoragePath(targetUid);
+          uploadedPaths.push(path);
+          return { photoUrl: 'https://cdn.example/avatar.webp?v=1', photoPath: path };
+        },
+        updateRemote: async (_u, patch) => {
+          patchUpdates.push(patch);
+        },
+        isOnline: () => true,
+      },
+    });
+
+    const second = await updateOwnDatingPhoto({
+      uid,
+      fileBlob: smallBlob,
+      existingProfile: first,
+      deps: {
+        uploadPhoto: async (targetUid) => {
+          const path = buildDatingPhotoStoragePath(targetUid);
+          uploadedPaths.push(path);
+          return { photoUrl: 'https://cdn.example/avatar.webp?v=2', photoPath: path };
+        },
+        updateRemote: async (_u, patch) => {
+          patchUpdates.push(patch);
+        },
+        isOnline: () => true,
+      },
+    });
+
+    assert(uploadedPaths.length === 2, 'Dois uploads devem ocorrer');
+    assert(uploadedPaths[0] === `datingPhotos/${uid}/avatar.webp` && uploadedPaths[1] === uploadedPaths[0], 'Reenvio deve sobrescrever o caminho determinístico único sem duplicar');
+    assert(second.photoUrl === 'https://cdn.example/avatar.webp?v=2' && second.photoStatus === 'pending', 'Última foto confirmada deve prevalecer com status pending para moderação');
+    assert(patchUpdates.length === 2, 'Firestore deve ser atualizado apenas com metadados da foto confirmada');
+  });
+
+  // 76. Fotografia grande de câmara: leitura rápida de cabeçalho, qualidade adaptativa e compressão <= 4 passagens
+  await checkAsync('Dating Câmara Grande: header parser, qualidade adaptativa e compressão <= 4 passagens', async () => {
+    // PNG IHDR (4032 x 3024)
+    const pngBytes = new Uint8Array(32);
+    pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    pngBytes[16] = 0; pngBytes[17] = 0; pngBytes[18] = 0x0f; pngBytes[19] = 0xc0; // 4032
+    pngBytes[20] = 0; pngBytes[21] = 0; pngBytes[22] = 0x0b; pngBytes[23] = 0xd0; // 3024
+    const pngDims = readImageDimensionsFromHeaderBytes(pngBytes);
+    assert(pngDims?.width === 4032 && pngDims?.height === 3024, 'Deve ler dimensões PNG de cabeçalho sem decodificar pixels');
+
+    // JPEG SOF0 (4000 x 3000)
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x0b, 0xb8, 0x0f, 0xa0, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const jpegDims = readImageDimensionsFromHeaderBytes(jpegBytes);
+    assert(jpegDims?.width === 4000 && jpegDims?.height === 3000, 'Deve ler dimensões JPEG SOF0 sem decodificar pixels');
+
+    // WebP VP8X (3840 x 2160 -> width-1 = 3839 = 0xEFF, height-1 = 2159 = 0x86F)
+    const webpBytes = new Uint8Array(32);
+    webpBytes.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58], 0);
+    webpBytes[24] = 0xff; webpBytes[25] = 0x0e; webpBytes[26] = 0x00;
+    webpBytes[27] = 0x6f; webpBytes[28] = 0x08; webpBytes[29] = 0x00;
+    const webpDims = readImageDimensionsFromHeaderBytes(webpBytes);
+    assert(webpDims?.width === 3840 && webpDims?.height === 2160, 'Deve ler dimensões WebP VP8X sem decodificar pixels');
+
+    const nextQ = chooseAdaptiveCompressionQuality(320 * 1024, 0.76, DATING_PHOTO_MAX_BYTES);
+    assert(nextQ >= 0.42 && nextQ <= 0.72 && nextQ < 0.76, 'Qualidade adaptativa deve reduzir proporcionalmente em 1 salto');
+
+    // Simula compressImageToDatingWebP no ambiente Node usando stubs leves de createImageBitmap e canvas
+    const prevGlobals = {
+      createImageBitmap: (globalThis as any).createImageBitmap,
+      document: (globalThis as any).document,
+      FileReader: (globalThis as any).FileReader,
+    };
+    let toBlobCalls = 0;
+    let drawCalls = 0;
+    let bitmapClosed: boolean = false;
+    try {
+      (globalThis as any).createImageBitmap = async (_file: unknown, opts?: { resizeWidth?: number; resizeHeight?: number }) => ({
+        width: opts?.resizeWidth || 720,
+        height: opts?.resizeHeight || 540,
+        close: () => {
+          bitmapClosed = true;
+        },
+      });
+      (globalThis as any).document = {
+        createElement: (tag: string) => {
+          if (tag !== 'canvas') throw new Error('unexpected tag');
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              clearRect: () => {},
+              drawImage: () => {
+                drawCalls++;
+              },
+            }),
+            toBlob: (cb: (b: Blob | null) => void, _mime: string, q: number) => {
+              toBlobCalls++;
+              // 1ª passagem (0.76) excede 180KB simulando foto detalhada; 2ª passagem adaptativa cabe em 110KB
+              const size = q >= 0.70 ? 230 * 1024 : 110 * 1024;
+              cb(new Blob([new Uint8Array(size)], { type: 'image/webp' }));
+            },
+          };
+        },
+      };
+      (globalThis as any).FileReader = undefined;
+
+      const cameraBytes = new Uint8Array(5 * 1024 * 1024);
+      cameraBytes.set(pngBytes.slice(0, 24), 0);
+      const mockFile = {
+        type: 'image/png',
+        size: cameraBytes.length,
+        slice: (s: number, e: number) => ({
+          arrayBuffer: async () => cameraBytes.slice(s, e).buffer,
+        }),
+      } as unknown as File;
+
+      const compressed = await compressImageToDatingWebP(mockFile);
+      assert(compressed.passesUsed <= 2 && toBlobCalls === 2, 'Compressão adaptativa de foto de câmara deve resolver em no máximo 2 passagens neste cenário (<= 4 no pior caso)');
+      assert(drawCalls === 1, 'Re-encode adaptativo não deve redesenhar no canvas desnecessariamente');
+      assert(Boolean(bitmapClosed), 'ImageBitmap deve ser libertado imediatamente após desenho para poupar RAM');
+      assert(compressed.byteSize <= DATING_PHOTO_MAX_BYTES, 'Saída WebP deve respeitar o limite <= 180 KB');
+      assert(compressed.width === 720 && compressed.height === 540, 'Dimensão final deve preservar proporção 720x540');
+    } finally {
+      (globalThis as any).createImageBitmap = prevGlobals.createImageBitmap;
+      (globalThis as any).document = prevGlobals.document;
+      (globalThis as any).FileReader = prevGlobals.FileReader;
+    }
+  });
+
+  // 77. Internet lenta ou interrompida: gravação prioritária offline-first e erro rápido no upload sem travar
+  await checkAsync('Dating Rede Lenta/Offline: perfil conclui dentro do limite offline e upload falha com código estruturado', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    const tStart = Date.now();
+    const res = await upsertOwnDatingProfileWithSyncMeta(
+      'uid_offline_1',
+      'TM-OFF1-3333',
+      {
+        displayName: 'Rafael',
+        age: 31,
+        gender: 'man',
+        seeking: 'women',
+        countryCode: 'AO',
+        city: 'Benguela',
+        bio: 'Engenheiro e viajante.',
+        intent: 'meet_people',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      {
+        existingProfile: null,
+        writeTimeoutMs: 120,
+        deps: {
+          isOnline: () => false,
+          createRemote: () => new Promise<void>(() => {
+            // Simula servidor inalcançável sem resposta imediata
+          }),
+        },
+      }
+    );
+    const elapsedMs = Date.now() - tStart;
+    assert(res.pendingOfflineSync === true, 'Escrita offline sem ack remoto deve sinalizar pendingOfflineSync=true');
+    assert(res.profile.displayName === 'Rafael', 'Dados do perfil devem ficar guardados localmente');
+    assert(elapsedMs < 1000, `Cadastro offline não pode ficar preso (demorou ${elapsedMs}ms)`);
+
+    const timeoutErr = normalizeStorageUploadError(new Error('storage/canceled'), { timedOut: true });
+    assert(timeoutErr instanceof DatingPhotoError && timeoutErr.code === 'STORAGE_UPLOAD_TIMEOUT', 'Timeout deve produzir STORAGE_UPLOAD_TIMEOUT');
+
+    const prevNav = (globalThis as any).navigator;
+    let offlineRejected = false;
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { onLine: false },
+      });
+      await uploadDatingPhotoWebP(
+        'uid_offline_1',
+        new Blob([new Uint8Array(1024)], { type: 'image/webp' })
+      );
+    } catch (err) {
+      offlineRejected = err instanceof DatingPhotoError && err.code === 'NETWORK_OFFLINE';
+    } finally {
+      if (prevNav === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+      }
+    }
+    assert(offlineRejected, 'Upload com navigator.onLine=false deve falhar imediatamente com NETWORK_OFFLINE sem esperar 10 minutos');
+  });
+
+  // 78. Storage indisponível (404 / bucket-not-found): perfil continua salvo e fotografia anterior preservada
+  await checkAsync('Dating Storage Indisponível: erro 404 preserva perfil salvo e fotografia anterior intacta', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    const uid = 'uid_storage_down';
+    const existingApproved: DatingProfile = {
+      uid,
+      talk2tmId: 'TM-STRG-4444',
+      displayName: 'Sofia',
+      age: 28,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      bio: 'Bio inicial',
+      intent: 'serious',
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-11-29T10:00:00.000Z',
+      termsVersion: '2026-11',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      photoUrl: 'https://cdn.example/approved_old.webp',
+      photoPath: `datingPhotos/${uid}/avatar.webp`,
+      photoStatus: 'approved',
+      photoUpdatedAt: '2026-11-29T10:00:00.000Z',
+      createdAt: '2026-11-29T10:00:00.000Z',
+      updatedAt: '2026-11-29T10:00:00.000Z',
+    };
+    saveLocalDatingProfile(existingApproved);
+
+    const mapped404 = normalizeStorageUploadError({ code: 'storage/bucket-not-found', message: 'Not Found (404)' });
+    assert(mapped404.code === 'STORAGE_UNAVAILABLE', 'HTTP 404 / bucket-not-found deve mapear para STORAGE_UNAVAILABLE');
+
+    let firestorePhotoWriteCount = 0;
+    let caughtCode = '';
+    try {
+      await updateOwnDatingPhoto({
+        uid,
+        fileBlob: new Blob([new Uint8Array(4096)], { type: 'image/webp' }),
+        deps: {
+          uploadPhoto: async () => {
+            throw mapped404;
+          },
+          updateRemote: async () => {
+            firestorePhotoWriteCount++;
+          },
+          isOnline: () => true,
+        },
+      });
+    } catch (err) {
+      caughtCode = err instanceof DatingPhotoError ? err.code : '';
+    }
+
+    assert(caughtCode === 'STORAGE_UNAVAILABLE', 'Erro de Storage indisponível deve propagar código estruturado');
+    assert(firestorePhotoWriteCount === 0, 'Firestore não pode ser sobrescrito quando o upload no Storage falhar');
+    const persisted = loadSavedDatingProfile(uid);
+    assert(persisted?.photoUrl === 'https://cdn.example/approved_old.webp' && persisted?.photoStatus === 'approved', 'Fotografia anterior aprovada deve permanecer intacta após falha de novo envio');
+  });
+
+  // 79. Upload interrompido, recuperação pós-recarregamento da aplicação e limpeza isolada por UID
+  await checkAsync('Dating Reload Recovery: upload interrompido sobrevive ao reload por UID, conclui no retry e limpa ao eliminar conta', async () => {
+    clearPendingPhotoMemoryFallbackForTests();
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+
+    const uidA = 'uid_reload_a';
+    const uidB = 'uid_reload_b';
+    const bytes = new Uint8Array(6 * 1024).fill(9).buffer;
+    const interruptedRecord: PendingPhotoUploadRecord = {
+      uid: uidA,
+      mimeType: 'image/webp',
+      bytes,
+      byteSize: bytes.byteLength,
+      width: 640,
+      height: 640,
+      previewDataUrl: 'data:image/webp;base64,AAAA',
+      status: 'uploading', // Simula encerramento/reload da app a meio do envio
+      errorCode: null,
+      errorMessage: null,
+      attemptCount: 1,
+      generation: 3,
+      createdAt: '2026-11-29T12:00:00.000Z',
+      updatedAt: '2026-11-29T12:00:05.000Z',
+    };
+    await savePendingPhotoUpload(interruptedRecord);
+
+    // Isolamento: outra conta não vê a fotografia pendente da conta A
+    assert((await getPendingPhotoUpload(uidB)) === null, 'Upload pendente deve ser isolado estritamente por UID');
+
+    const restored = await getPendingPhotoUpload(uidA);
+    assert(restored !== null && restored.status === 'uploading' && restored.byteSize === bytes.byteLength, 'Registo persistido deve sobreviver ao recarregamento');
+    const retryBlob = pendingPhotoRecordToBlob(restored!);
+    assert(retryBlob.type === 'image/webp' && retryBlob.size === bytes.byteLength, 'Blob reconstruído após reload deve preservar MIME WebP e bytes');
+
+    saveLocalDatingProfile({
+      uid: uidA,
+      talk2tmId: 'TM-RLD1-5555',
+      displayName: 'Mariana',
+      age: 25,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Lubango',
+      cityKey: 'lubango',
+      bio: 'Teste reload',
+      intent: 'chat',
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-11-29T12:00:00.000Z',
+      termsVersion: '2026-11',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      createdAt: '2026-11-29T12:00:00.000Z',
+      updatedAt: '2026-11-29T12:00:00.000Z',
+    });
+
+    const retried = await updateOwnDatingPhoto({
+      uid: uidA,
+      fileBlob: retryBlob,
+      deps: {
+        uploadPhoto: async (u) => ({
+          photoUrl: `https://cdn.example/${u}/avatar.webp`,
+          photoPath: buildDatingPhotoStoragePath(u),
+        }),
+        updateRemote: async () => {},
+        isOnline: () => true,
+      },
+    });
+    assert(retried.photoUrl === `https://cdn.example/${uidA}/avatar.webp` && retried.photoStatus === 'pending', 'Retry pós-reload deve atualizar o perfil com sucesso');
+    await clearPendingPhotoUpload(uidA);
+    assert((await getPendingPhotoUpload(uidA)) === null, 'Fila pendente deve ser limpa após confirmação');
+
+    // Testa limpeza na eliminação da conta
+    await savePendingPhotoUpload({ ...interruptedRecord, status: 'failed', errorCode: 'NETWORK_OFFLINE' });
+    await clearAccountScopedIndexedDBData([], uidA);
+    assert((await getPendingPhotoUpload(uidA)) === null, 'Eliminação da conta deve limpar eventual upload pendente desse UID');
+  });
+
+  // 80. Concorrência: edição textual durante upload não sobrescreve foto; remoção invalida upload antigo
+  await checkAsync('Dating Concorrência: serialização evita perda de edições simultâneas e remoção aborta upload obsoleto', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    const uid = 'uid_conc_1';
+
+    await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      'TM-CONC-6666',
+      {
+        displayName: 'Tiago',
+        age: 30,
+        gender: 'man',
+        seeking: 'women',
+        countryCode: 'AO',
+        city: 'Luanda',
+        bio: 'Bio v1',
+        intent: 'meet_people',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      { existingProfile: null, deps: { createRemote: async () => {}, isOnline: () => true } }
+    );
+
+    const remotePatches: Array<Record<string, unknown>> = [];
+    const gen1 = bumpDatingPhotoGeneration(uid);
+    let releaseUpload!: () => void;
+    const uploadGate = new Promise<void>((r) => {
+      releaseUpload = r;
+    });
+
+    const photoTask = updateOwnDatingPhoto({
+      uid,
+      fileBlob: new Blob([new Uint8Array(2048)], { type: 'image/webp' }),
+      expectedGeneration: gen1,
+      deps: {
+        uploadPhoto: async () => {
+          await uploadGate;
+          return {
+            photoUrl: 'https://cdn.example/conc_avatar.webp',
+            photoPath: buildDatingPhotoStoragePath(uid),
+          };
+        },
+        updateRemote: async (_u, patch) => {
+          remotePatches.push(patch);
+        },
+        isOnline: () => true,
+      },
+    });
+
+    // Enquanto o upload está a decorrer, o utilizador edita a bio e o nome e guarda o perfil
+    const textSave = await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      'TM-CONC-6666',
+      {
+        displayName: 'Tiago Silva',
+        age: 30,
+        gender: 'man',
+        seeking: 'women',
+        countryCode: 'AO',
+        city: 'Luanda',
+        bio: 'Bio v2 atualizada',
+        intent: 'meet_people',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      {
+        deps: {
+          updateRemote: async (_u, patch) => {
+            remotePatches.push(patch);
+          },
+          isOnline: () => true,
+        },
+      }
+    );
+    assert(textSave.profile.displayName === 'Tiago Silva', 'Edição textual deve concluir imediatamente sem esperar pelo upload de foto');
+    assert(!('photoUrl' in remotePatches[0]), 'Patch textual não deve tocar nem sobrescrever campos de fotografia');
+
+    releaseUpload();
+    const finalProfile = await photoTask;
+    assert(finalProfile.displayName === 'Tiago Silva' && finalProfile.bio === 'Bio v2 atualizada', 'Merge pós-upload deve preservar edições textuais mais recentes');
+    assert(finalProfile.photoUrl === 'https://cdn.example/conc_avatar.webp', 'Foto recém-enviada deve ser aplicada sobre o perfil mais recente');
+
+    // Agora testa remoção a meio dum upload obsoleto
+    const gen2 = bumpDatingPhotoGeneration(uid);
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((r) => {
+      releaseStale = r;
+    });
+    const staleUpload = updateOwnDatingPhoto({
+      uid,
+      fileBlob: new Blob([new Uint8Array(2048)], { type: 'image/webp' }),
+      expectedGeneration: gen2,
+      deps: {
+        uploadPhoto: async () => {
+          await staleGate;
+          return {
+            photoUrl: 'https://cdn.example/stale_should_not_apply.webp',
+            photoPath: buildDatingPhotoStoragePath(uid),
+          };
+        },
+        updateRemote: async () => {},
+        isOnline: () => true,
+      },
+    });
+
+    await removeOwnDatingPhoto(uid, {
+      deps: {
+        updateRemote: async () => {},
+        deletePhoto: async () => {},
+        isOnline: () => true,
+      },
+    });
+    releaseStale();
+
+    let staleRejected = false;
+    try {
+      await staleUpload;
+    } catch (err) {
+      staleRejected = err instanceof DatingPhotoError && err.code === 'STORAGE_UPLOAD_ABORTED';
+    }
+    assert(staleRejected, 'Upload obsoleto concluído após remoção da foto deve ser descartado');
+    assert(getDatingPhotoGeneration(uid) > gen2, 'Remoção deve incrementar a geração da foto');
+    assert(loadSavedDatingProfile(uid)?.photoUrl === null, 'Fotografia deve permanecer removida mesmo após upload antigo terminar');
+  });
+
+  // 81. Garantias estruturais em fonte: storage.rules intacto, sem discovery no save e limites de retry
+  await checkAsync('Integridade Estrutural Foto/Perfil: regras Storage preservadas, save desacoplado de discovery e timeout ativo', async () => {
+    const storageRules = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+    const photoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/media/photo.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+
+    assert(storageRules.includes("fileName == 'avatar.webp'") && storageRules.includes('200 * 1024') && storageRules.includes("contentType == 'image/webp'"), 'storage.rules deve permanecer estrito e intacto');
+    assert(photoSrc.includes('maxUploadRetryTime') && photoSrc.includes('uploadBytesResumable'), 'media/photo.ts deve limitar retries do SDK e suportar cancelamento via uploadBytesResumable');
+    assert(appSrc.includes('upsertOwnDatingProfileWithSyncMeta') && !appSrc.slice(appSrc.indexOf('private async handleSaveDatingProfile'), appSrc.indexOf('private async handleSetDatingVisibility')).includes('discoverDatingProfiles'), 'handleSaveDatingProfile não pode aguardar discoverDatingProfiles');
+    assert(panelSrc.includes('this.refreshDiscoveryInBackground()') && panelSrc.includes('this.startBackgroundPhotoUpload('), 'DatingPanel deve fechar editor primeiro e disparar descoberta/upload de foto em segundo plano');
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

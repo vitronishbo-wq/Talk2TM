@@ -10,6 +10,7 @@ import {
   DatingProfile,
   DatingProfileInput,
   Message,
+  PendingPhotoUploadRecord,
   ReferralMetricsSummary,
   ReportReason,
   ReportSourceType,
@@ -43,6 +44,8 @@ import { getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '.
 import { createPhoneInputField, PhoneInputField } from './phone-input';
 import { LOCALE_REGISTRY, SUPPORTED_LOCALES, t } from '../i18n';
 import {
+  LocalIdentity,
+  buildPickerAccountSummary,
   getAllLocalIdentities,
   validateAccountEmail,
   validateLocalPin,
@@ -52,6 +55,8 @@ import {
 export interface UIEvents {
   onUnlockByPin: (pin: string) => void;
   onCheckCustomPin?: (displayValue: string, inputSequence: string) => Promise<boolean>;
+  onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
+  onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenAdminRoute?: () => void;
   onLockToCalculator: () => void;
   onSendMessage: (text: string) => void;
@@ -89,10 +94,15 @@ export interface UIEvents {
     filters: DatingDiscoveryFilters;
     discovery: DatingDiscoveryResult | null;
     matches?: DatingMatch[];
+    pendingPhotoUpload?: PendingPhotoUploadRecord | null;
   }>;
-  onSaveDatingProfile?: (input: DatingProfileInput) => Promise<{
+  onSaveDatingProfile?: (
+    input: DatingProfileInput,
+    existingProfile?: DatingProfile | null
+  ) => Promise<{
     profile: DatingProfile;
     discovery: DatingDiscoveryResult | null;
+    pendingOfflineSync?: boolean;
   }>;
   onSetDatingVisibility?: (opts: { discoverable?: boolean; paused?: boolean }) => Promise<DatingProfile>;
   onDiscoverDating?: (
@@ -117,7 +127,12 @@ export interface UIEvents {
   }) => Promise<void>;
   onBlockUser?: (targetUid: string, targetName: string) => Promise<void>;
   onDeleteOwnAccount?: (currentPin: string) => Promise<void>;
-  onUploadDatingPhoto?: (blob: Blob) => Promise<DatingProfile>;
+  onUploadDatingPhoto?: (params: {
+    blob: Blob;
+    existingProfile?: DatingProfile | null;
+    expectedGeneration?: number;
+    onProgress?: (percent: number) => void;
+  }) => Promise<DatingProfile>;
   onRemoveDatingPhoto?: () => Promise<DatingProfile>;
   onTrackReferralShare?: (referralCode: string) => Promise<number>;
 }
@@ -366,6 +381,14 @@ export class ChatUI {
   private blockedDoneOkBtnEl!: HTMLButtonElement;
   private lastBlockedName = '';
 
+  // Modal discreto de desambiguação de perfil (1 PIN -> N contas)
+  private accountPickerModalEl!: HTMLElement;
+  private accountPickerTitleEl!: HTMLElement;
+  private accountPickerDescEl!: HTMLElement;
+  private accountPickerListEl!: HTMLElement;
+  private accountPickerCancelBtnEl!: HTMLButtonElement;
+  private accountPickerOnCancel: (() => void) | null = null;
+
   private renderedMessageIds: Set<string> = new Set();
   private renderedMessages: Map<string, { msg: Message; isSelf: boolean }> = new Map();
   private currentRoom: Room | null = null;
@@ -397,6 +420,8 @@ export class ChatUI {
         this.events.onUnlockByPin(pin);
       },
       onCheckCustomPin: this.events.onCheckCustomPin,
+      onCheckPinAttemptBlocked: this.events.onCheckPinAttemptBlocked,
+      onRecordFailedPinAttempt: this.events.onRecordFailedPinAttempt,
       onOpenOnboarding: () => {
         this.showOnboardingView();
       },
@@ -413,6 +438,8 @@ export class ChatUI {
         this.events.onUnlockByPin(pin);
       },
       onCheckCustomPin: this.events.onCheckCustomPin,
+      onCheckPinAttemptBlocked: this.events.onCheckPinAttemptBlocked,
+      onRecordFailedPinAttempt: this.events.onRecordFailedPinAttempt,
       onOpenManualEntry: () => {
         this.showPassEntryView();
       },
@@ -510,6 +537,7 @@ export class ChatUI {
     this.buildReportModal();
     this.buildShareSheetModal();
     this.buildBlockedDoneModal();
+    this.buildAccountPickerModal();
 
     this.mainEl.appendChild(this.passViewEl);
     this.mainEl.appendChild(this.landingViewEl);
@@ -522,6 +550,7 @@ export class ChatUI {
     this.appWrapper.appendChild(this.reportModalEl);
     this.appWrapper.appendChild(this.shareSheetModalEl);
     this.appWrapper.appendChild(this.blockedDoneModalEl);
+    this.appWrapper.appendChild(this.accountPickerModalEl);
 
     this.container.appendChild(this.appWrapper);
 
@@ -2732,6 +2761,169 @@ export class ChatUI {
     this.blockedDoneModalEl.style.display = 'flex';
   }
 
+  private buildAccountPickerModal(): void {
+    this.accountPickerModalEl = document.createElement('div');
+    this.accountPickerModalEl.id = 'ttm-account-picker-modal';
+    this.accountPickerModalEl.className = 'ttm-modal-backdrop';
+    this.accountPickerModalEl.style.display = 'none';
+    this.accountPickerModalEl.addEventListener('click', (e) => {
+      if (e.target === this.accountPickerModalEl) {
+        const onCancel = this.accountPickerOnCancel;
+        this.closeAccountPickerModal();
+        onCancel?.();
+      }
+    });
+
+    const box = document.createElement('div');
+    box.className = 'ttm-modal-box ttm-picker-box';
+
+    this.accountPickerTitleEl = document.createElement('h2');
+    this.accountPickerTitleEl.className = 'ttm-modal-title';
+    this.accountPickerTitleEl.textContent = t('picker.title');
+
+    this.accountPickerDescEl = document.createElement('p');
+    this.accountPickerDescEl.className = 'ttm-picker-desc';
+    this.accountPickerDescEl.textContent = t('picker.subtitle');
+
+    this.accountPickerListEl = document.createElement('div');
+    this.accountPickerListEl.className = 'ttm-picker-list';
+
+    const actions = document.createElement('div');
+    actions.className = 'ttm-modal-actions';
+
+    this.accountPickerCancelBtnEl = document.createElement('button');
+    this.accountPickerCancelBtnEl.type = 'button';
+    this.accountPickerCancelBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.accountPickerCancelBtnEl.textContent = t('common.cancel');
+    this.accountPickerCancelBtnEl.addEventListener('click', () => {
+      const onCancel = this.accountPickerOnCancel;
+      this.closeAccountPickerModal();
+      onCancel?.();
+    });
+
+    actions.appendChild(this.accountPickerCancelBtnEl);
+
+    box.appendChild(this.accountPickerTitleEl);
+    box.appendChild(this.accountPickerDescEl);
+    box.appendChild(this.accountPickerListEl);
+    box.appendChild(actions);
+    this.accountPickerModalEl.appendChild(box);
+  }
+
+  public openAccountPickerModal(
+    accounts: LocalIdentity[],
+    onSelect: (account: LocalIdentity) => Promise<void> | void,
+    onCancel?: () => void
+  ): void {
+    const isStealthCalculator =
+      normalizeAppearanceMode(this.settings.appearance) === 'calculator';
+
+    this.accountPickerOnCancel = onCancel || null;
+    this.accountPickerTitleEl.textContent = isStealthCalculator
+      ? t('picker.titleNeutral')
+      : t('picker.title');
+    this.accountPickerDescEl.textContent = isStealthCalculator
+      ? t('picker.subtitleNeutral')
+      : t('picker.subtitle');
+    this.accountPickerCancelBtnEl.textContent = t('common.cancel');
+
+    this.accountPickerListEl.innerHTML = '';
+    let selectionStarted = false;
+
+    for (const acc of accounts) {
+      const summary = buildPickerAccountSummary(acc);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ttm-picker-item';
+      btn.setAttribute('data-uid', summary.uid);
+
+      btn.appendChild(createMonogramAvatar(summary.displayName, summary.uid, 'sm'));
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-picker-meta';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-picker-name';
+      nameEl.textContent = summary.username
+        ? `${summary.displayName} (@${summary.username})`
+        : summary.displayName;
+      meta.appendChild(nameEl);
+
+      if (summary.maskedHint) {
+        const hintEl = document.createElement('span');
+        hintEl.className = 'ttm-picker-hint';
+        hintEl.textContent = summary.maskedHint;
+        meta.appendChild(hintEl);
+      }
+
+      btn.appendChild(meta);
+      btn.addEventListener('click', () => {
+        if (selectionStarted) return;
+        selectionStarted = true;
+        const buttons = Array.from(
+          this.accountPickerListEl.querySelectorAll('button')
+        ) as HTMLButtonElement[];
+        buttons.forEach((b) => {
+          b.disabled = true;
+        });
+        this.closeAccountPickerModal();
+        void onSelect(acc);
+      });
+
+      this.accountPickerListEl.appendChild(btn);
+    }
+
+    this.accountPickerModalEl.style.display = 'flex';
+  }
+
+  public closeAccountPickerModal(): void {
+    if (!this.accountPickerModalEl) return;
+    this.accountPickerModalEl.style.display = 'none';
+    this.accountPickerListEl.innerHTML = '';
+    this.accountPickerOnCancel = null;
+  }
+
+  public clearLockAndCalculatorInputs(): void {
+    this.lockScreen?.clear();
+    this.calculator?.clear();
+    if (this.singlePassInput) {
+      this.singlePassInput.value = '';
+    }
+    if (this.passErrorEl) {
+      this.passErrorEl.textContent = '';
+    }
+  }
+
+  public resetSessionCaches(): void {
+    this.exitSelectionMode();
+    this.closeSettingsModal();
+    this.closeReportModal();
+    this.closeAccountPickerModal();
+    if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
+    if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
+    this.resetChatBlockConfirmState();
+    this.resetDeleteAccountConfirmState();
+    this.outgoingTargetNameCache.clear();
+    this.lastHubData = null;
+    this.activeReportContext = null;
+    this.currentChatPartnerUid = null;
+    this.currentChatPartnerName = '';
+    this.isChatBlocked = false;
+    this.lastBlockedName = '';
+    this.lastDatingUid = null;
+    this.activeHubDest = 'discover';
+    this.unseenDatingMatchCount = 0;
+    this.datingPanel?.reset();
+    this.syncDatingTabLabel();
+    this.currentSession = null;
+    this.currentRoom = null;
+    this.clearMessages();
+    if (this.roomInfoEl) this.roomInfoEl.innerHTML = '';
+    if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
+    if (this.outgoingInvitesListEl) this.outgoingInvitesListEl.innerHTML = '';
+    if (this.conversationsListEl) this.conversationsListEl.innerHTML = '';
+  }
+
   private populateReportReasonSelect(): void {
     if (!this.reportReasonSelectEl) return;
     const prev = this.reportReasonSelectEl.value || 'harassment';
@@ -2954,6 +3146,7 @@ export class ChatUI {
     this.exitSelectionMode();
     this.closeSettingsModal();
     this.closeReportModal();
+    this.closeAccountPickerModal();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.lockScreen.hide();
