@@ -2973,6 +2973,18 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'datingProfiles allow list não pode exigir resource.data.age sem filtro where(age) na query'
     );
 
+    // Garante que datingMatches allow update exige alteração efetiva em seenByA/seenByB/chatStarted (sem bypass por diff vazio)
+    const dmMatchIdx = stripped.indexOf('match /datingMatches/{matchId}');
+    const dmUpdateStart = stripped.indexOf('allow update:', dmMatchIdx);
+    const dmUpdateEnd = stripped.indexOf('allow delete:', dmUpdateStart);
+    const dmUpdateExpr = stripped.slice(dmUpdateStart, dmUpdateEnd);
+    assert(
+      dmUpdateExpr.includes("'seenByA' in request.resource.data.diff(resource.data).affectedKeys()") &&
+      dmUpdateExpr.includes("'seenByB' in request.resource.data.diff(resource.data).affectedKeys()") &&
+      dmUpdateExpr.includes("'chatStarted' in request.resource.data.diff(resource.data).affectedKeys()"),
+      'datingMatches allow update deve exigir alteração efetiva de seenByA, seenByB e chatStarted (anti-diff vazio)'
+    );
+
     // Garante que Test 24 em tests/firestore.rules.test.ts inclui dayKey obrigatório
     const rulesTestSrc = fs.readFileSync(path.resolve(process.cwd(), 'tests/firestore.rules.test.ts'), 'utf8');
     const test24Block = rulesTestSrc.slice(rulesTestSrc.indexOf('24. Fase 5:'));

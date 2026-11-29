@@ -1303,15 +1303,20 @@ service cloud.firestore {
                              (
                                request.auth.uid == resource.data.participantA &&
                                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenByA', 'updatedAt']) &&
+                               'seenByA' in request.resource.data.diff(resource.data).affectedKeys() &&
+                               resource.data.seenByA != true &&
                                request.resource.data.seenByA == true
                              ) ||
                              (
                                request.auth.uid == resource.data.participantB &&
                                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenByB', 'updatedAt']) &&
+                               'seenByB' in request.resource.data.diff(resource.data).affectedKeys() &&
+                               resource.data.seenByB != true &&
                                request.resource.data.seenByB == true
                              ) ||
                              (
                                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['chatStarted', 'chatStartedAt', 'updatedAt']) &&
+                               'chatStarted' in request.resource.data.diff(resource.data).affectedKeys() &&
                                request.resource.data.chatStarted == true &&
                                (!('chatStarted' in resource.data) || resource.data.chatStarted != true) &&
                                'chatStartedAt' in request.resource.data
