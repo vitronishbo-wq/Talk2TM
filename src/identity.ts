@@ -81,6 +81,10 @@ const PIN_PROGRESSIVE_DELAYS_MS = [
 const RESERVED_SYSTEM_PINS = new Set(['852456', '135790']);
 const PROTECTED_LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 
+export function isProtectedLegacyUid(uid?: string | null): boolean {
+  return Boolean(uid && PROTECTED_LEGACY_UIDS.has(uid));
+}
+
 export interface LocalIdentity {
   uid: string;
   talk2tmId: string;
@@ -1542,7 +1546,7 @@ export async function loginWithIdentifierAndPin(
 
   const parsed = parseLoginIdentifier(params.identifier);
   if (!parsed.valid) {
-    throw new Error(parsed.error);
+    throw new Error('error' in parsed ? parsed.error : t('login.errInvalidIdentifier'));
   }
 
   const cleanPin = (params.pin || '').trim();

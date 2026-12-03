@@ -36,7 +36,7 @@ import {
 } from '../notifications';
 import { formatDateSeparatorLabel, formatFullDateTime, formatTime, getLocalDateKey } from '../utils/sanitize';
 import { MobileCalculator, isAdminRouteSequence } from './calculator';
-import { Talk2TMLockScreen } from './lockscreen';
+import { Talk2TMLockScreen, getTalk2TMIconSvg } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
 import { PWAPromptBar } from './pwa-prompt';
@@ -47,6 +47,8 @@ import {
   LocalIdentity,
   buildPickerAccountSummary,
   getAllLocalIdentities,
+  isProtectedLegacyUid,
+  parseLoginIdentifier,
   validateAccountEmail,
   validateLocalPin,
   validateUsername,
@@ -54,7 +56,11 @@ import {
 
 export interface UIEvents {
   onUnlockByPin: (pin: string) => void;
-  onCheckCustomPin?: (displayValue: string, inputSequence: string) => Promise<boolean>;
+  onCheckCustomPin?: (
+    displayValue: string,
+    inputSequence: string,
+    selectedUid?: string | null
+  ) => Promise<boolean>;
   onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenAdminRoute?: () => void;
@@ -135,6 +141,14 @@ export interface UIEvents {
   }) => Promise<DatingProfile>;
   onRemoveDatingPhoto?: () => Promise<DatingProfile>;
   onTrackReferralShare?: (referralCode: string) => Promise<number>;
+  onLoginWithIdentifier?: (params: {
+    identifier: string;
+    pin: string;
+    rememberOnDevice: boolean;
+  }) => Promise<void>;
+  onSwitchDeviceAccount?: (uid: string) => Promise<void>;
+  onForgetDeviceAccount?: (uid: string) => Promise<void>;
+  onRequestAddAccount?: () => void;
 }
 
 export class ChatUI {
@@ -147,6 +161,7 @@ export class ChatUI {
   private calculator!: MobileCalculator;
   private pwaPromptBar!: PWAPromptBar;
   private lastConnectionState: ConnectionState = 'conectando';
+  private isEphemeralActive = false;
 
   // Elementos Estruturais
   private appWrapper!: HTMLElement;
@@ -166,7 +181,26 @@ export class ChatUI {
   private passEnterBtnEl!: HTMLButtonElement;
   private passCreateBtnEl!: HTMLButtonElement;
   private passRecoverBtnEl!: HTMLButtonElement;
+  private passLoginBtnEl!: HTMLButtonElement;
   private backToLockBtnEl!: HTMLButtonElement;
+
+  // Tela Minimalista de Login (Telefone/Utilizador/E-mail + PIN) para aparelhos novos ou conta adicional
+  private loginViewEl!: HTMLElement;
+  private loginTitleEl!: HTMLElement;
+  private loginSubtitleEl!: HTMLElement;
+  private loginFormEl!: HTMLFormElement;
+  private loginIdentifierInput!: HTMLInputElement;
+  private loginIdentifierHintEl!: HTMLElement;
+  private loginPinInput!: HTMLInputElement;
+  private loginPinToggleBtnEl!: HTMLButtonElement;
+  private loginRememberCheckbox!: HTMLInputElement;
+  private loginRememberLabelEl!: HTMLElement;
+  private loginRememberHintEl!: HTMLElement;
+  private loginErrorEl!: HTMLElement;
+  private loginSubmitBtn!: HTMLButtonElement;
+  private loginCreateBtnEl!: HTMLButtonElement;
+  private loginRecoverBtnEl!: HTMLButtonElement;
+  private loginKeypadBtnEl!: HTMLButtonElement;
 
   // Página pública leve de convite (?ref=CODE)
   private landingViewEl!: HTMLElement;
@@ -290,6 +324,12 @@ export class ChatUI {
   private connectConvTitleEl!: HTMLElement;
   private conversationsListEl!: HTMLElement;
   private outgoingTargetNameCache: Map<string, string> = new Map();
+  private devicesCardTitleEl!: HTMLElement;
+  private devicesListEl!: HTMLElement;
+  private devicesAddBtnEl!: HTMLButtonElement;
+  private devicesHintEl!: HTMLElement;
+  private removeConfirmUid: string | null = null;
+  private removeConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private lastHubData: {
     incoming: ConversationInvite[];
     outgoing: ConversationInvite[];
@@ -428,6 +468,9 @@ export class ChatUI {
       onOpenRecovery: () => {
         this.showRecoveryView();
       },
+      onOpenLogin: () => {
+        this.showLoginView();
+      },
       onOpenAdminRoute: () => {
         this.events.onOpenAdminRoute?.();
       },
@@ -528,6 +571,7 @@ export class ChatUI {
     this.mainEl.className = 'ttm-main';
 
     this.buildPassEntryView();
+    this.buildLoginView();
     this.buildReferralLandingView();
     this.buildOnboardingView();
     this.buildRecoveryView();
@@ -540,6 +584,7 @@ export class ChatUI {
     this.buildAccountPickerModal();
 
     this.mainEl.appendChild(this.passViewEl);
+    this.mainEl.appendChild(this.loginViewEl);
     this.mainEl.appendChild(this.landingViewEl);
     this.mainEl.appendChild(this.onboardingViewEl);
     this.mainEl.appendChild(this.recoveryViewEl);
@@ -706,6 +751,15 @@ export class ChatUI {
     });
     this.passRecoverBtnEl = recoverAccountBtn;
 
+    const passLoginBtn = document.createElement('button');
+    passLoginBtn.type = 'button';
+    passLoginBtn.className = 'ttm-link-btn';
+    passLoginBtn.textContent = t('login.useLoginLink');
+    passLoginBtn.addEventListener('click', () => {
+      this.showLoginView();
+    });
+    this.passLoginBtnEl = passLoginBtn;
+
     const backToCalcBtn = document.createElement('button');
     backToCalcBtn.type = 'button';
     backToCalcBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
@@ -721,6 +775,7 @@ export class ChatUI {
     formEl.appendChild(createAccountBtn);
     formEl.appendChild(recoverAccountBtn);
     formEl.appendChild(backToCalcBtn);
+    formEl.appendChild(passLoginBtn);
 
     formEl.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -744,6 +799,258 @@ export class ChatUI {
     this.passViewEl.appendChild(titleEl);
     this.passViewEl.appendChild(this.passSubtitleEl);
     this.passViewEl.appendChild(formEl);
+  }
+
+  /**
+   * Tela Minimalista de Login (Telefone / @utilizador / E-mail + PIN)
+   * Usada por defeito quando ainda não há contas salvas no aparelho ou ao adicionar nova conta.
+   */
+  private buildLoginView(): void {
+    this.loginViewEl = document.createElement('div');
+    this.loginViewEl.id = 'ttm-login-view';
+    this.loginViewEl.className = 'ttm-pass-box ttm-login-box';
+    this.loginViewEl.style.display = 'none';
+
+    const card = document.createElement('div');
+    card.className = 'ttm-login-card';
+
+    const brand = document.createElement('div');
+    brand.className = 'ttm-login-brand';
+    brand.innerHTML = getTalk2TMIconSvg(48, 'ttm-login-logo');
+
+    this.loginTitleEl = document.createElement('h1');
+    this.loginTitleEl.className = 'ttm-title';
+    this.loginTitleEl.textContent = t('login.title');
+
+    this.loginSubtitleEl = document.createElement('p');
+    this.loginSubtitleEl.className = 'ttm-subtitle';
+    this.loginSubtitleEl.textContent = t('login.subtitle');
+
+    this.loginFormEl = document.createElement('form');
+    this.loginFormEl.className = 'ttm-form';
+
+    this.loginIdentifierInput = document.createElement('input');
+    this.loginIdentifierInput.type = 'text';
+    this.loginIdentifierInput.id = 'ttm-login-identifier';
+    this.loginIdentifierInput.className = 'ttm-input ttm-input-left';
+    this.loginIdentifierInput.placeholder = t('login.identifierPlaceholder');
+    this.loginIdentifierInput.autocomplete = 'username';
+    this.loginIdentifierInput.autocapitalize = 'none';
+    this.loginIdentifierInput.spellcheck = false;
+    this.loginIdentifierInput.maxLength = 120;
+
+    this.loginIdentifierHintEl = document.createElement('div');
+    this.loginIdentifierHintEl.className = 'ttm-field-hint';
+    this.loginIdentifierHintEl.style.display = 'none';
+
+    const updateIdentifierHint = (): void => {
+      const raw = this.loginIdentifierInput.value;
+      if (isAdminRouteSequence(raw)) {
+        this.loginIdentifierInput.value = '';
+        this.loginErrorEl.textContent = '';
+        this.events.onOpenAdminRoute?.();
+        return;
+      }
+      if (!raw.trim()) {
+        this.loginIdentifierHintEl.textContent = '';
+        this.loginIdentifierHintEl.style.display = 'none';
+        this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
+        return;
+      }
+      const parsed = parseLoginIdentifier(raw);
+      if (parsed.valid) {
+        if (parsed.kind === 'phone') {
+          this.loginIdentifierHintEl.textContent = t('login.hintPhone', { e164: parsed.normalized });
+        } else if (parsed.kind === 'username') {
+          this.loginIdentifierHintEl.textContent = t('login.hintUsername', { username: parsed.normalized });
+        } else {
+          this.loginIdentifierHintEl.textContent = t('login.hintEmail', { email: parsed.normalized });
+        }
+        this.loginIdentifierHintEl.style.display = 'block';
+        this.loginIdentifierHintEl.classList.add('is-valid');
+        this.loginIdentifierHintEl.classList.remove('is-invalid');
+      } else {
+        this.loginIdentifierHintEl.textContent = '';
+        this.loginIdentifierHintEl.style.display = 'none';
+        this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
+      }
+    };
+
+    this.loginIdentifierInput.addEventListener('input', updateIdentifierHint);
+
+    const pinField = this.createPinInputWithToggle(
+      'ttm-login-pin',
+      t('login.pinPlaceholder'),
+      128,
+      'off'
+    );
+    this.loginPinInput = pinField.input;
+    this.loginPinToggleBtnEl = pinField.toggleBtn;
+    this.loginPinInput.inputMode = 'text';
+    this.loginPinInput.removeAttribute('pattern');
+    this.loginPinInput.addEventListener('input', () => {
+      if (isAdminRouteSequence(this.loginPinInput.value)) {
+        this.loginPinInput.value = '';
+        this.loginErrorEl.textContent = '';
+        this.events.onOpenAdminRoute?.();
+      }
+    });
+
+    const rememberRow = document.createElement('label');
+    rememberRow.className = 'ttm-login-remember-row';
+
+    this.loginRememberCheckbox = document.createElement('input');
+    this.loginRememberCheckbox.type = 'checkbox';
+    this.loginRememberCheckbox.checked = true;
+
+    const rememberCopy = document.createElement('div');
+    rememberCopy.className = 'ttm-login-remember-copy';
+
+    this.loginRememberLabelEl = document.createElement('span');
+    this.loginRememberLabelEl.className = 'ttm-login-remember-label';
+    this.loginRememberLabelEl.textContent = t('login.rememberDevice');
+
+    this.loginRememberHintEl = document.createElement('span');
+    this.loginRememberHintEl.className = 'ttm-login-remember-hint';
+    this.loginRememberHintEl.textContent = t('login.rememberHint');
+
+    this.loginRememberCheckbox.addEventListener('change', () => {
+      this.loginRememberHintEl.textContent = this.loginRememberCheckbox.checked
+        ? t('login.rememberHint')
+        : t('login.ephemeralHint');
+    });
+
+    rememberCopy.appendChild(this.loginRememberLabelEl);
+    rememberCopy.appendChild(this.loginRememberHintEl);
+    rememberRow.appendChild(this.loginRememberCheckbox);
+    rememberRow.appendChild(rememberCopy);
+
+    this.loginErrorEl = document.createElement('div');
+    this.loginErrorEl.className = 'ttm-error';
+    this.loginErrorEl.textContent = '';
+
+    this.loginSubmitBtn = document.createElement('button');
+    this.loginSubmitBtn.type = 'submit';
+    this.loginSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
+    this.loginSubmitBtn.textContent = t('login.submitBtn');
+
+    this.loginFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (this.loginSubmitBtn.disabled) return;
+      this.loginErrorEl.textContent = '';
+
+      const identifier = this.loginIdentifierInput.value.trim();
+      const pin = this.loginPinInput.value.trim();
+
+      if (isAdminRouteSequence(identifier) || isAdminRouteSequence(pin)) {
+        this.loginIdentifierInput.value = '';
+        this.loginPinInput.value = '';
+        this.events.onOpenAdminRoute?.();
+        return;
+      }
+
+      // Compatibilidade direta caso digitem apenas um PIN legado sem identificador
+      if (!identifier && (pin === '852456' || pin === '135790')) {
+        this.loginPinInput.value = '';
+        this.events.onUnlockByPin(pin);
+        return;
+      }
+
+      if (!identifier) {
+        this.loginErrorEl.textContent = t('login.errIdentifierRequired');
+        this.loginIdentifierInput.focus();
+        return;
+      }
+
+      const parsed = parseLoginIdentifier(identifier);
+      if (!parsed.valid) {
+        this.loginErrorEl.textContent =
+          ('error' in parsed ? parsed.error : '') || t('login.errInvalidIdentifier');
+        this.loginIdentifierInput.focus();
+        return;
+      }
+
+      if (!/^\d{6,}$/.test(pin)) {
+        this.loginErrorEl.textContent = t('login.errPinRequired');
+        this.loginPinInput.focus();
+        return;
+      }
+
+      if (!this.events.onLoginWithIdentifier) return;
+      this.loginSubmitBtn.disabled = true;
+      this.loginSubmitBtn.textContent = t('login.submittingBtn');
+      try {
+        await this.events.onLoginWithIdentifier({
+          identifier,
+          pin,
+          rememberOnDevice: this.loginRememberCheckbox.checked,
+        });
+        this.loginIdentifierInput.value = '';
+        this.loginPinInput.value = '';
+      } catch (err) {
+        this.loginErrorEl.textContent = this.extractReadableError(err);
+      } finally {
+        this.loginSubmitBtn.disabled = false;
+        this.loginSubmitBtn.textContent = t('login.submitBtn');
+      }
+    });
+
+    const footerActions = document.createElement('div');
+    footerActions.className = 'ttm-login-footer';
+
+    this.loginCreateBtnEl = document.createElement('button');
+    this.loginCreateBtnEl.type = 'button';
+    this.loginCreateBtnEl.className = 'ttm-lock-link';
+    this.loginCreateBtnEl.textContent = t('lock.createAccount');
+    this.loginCreateBtnEl.addEventListener('click', () => {
+      this.showOnboardingView();
+    });
+
+    const sep1 = document.createElement('span');
+    sep1.className = 'ttm-lock-sep';
+    sep1.setAttribute('aria-hidden', 'true');
+    sep1.textContent = '·';
+
+    this.loginRecoverBtnEl = document.createElement('button');
+    this.loginRecoverBtnEl.type = 'button';
+    this.loginRecoverBtnEl.className = 'ttm-lock-link';
+    this.loginRecoverBtnEl.textContent = t('lock.recoverAccess');
+    this.loginRecoverBtnEl.addEventListener('click', () => {
+      this.showRecoveryView();
+    });
+
+    const sep2 = document.createElement('span');
+    sep2.className = 'ttm-lock-sep';
+    sep2.setAttribute('aria-hidden', 'true');
+    sep2.textContent = '·';
+
+    this.loginKeypadBtnEl = document.createElement('button');
+    this.loginKeypadBtnEl.type = 'button';
+    this.loginKeypadBtnEl.className = 'ttm-lock-link';
+    this.loginKeypadBtnEl.textContent = t('login.usePinKeypad');
+    this.loginKeypadBtnEl.addEventListener('click', () => {
+      this.showLockView({ preferKeypad: true });
+    });
+
+    footerActions.appendChild(this.loginCreateBtnEl);
+    footerActions.appendChild(sep1);
+    footerActions.appendChild(this.loginRecoverBtnEl);
+    footerActions.appendChild(sep2);
+    footerActions.appendChild(this.loginKeypadBtnEl);
+
+    this.loginFormEl.appendChild(this.loginIdentifierInput);
+    this.loginFormEl.appendChild(this.loginIdentifierHintEl);
+    this.loginFormEl.appendChild(pinField.wrapper);
+    this.loginFormEl.appendChild(rememberRow);
+    this.loginFormEl.appendChild(this.loginErrorEl);
+    this.loginFormEl.appendChild(this.loginSubmitBtn);
+
+    card.appendChild(brand);
+    card.appendChild(this.loginTitleEl);
+    card.appendChild(this.loginSubtitleEl);
+    card.appendChild(this.loginFormEl);
+    card.appendChild(footerActions);
+    this.loginViewEl.appendChild(card);
   }
 
   /**
@@ -1875,8 +2182,37 @@ export class ChatUI {
     refCard.appendChild(this.connectRefStatsEl);
     refCard.appendChild(refActionsRow);
 
+    // Cartão 1.8: Contas neste aparelho (troca rápida, adição e remoção local sem apagar da nuvem)
+    const devicesCard = document.createElement('div');
+    devicesCard.className = 'ttm-connect-card ttm-devices-card';
+
+    this.devicesCardTitleEl = document.createElement('div');
+    this.devicesCardTitleEl.className = 'ttm-connect-section-title';
+    this.devicesCardTitleEl.textContent = t('devices.title');
+
+    this.devicesListEl = document.createElement('div');
+    this.devicesListEl.className = 'ttm-devices-list';
+
+    this.devicesAddBtnEl = document.createElement('button');
+    this.devicesAddBtnEl.type = 'button';
+    this.devicesAddBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-devices-add-btn';
+    this.devicesAddBtnEl.textContent = t('devices.addAccountBtn');
+    this.devicesAddBtnEl.addEventListener('click', () => {
+      this.events.onRequestAddAccount?.();
+    });
+
+    this.devicesHintEl = document.createElement('div');
+    this.devicesHintEl.className = 'ttm-field-hint ttm-devices-hint';
+    this.devicesHintEl.textContent = t('devices.cloudSafeHint');
+
+    devicesCard.appendChild(this.devicesCardTitleEl);
+    devicesCard.appendChild(this.devicesListEl);
+    devicesCard.appendChild(this.devicesAddBtnEl);
+    devicesCard.appendChild(this.devicesHintEl);
+
     this.accountSectionEl.appendChild(selfCard);
     this.accountSectionEl.appendChild(refCard);
+    this.accountSectionEl.appendChild(devicesCard);
     this.conversasSectionEl.appendChild(inviteCard);
     this.conversasSectionEl.appendChild(incomingCard);
     this.conversasSectionEl.appendChild(outgoingCard);
@@ -2892,6 +3228,157 @@ export class ChatUI {
     if (this.passErrorEl) {
       this.passErrorEl.textContent = '';
     }
+    if (this.loginIdentifierInput) {
+      this.loginIdentifierInput.value = '';
+    }
+    if (this.loginPinInput) {
+      this.loginPinInput.value = '';
+    }
+    if (this.loginErrorEl) {
+      this.loginErrorEl.textContent = '';
+    }
+  }
+
+  private resetRemoveDeviceConfirmState(): void {
+    if (this.removeConfirmTimerId) {
+      clearTimeout(this.removeConfirmTimerId);
+      this.removeConfirmTimerId = null;
+    }
+    this.removeConfirmUid = null;
+  }
+
+  public renderDeviceAccountsCard(): void {
+    if (!this.devicesListEl) return;
+    this.devicesListEl.innerHTML = '';
+
+    const activeUid = this.currentSession?.userId || null;
+    const savedAccounts = getAllLocalIdentities();
+
+    if (this.isEphemeralActive && this.currentSession) {
+      const tempRow = document.createElement('div');
+      tempRow.className = 'ttm-device-row is-temp';
+
+      const tempName = this.currentSession.displayName || t('connect.defaultName');
+      tempRow.appendChild(createMonogramAvatar(tempName, this.currentSession.userId, 'sm'));
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-device-meta';
+
+      const titleLine = document.createElement('div');
+      titleLine.className = 'ttm-device-title-line';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-device-name';
+      nameEl.textContent = this.currentSession.username
+        ? `${tempName} (@${this.currentSession.username})`
+        : tempName;
+      const badge = document.createElement('span');
+      badge.className = 'ttm-device-badge is-temp';
+      badge.textContent = t('devices.badgeTemporary');
+      titleLine.appendChild(nameEl);
+      titleLine.appendChild(badge);
+
+      const sub = document.createElement('div');
+      sub.className = 'ttm-device-sub';
+      sub.textContent = t('devices.tempSub');
+
+      meta.appendChild(titleLine);
+      meta.appendChild(sub);
+      tempRow.appendChild(meta);
+      this.devicesListEl.appendChild(tempRow);
+    }
+
+    for (const acc of savedAccounts) {
+      const isCurrent = acc.uid === activeUid && !this.isEphemeralActive;
+      const row = document.createElement('div');
+      row.className = `ttm-device-row ${isCurrent ? 'is-active' : ''}`;
+
+      row.appendChild(createMonogramAvatar(acc.displayName, acc.uid, 'sm'));
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-device-meta';
+
+      const titleLine = document.createElement('div');
+      titleLine.className = 'ttm-device-title-line';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-device-name';
+      nameEl.textContent = acc.username ? `${acc.displayName} (@${acc.username})` : acc.displayName;
+
+      const badge = document.createElement('span');
+      badge.className = `ttm-device-badge ${isCurrent ? 'is-active' : 'is-local'}`;
+      badge.textContent = isCurrent ? t('devices.badgeActive') : t('devices.badgeLocal');
+
+      titleLine.appendChild(nameEl);
+      titleLine.appendChild(badge);
+
+      const subEl = document.createElement('div');
+      subEl.className = 'ttm-device-sub';
+      const subParts: string[] = [];
+      subParts.push(isCurrent ? t('devices.activeSub') : t('devices.localSub'));
+      if (acc.phoneMasked) {
+        subParts.push(acc.phoneMasked);
+      }
+      subEl.textContent = subParts.join(' · ');
+
+      meta.appendChild(titleLine);
+      meta.appendChild(subEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'ttm-device-actions';
+
+      if (!isCurrent && this.events.onSwitchDeviceAccount) {
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+        switchBtn.textContent = t('devices.switchBtn');
+        switchBtn.addEventListener('click', async () => {
+          switchBtn.disabled = true;
+          try {
+            await this.events.onSwitchDeviceAccount?.(acc.uid);
+          } catch (err) {
+            this.showConnectFeedback(this.extractReadableError(err), true);
+            switchBtn.disabled = false;
+          }
+        });
+        actions.appendChild(switchBtn);
+      }
+
+      if (!isProtectedLegacyUid(acc.uid) && this.events.onForgetDeviceAccount) {
+        const isConfirming = this.removeConfirmUid === acc.uid;
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = `ttm-btn-mini ttm-btn-mini-danger ${isConfirming ? 'is-confirming' : ''}`;
+        removeBtn.textContent = isConfirming
+          ? t('devices.removeConfirmBtn')
+          : t('devices.removeBtn');
+        removeBtn.addEventListener('click', async () => {
+          if (this.removeConfirmUid !== acc.uid) {
+            this.resetRemoveDeviceConfirmState();
+            this.removeConfirmUid = acc.uid;
+            removeBtn.classList.add('is-confirming');
+            removeBtn.textContent = t('devices.removeConfirmBtn');
+            this.removeConfirmTimerId = setTimeout(() => {
+              this.resetRemoveDeviceConfirmState();
+              this.renderDeviceAccountsCard();
+            }, 4000);
+            return;
+          }
+          this.resetRemoveDeviceConfirmState();
+          removeBtn.disabled = true;
+          try {
+            await this.events.onForgetDeviceAccount?.(acc.uid);
+          } catch (err) {
+            this.showConnectFeedback(this.extractReadableError(err), true);
+            removeBtn.disabled = false;
+          }
+        });
+        actions.appendChild(removeBtn);
+      }
+
+      row.appendChild(meta);
+      row.appendChild(actions);
+      this.devicesListEl.appendChild(row);
+    }
   }
 
   public resetSessionCaches(): void {
@@ -2903,6 +3390,8 @@ export class ChatUI {
     if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
+    this.resetRemoveDeviceConfirmState();
+    this.isEphemeralActive = false;
     this.outgoingTargetNameCache.clear();
     this.lastHubData = null;
     this.activeReportContext = null;
@@ -3149,10 +3638,12 @@ export class ChatUI {
     this.closeAccountPickerModal();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
+    this.resetRemoveDeviceConfirmState();
     this.lockScreen.hide();
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -3165,13 +3656,39 @@ export class ChatUI {
     this.syncDatingTabLabel();
   }
 
-  public showLockView(): void {
+  public showLockView(options?: { preferKeypad?: boolean }): void {
     this.hideAllPrimaryViews();
     if (normalizeAppearanceMode(this.settings.appearance) === 'calculator') {
       this.calculator.show();
+    } else if (!options?.preferKeypad && getAllLocalIdentities().length === 0) {
+      this.showLoginView();
     } else {
       this.lockScreen.show();
     }
+  }
+
+  public setLockSelectedUid(uid: string | null): void {
+    this.lockScreen?.setSelectedUid(uid);
+  }
+
+  public showLoginView(): void {
+    this.hideAllPrimaryViews();
+    this.loginViewEl.style.display = 'flex';
+    this.loginIdentifierInput.value = '';
+    this.loginIdentifierHintEl.textContent = '';
+    this.loginIdentifierHintEl.style.display = 'none';
+    this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
+    this.loginPinInput.value = '';
+    this.loginPinInput.type = 'password';
+    this.loginPinToggleBtnEl.textContent = t('common.show');
+    this.loginRememberCheckbox.checked = true;
+    this.loginRememberHintEl.textContent = t('login.rememberHint');
+    this.loginErrorEl.textContent = '';
+    this.loginSubmitBtn.disabled = false;
+    this.loginSubmitBtn.textContent = t('login.submitBtn');
+    setTimeout(() => {
+      this.loginIdentifierInput.focus();
+    }, 100);
   }
 
   public showCalculatorView(): void {
@@ -3187,6 +3704,7 @@ export class ChatUI {
     this.headerEl.style.display = 'none';
     this.chatViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -3223,6 +3741,7 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -3264,6 +3783,7 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -3292,6 +3812,7 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -3332,6 +3853,13 @@ export class ChatUI {
 
   private applyConnectSessionMeta(session: UserSession): void {
     this.connectionsBtnEl.style.display = session.talk2tmId ? 'inline-flex' : 'none';
+    const hideLocalActions = this.isEphemeralActive || !session.talk2tmId;
+    if (this.connectChangePinBtnEl) {
+      this.connectChangePinBtnEl.style.display = hideLocalActions ? 'none' : '';
+    }
+    if (this.connectDeleteBtnEl) {
+      this.connectDeleteBtnEl.style.display = hideLocalActions ? 'none' : '';
+    }
     const selfName = session.displayName || t('connect.defaultName');
     this.connectSelfNameEl.textContent = selfName;
     if (this.selfAvatarSlotEl) {
@@ -3352,9 +3880,13 @@ export class ChatUI {
     }
     this.connectSelfPhoneEl.textContent = metaParts.join(' · ');
     this.roomInfoEl.innerHTML = '';
+    this.renderDeviceAccountsCard();
   }
 
-  public showConnectView(session: UserSession): void {
+  public showConnectView(session: UserSession, options?: { isEphemeral?: boolean }): void {
+    if (typeof options?.isEphemeral === 'boolean') {
+      this.isEphemeralActive = options.isEphemeral;
+    }
     const switchedAccount = this.lastDatingUid !== session.userId;
     if (switchedAccount) {
       this.datingPanel.reset();
@@ -3373,6 +3905,7 @@ export class ChatUI {
     this.lockScreen.hide();
     this.calculator.hide();
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -3614,6 +4147,7 @@ export class ChatUI {
     this.lockScreen.hide();
     this.calculator.hide();
     this.passViewEl.style.display = 'none';
+    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -4477,10 +5011,29 @@ export class ChatUI {
     this.passEnterBtnEl.textContent = t('pass.signInBtn');
     this.passCreateBtnEl.textContent = t('pass.createBtn');
     this.passRecoverBtnEl.textContent = t('pass.recoverBtn');
+    this.passLoginBtnEl.textContent = t('login.useLoginLink');
     this.backToLockBtnEl.textContent =
       normalizeAppearanceMode(this.settings.appearance) === 'calculator'
         ? t('pass.backToCalc')
         : t('pass.backToLock');
+
+    // Tela Minimalista de Login
+    this.loginTitleEl.textContent = t('login.title');
+    this.loginSubtitleEl.textContent = t('login.subtitle');
+    this.loginIdentifierInput.placeholder = t('login.identifierPlaceholder');
+    this.loginPinInput.placeholder = t('login.pinPlaceholder');
+    this.loginPinToggleBtnEl.textContent =
+      this.loginPinInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.loginRememberLabelEl.textContent = t('login.rememberDevice');
+    this.loginRememberHintEl.textContent = this.loginRememberCheckbox.checked
+      ? t('login.rememberHint')
+      : t('login.ephemeralHint');
+    if (!this.loginSubmitBtn.disabled) {
+      this.loginSubmitBtn.textContent = t('login.submitBtn');
+    }
+    this.loginCreateBtnEl.textContent = t('lock.createAccount');
+    this.loginRecoverBtnEl.textContent = t('lock.recoverAccess');
+    this.loginKeypadBtnEl.textContent = t('login.usePinKeypad');
 
     // Cadastro e Ativação
     this.onboardingTitleEl.textContent = t('onboarding.title');
@@ -4587,6 +5140,10 @@ export class ChatUI {
     this.connectIncomingTitleEl.textContent = t('connect.incomingTitle');
     this.connectOutgoingTitleEl.textContent = t('connect.outgoingTitle');
     this.connectConvTitleEl.textContent = t('connect.conversationsTitle');
+    this.devicesCardTitleEl.textContent = t('devices.title');
+    this.devicesAddBtnEl.textContent = t('devices.addAccountBtn');
+    this.devicesHintEl.textContent = t('devices.cloudSafeHint');
+    this.renderDeviceAccountsCard();
 
     if (this.currentSession) {
       if (this.isConnectViewActive()) {

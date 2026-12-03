@@ -117,6 +117,14 @@ import {
   TALK2TM_RESET_EPOCH,
   applyLocalResetEpochIfNeeded,
   removeAccountFromLocalVault,
+  forgetAccountFromDevice,
+  parseLoginIdentifier,
+  buildLoginLookupId,
+  derivePortableAuthCredential,
+  sealLoginDirectoryEntry,
+  unsealLoginDirectoryEmail,
+  sealPhoneForVault,
+  unsealPhoneFromVault,
   LocalIdentity,
 } from '../src/identity';
 import {
@@ -4359,6 +4367,164 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(photoSrc.includes('maxUploadRetryTime') && photoSrc.includes('uploadBytesResumable'), 'media/photo.ts deve limitar retries do SDK e suportar cancelamento via uploadBytesResumable');
     assert(appSrc.includes('upsertOwnDatingProfileWithSyncMeta') && !appSrc.slice(appSrc.indexOf('private async handleSaveDatingProfile'), appSrc.indexOf('private async handleSetDatingVisibility')).includes('discoverDatingProfiles'), 'handleSaveDatingProfile não pode aguardar discoverDatingProfiles');
     assert(panelSrc.includes('this.refreshDiscoveryInBackground()') && panelSrc.includes('this.startBackgroundPhotoUpload('), 'DatingPanel deve fechar editor primeiro e disparar descoberta/upload de foto em segundo plano');
+  });
+
+  // 82. Login multi-dispositivo: deteção automática de telefone/utilizador/e-mail e lookupId SHA-256
+  await checkAsync('Login Multi-Dispositivo: parseLoginIdentifier e buildLoginLookupId cegos e normalizados', async () => {
+    const phoneLocal = parseLoginIdentifier('923 456 789');
+    assert(phoneLocal.valid && phoneLocal.kind === 'phone' && phoneLocal.normalized === '+244923456789' && phoneLocal.lookupTag === 'phone:+244923456789', 'Número angolano sem prefixo deve normalizar para +244923456789');
+
+    const phoneIntl = parseLoginIdentifier('+351 912 345 678');
+    assert(phoneIntl.valid && phoneIntl.kind === 'phone' && phoneIntl.normalized === '+351912345678', 'Número internacional com + deve manter DDI válido');
+
+    const userAt = parseLoginIdentifier('@Joao_Silva');
+    assert(userAt.valid && userAt.kind === 'username' && userAt.normalized === 'joao_silva' && userAt.lookupTag === 'username:joao_silva', 'Utilizador com @ deve normalizar para minúsculas sem @');
+
+    const userPlain = parseLoginIdentifier('ana.costa');
+    assert(userPlain.valid && userPlain.kind === 'username' && userPlain.normalized === 'ana.costa', 'Utilizador alfanumérico sem @ deve ser reconhecido');
+
+    const emailId = parseLoginIdentifier('  Maria.Silva@Exemplo.COM ');
+    assert(emailId.valid && emailId.kind === 'email' && emailId.normalized === 'maria.silva@exemplo.com' && emailId.lookupTag === 'email:maria.silva@exemplo.com', 'E-mail deve ser detetado e normalizado');
+
+    const invalidEmpty = parseLoginIdentifier('   ');
+    const invalidShort = parseLoginIdentifier('ab');
+    assert(!invalidEmpty.valid && !invalidShort.valid, 'Entradas vazias ou demasiado curtas devem ser rejeitadas');
+
+    const lookupEmail = await buildLoginLookupId('email:maria.silva@exemplo.com');
+    const lookupUser = await buildLoginLookupId('username:maria_silva');
+    assert(/^[a-f0-9]{64}$/.test(lookupEmail) && lookupEmail !== lookupUser && !lookupEmail.includes('maria'), 'lookupId deve ser hash SHA-256 opaco de 64 hex caracteres');
+  });
+
+  // 83. Credencial portável determinística e selagem AES-GCM do diretório cego + telefone local
+  await checkAsync('Login Multi-Dispositivo: derivePortableAuthCredential, loginDirectory AES-GCM com AAD e selagem de telefone', async () => {
+    const salt = '00112233445566778899aabbccddeeff';
+    const cred1 = await derivePortableAuthCredential('654321', salt);
+    const cred2 = await derivePortableAuthCredential('654321', salt);
+    const credWrongPin = await derivePortableAuthCredential('654322', salt);
+    assert(cred1 === cred2 && cred1.length >= 24 && cred1 !== '654321', 'Credencial Auth portável deve ser determinística e nunca igual ao PIN');
+    assert(credWrongPin !== cred1, 'PIN diferente deve derivar credencial distinta');
+
+    const emailLookupTag = 'email:joao@exemplo.com';
+    const entry = await sealLoginDirectoryEntry({
+      uid: 'uid_port_1',
+      email: 'joao@exemplo.com',
+      pin: '654321',
+      lookupTag: emailLookupTag,
+      accountSalt: salt,
+    });
+    assert(entry.v === 2 && entry.uid === 'uid_port_1' && !entry.ciphertext.includes('joao@exemplo.com'), 'Entrada loginDirectory nunca pode expor e-mail em texto simples');
+
+    const recoveredEmail = await unsealLoginDirectoryEmail(entry, '654321', emailLookupTag);
+    assert(recoveredEmail === 'joao@exemplo.com', 'E-mail deve ser decifrado corretamente com PIN + lookupTag correspondentes');
+
+    let wrongPinFailed = false;
+    try {
+      await unsealLoginDirectoryEmail(entry, '999999', emailLookupTag);
+    } catch {
+      wrongPinFailed = true;
+    }
+    assert(wrongPinFailed, 'PIN incorreto deve falhar na decifragem AES-GCM');
+
+    let wrongTagFailed = false;
+    try {
+      await unsealLoginDirectoryEmail(entry, '654321', 'username:outro');
+    } catch {
+      wrongTagFailed = true;
+    }
+    assert(wrongTagFailed, 'AAD do lookupTag deve impedir substituição cruzada de entradas do diretório');
+
+    const phoneSeal = await sealPhoneForVault('+244923000111', '654321', salt);
+    const fakeId = {
+      uid: 'uid_port_1',
+      talk2tmId: 'TM-PORT-1111',
+      displayName: 'Joao',
+      internalEmail: 'joao@exemplo.com',
+      pinLength: 6,
+      pinSalt: salt,
+      pinFastHash: 'x',
+      vaultIv: 'x',
+      vaultCiphertext: 'x',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      ...phoneSeal,
+    } as LocalIdentity;
+    assert((await unsealPhoneFromVault(fakeId, '654321')) === '+244923000111', 'Telefone selado no cofre deve ser recuperado com PIN válido');
+    assert((await unsealPhoneFromVault(fakeId, '111111')) === null, 'Telefone selado deve retornar null para PIN inválido');
+  });
+
+  // 84. Remoção segura deste aparelho (forgetAccountFromDevice) e marcação pendingAuthSync após troca offline de PIN
+  await checkAsync('Gestão neste Aparelho: forgetAccountFromDevice e updateLocalPinForAccount preservam telefone + pendingAuthSync', async () => {
+    const fakeStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => fakeStore[k] ?? null,
+      setItem: (k: string, v: string) => { fakeStore[k] = v; },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+    };
+
+    const sA = await sealAuthSecretWithPin('pass_a_long_secret', '112233');
+    const phoneA = await sealPhoneForVault('+244911111111', '112233', sA.pinSalt);
+    const sB = await sealAuthSecretWithPin('pass_b_long_secret', '223344');
+    const phoneB = await sealPhoneForVault('+244922222222', '223344', sB.pinSalt);
+
+    upsertLocalIdentity(
+      {
+        uid: 'uid_fg_a',
+        talk2tmId: 'TM-FGA1-1111',
+        displayName: 'ContaA',
+        internalEmail: 'contaa@exemplo.com',
+        emailVerified: true,
+        accountSalt: 'aaaa1111bbbb2222cccc3333dddd4444',
+        portableAuthSynced: true,
+        pendingAuthSync: false,
+        ...phoneA,
+        ...sA,
+        createdAt: '2026-12-03T00:00:00.000Z',
+      },
+      true,
+      mockStorage
+    );
+    upsertLocalIdentity(
+      {
+        uid: 'uid_fg_b',
+        talk2tmId: 'TM-FGB2-2222',
+        displayName: 'ContaB',
+        internalEmail: 'contab@exemplo.com',
+        emailVerified: true,
+        accountSalt: 'eeee5555ffff6666aaaa7777bbbb8888',
+        portableAuthSynced: true,
+        pendingAuthSync: false,
+        ...phoneB,
+        ...sB,
+        createdAt: '2026-12-03T00:00:00.000Z',
+      },
+      false,
+      mockStorage
+    );
+
+    const updatedB = await updateLocalPinForAccount('uid_fg_b', '223344', '778899', mockStorage);
+    assert(updatedB.pendingAuthSync === true, 'Alteração offline de PIN deve marcar pendingAuthSync = true');
+    assert((await unsealPhoneFromVault(updatedB, '778899')) === '+244922222222', 'Telefone selado no cofre deve permanecer acessível com o novo PIN');
+
+    fakeStore['talk2tm_last_conv_uid_fg_a'] = 'conv_uid_fg_a_uid_peer';
+    fakeStore['talk2tm_hidden_conv_uid_fg_a_uid_peer'] = '["m1"]';
+    await forgetAccountFromDevice('uid_fg_a', ['conv_uid_fg_a_uid_peer'], mockStorage);
+
+    const remainingAccounts = getAllLocalIdentities(mockStorage);
+    assert(remainingAccounts.length === 1 && remainingAccounts[0].uid === 'uid_fg_b', 'Remover uma conta do aparelho deve preservar integralmente a outra');
+    assert(fakeStore['talk2tm_last_conv_uid_fg_a'] === undefined, 'Chaves locais exclusivas da conta removida devem ser limpas');
+  });
+
+  // 85. Integridade estrutural: ecrã minimalista de login, cartão Contas neste aparelho, sessão temporária e regras loginDirectory
+  await checkAsync('Integridade Estrutural Multi-Dispositivo: Login minimalista, sessão efémera e regras loginDirectory', async () => {
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+
+    assert(rulesSrc.includes('match /loginDirectory/{lookupId}') && rulesSrc.includes('allow list: if false;') && rulesSrc.includes('isValidLoginDirectoryData'), 'firestore.rules deve proteger loginDirectory sem permitir listagem');
+    assert(domSrc.includes('ttm-login-view') && domSrc.includes('ttm-devices-card') && domSrc.includes('renderDeviceAccountsCard'), 'dom.ts deve incluir tela minimalista de login e cartão Contas neste aparelho');
+    assert(domSrc.includes('!options?.preferKeypad && getAllLocalIdentities().length === 0') && domSrc.includes('this.showLoginView()'), 'dom.ts deve abrir no login minimalista quando houver 0 contas no aparelho (fora do modo calculadora)');
+    assert(lockSrc.includes('ttm-lock-chips') && lockSrc.includes('onOpenLogin'), 'lockscreen.ts deve disponibilizar chips rápidos com 2+ contas e atalho para adicionar conta');
+    assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

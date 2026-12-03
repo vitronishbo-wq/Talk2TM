@@ -2619,6 +2619,80 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertSucceeds(deleteDoc(doc(f5DbA, 'growthTelemetry', f5UidA)));
     });
 
+    await testCase('25. loginDirectory/{lookupId}: leitura direta por hash sem listagem e escrita restrita ao próprio UID', async () => {
+      const ldUidA = 'uid_ld_alpha_1';
+      const ldUidB = 'uid_ld_beta_2';
+      const ldDbA = testEnv.authenticatedContext(ldUidA, { email: 'ld_a@exemplo.com' }).firestore();
+      const ldDbB = testEnv.authenticatedContext(ldUidB, { email: 'ld_b@exemplo.com' }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      const lookupA = '1'.repeat(64);
+      const lookupInvalid = 'short_key';
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users', ldUidA), {
+          uid: ldUidA,
+          talk2tmId: 'TM-LDA1-1111',
+          phoneHash: 'a'.repeat(64),
+          phoneMasked: '+244 ••• 111',
+          displayName: 'LDAlpha',
+          active: true,
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'users', ldUidB), {
+          uid: ldUidB,
+          talk2tmId: 'TM-LDB2-2222',
+          phoneHash: 'b'.repeat(64),
+          phoneMasked: '+244 ••• 222',
+          displayName: 'LDBeta',
+          active: true,
+          createdAt: nowIso,
+        });
+      });
+
+      const validEntry = {
+        lookupId: lookupA,
+        uid: ldUidA,
+        salt: '0123456789abcdef0123456789abcdef',
+        iv: 'abcdef0123456789abcdef01',
+        ciphertext: 'x'.repeat(48),
+        v: 2,
+        updatedAt: nowIso,
+      };
+
+      await assertSucceeds(setDoc(doc(ldDbA, 'loginDirectory', lookupA), validEntry));
+      await assertFails(
+        setDoc(doc(ldDbB, 'loginDirectory', lookupA), {
+          ...validEntry,
+          uid: ldUidB,
+        })
+      );
+      await assertFails(
+        setDoc(doc(ldDbA, 'loginDirectory', '2'.repeat(64)), {
+          ...validEntry,
+          lookupId: '2'.repeat(64),
+          uid: ldUidB,
+        })
+      );
+
+      // Leitura direta por hash exato permitida para login; listagem totalmente bloqueada
+      await assertSucceeds(getDoc(doc(unauthDb, 'loginDirectory', lookupA)));
+      await assertFails(getDoc(doc(unauthDb, 'loginDirectory', lookupInvalid)));
+      await assertFails(getDocs(query(collection(ldDbA, 'loginDirectory'), limit(5))));
+      await assertFails(getDocs(query(collection(unauthDb, 'loginDirectory'), limit(5))));
+
+      // Eliminação apenas quando users/{uid}.accountStatus == 'deleting'
+      await assertFails(deleteDoc(doc(ldDbA, 'loginDirectory', lookupA)));
+      await assertFails(deleteDoc(doc(ldDbB, 'loginDirectory', lookupA)));
+      await assertSucceeds(
+        updateDoc(doc(ldDbA, 'users', ldUidA), {
+          accountStatus: 'deleting',
+          deletionRequestedAt: nowIso,
+        })
+      );
+      await assertSucceeds(deleteDoc(doc(ldDbA, 'loginDirectory', lookupA)));
+    });
+
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);
   } finally {
     await testEnv.cleanup();

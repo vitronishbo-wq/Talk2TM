@@ -114,6 +114,7 @@ import {
   getLocalLastReadTimestamp,
   clearBilateralLocalStores,
   clearInMemoryHiddenMessageCache,
+  clearAccountScopedIndexedDBData,
   getPendingPhotoUpload,
   clearPendingPhotoUpload,
 } from './storage/indexeddb';
@@ -169,17 +170,21 @@ import {
   completePasswordResetInApp,
   deleteOwnAccountCompletely,
   findLocalIdentitiesByPin,
+  forgetAccountFromDevice,
   formatPinLockoutError,
   getActiveVaultPinLengths,
   getAllLocalIdentities,
   getLocalIdentity,
   getPinAttemptStatus,
+  isProtectedLegacyUid,
+  loginWithIdentifierAndPin,
   recordFailedPinAttempt,
   registerAccountWithEmail,
   resendEmailActivationLink,
   resetPinAttemptGuard,
   restoreLocalIdentity,
   sendRecoveryEmailLink,
+  syncPortableAuthInBackground,
   updateLocalPinForAccount,
   verifyInAppPasswordResetCode,
   LocalIdentity,
@@ -320,14 +325,20 @@ export class Talk2TMApp {
   private unsubscribeRealtimeAuthWait: Unsubscribe | null = null;
   private unsubscribeLegacyBgAuthWait: Unsubscribe | null = null;
   private activeSwitchNonce: number = 0;
+  private isEphemeralSession: boolean = false;
+  private activeUnlockPin: string | null = null;
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
 
     this.ui = new ChatUI(container, this.appSettings, {
       onUnlockByPin: (password: string) => this.unlockChatWithPassword(password),
-      onCheckCustomPin: async (displayValue: string, inputSequence: string) => {
-        return await this.tryUnlockCustomPinFromCalculator(displayValue, inputSequence);
+      onCheckCustomPin: async (
+        displayValue: string,
+        inputSequence: string,
+        selectedUid?: string | null
+      ) => {
+        return await this.tryUnlockCustomPinFromCalculator(displayValue, inputSequence, selectedUid);
       },
       onCheckPinAttemptBlocked: () => {
         const status = getPinAttemptStatus();
@@ -465,6 +476,18 @@ export class Talk2TMApp {
         if (!uid) return 0;
         return await incrementOwnReferralShareCount(uid, referralCode);
       },
+      onLoginWithIdentifier: async (params) => {
+        await this.handleLoginWithIdentifier(params);
+      },
+      onSwitchDeviceAccount: async (uid: string) => {
+        await this.handleSwitchDeviceAccount(uid);
+      },
+      onForgetDeviceAccount: async (uid: string) => {
+        await this.handleForgetDeviceAccount(uid);
+      },
+      onRequestAddAccount: () => {
+        this.handleRequestAddAccount();
+      },
     });
 
     this.setupNetworkMonitoring();
@@ -509,13 +532,20 @@ export class Talk2TMApp {
 
   private async tryUnlockCustomPinFromCalculator(
     displayValue: string,
-    inputSequence: string
+    inputSequence: string,
+    selectedUid?: string | null
   ): Promise<boolean> {
     if (this.adminOverlayController || this.currentSession || this.isCheckingCustomPin) return false;
     const guardStatus = getPinAttemptStatus();
     if (!guardStatus.allowed) return false;
 
-    const lengths = getActiveVaultPinLengths();
+    const selectedAcc = selectedUid
+      ? getAllLocalIdentities().find((a) => a.uid === selectedUid) || null
+      : null;
+    const lengths =
+      selectedAcc && typeof selectedAcc.pinLength === 'number' && selectedAcc.pinLength >= 6
+        ? [selectedAcc.pinLength]
+        : getActiveVaultPinLengths();
     if (lengths.length === 0) return false;
 
     this.isCheckingCustomPin = true;
@@ -544,16 +574,19 @@ export class Talk2TMApp {
 
       for (const pin of candidates) {
         const matches = await findLocalIdentitiesByPin(pin);
-        if (matches.length === 1) {
+        const scopedMatches = selectedUid
+          ? matches.filter((m) => m.uid === selectedUid)
+          : matches;
+        if (scopedMatches.length === 1) {
           resetPinAttemptGuard();
-          await this.unlockWithLocalIdentity(matches[0], pin);
+          await this.unlockWithLocalIdentity(scopedMatches[0], pin);
           return true;
         }
-        if (matches.length >= 2) {
+        if (scopedMatches.length >= 2) {
           resetPinAttemptGuard();
           this.ui.clearLockAndCalculatorInputs();
           this.ui.openAccountPickerModal(
-            matches,
+            scopedMatches,
             async (selected) => {
               await this.unlockWithLocalIdentity(selected, pin);
             },
@@ -1039,6 +1072,8 @@ export class Talk2TMApp {
       this.pendingActivationPin = null;
     }
 
+    this.isEphemeralSession = false;
+    this.activeUnlockPin = null;
     this.currentSession = null;
     this.currentRoom = null;
     clearSession();
@@ -1047,7 +1082,31 @@ export class Talk2TMApp {
   }
 
   public leaveSession(): void {
+    const wasEphemeral = this.isEphemeralSession;
+    const ephemeralUid = this.currentSession?.userId;
+    const ephemeralConvIds = Array.from(
+      new Set([
+        ...this.hubConversations.map((c) => c.conversationId),
+        ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
+      ])
+    );
+
     this.resetSessionStateForSwitch();
+
+    if (wasEphemeral) {
+      const auth = getFirebaseAuth();
+      if (auth) {
+        void signOut(auth).catch(() => {});
+      }
+      syncAuthState(null);
+      if (ephemeralUid) {
+        void forgetAccountFromDevice(ephemeralUid, ephemeralConvIds).catch(() => {});
+      } else {
+        void clearAccountScopedIndexedDBData(ephemeralConvIds).catch(() => {});
+      }
+      return;
+    }
+
     // Continua tentando drenar outbox pendente em segundo plano apenas para o UID autenticado atual
     void this.syncPendingOutbox();
     // Inicia monitor passivo na calculadora sem manter sessão PIN desbloqueada
@@ -1194,7 +1253,9 @@ export class Talk2TMApp {
 
     if (!isVaultAccount && currentAuth && !currentAuth.isAnonymous && this.currentSession.userId !== currentAuth.uid) {
       this.currentSession.userId = currentAuth.uid;
-      saveSession(this.currentSession);
+      if (!this.isEphemeralSession) {
+        saveSession(this.currentSession);
+      }
     }
 
     if (this.currentSession.conversationId) {
@@ -1573,6 +1634,7 @@ export class Talk2TMApp {
    * Persiste contexto mínimo para monitoramento passivo sem desbloquear sessão PIN
    */
   private persistMonitorContext(session: UserSession): void {
+    if (this.isEphemeralSession) return;
     const channelId = session.conversationId || session.roomId;
     if (!channelId) return;
     saveMonitorContext({
@@ -2266,6 +2328,7 @@ export class Talk2TMApp {
   }
 
   private saveLastConversationId(uid: string, conversationId: string): void {
+    if (this.isEphemeralSession) return;
     try {
       if (typeof localStorage !== 'undefined' && uid && conversationId) {
         localStorage.setItem(this.getLastConversationStorageKey(uid), conversationId);
@@ -2279,13 +2342,22 @@ export class Talk2TMApp {
    * Desbloqueio otimista (zero latência) para contas locais por PIN numérico.
    * Executa isolamento rigoroso antes de abrir a nova sessão e autentica o UID selecionado em segundo plano.
    */
-  private async unlockWithLocalIdentity(identity: LocalIdentity, pin?: string): Promise<boolean> {
+  private async unlockWithLocalIdentity(
+    identity: LocalIdentity,
+    pin?: string,
+    options?: { ephemeral?: boolean }
+  ): Promise<boolean> {
     this.resetSessionStateForSwitch();
     const switchNonce = this.activeSwitchNonce;
+    const isEphemeral = Boolean(options?.ephemeral);
+    this.isEphemeralSession = isEphemeral;
+    this.activeUnlockPin = pin || null;
 
-    const prevMonitor = getMonitorContext();
-    if (prevMonitor && prevMonitor.userId !== identity.uid) {
-      clearMonitorContext();
+    if (!isEphemeral) {
+      const prevMonitor = getMonitorContext();
+      if (prevMonitor && prevMonitor.userId !== identity.uid) {
+        clearMonitorContext();
+      }
     }
 
     // Nunca reutiliza Firebase Auth de outro UID ao trocar de conta offline/otimisticamente
@@ -2301,7 +2373,9 @@ export class Talk2TMApp {
 
     const isLegacyAccount = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
     if (!isLegacyAccount && !identity.emailVerified) {
-      const authRes = await authenticateVaultIdentity(identity, pin).catch(() => null);
+      const authRes = await authenticateVaultIdentity(identity, pin, {
+        persistLocally: !isEphemeral,
+      }).catch(() => null);
       if (this.activeSwitchNonce !== switchNonce) return false;
       if (authRes && authRes.identity.emailVerified) {
         identity = authRes.identity;
@@ -2329,18 +2403,24 @@ export class Talk2TMApp {
     };
 
     this.currentSession = session;
-    saveSession(session);
+    if (!isEphemeral) {
+      saveSession(session);
+    }
     this.startSessionTimeout();
     this.resetInactivityTimer();
 
-    const authPromise = authenticateVaultIdentity(identity, pin).catch(() => null);
-    const lastConvId = this.getSavedLastConversationId(identity.uid);
+    const authPromise = authenticateVaultIdentity(identity, pin, {
+      persistLocally: !isEphemeral,
+    }).catch(() => null);
+    const lastConvId = isEphemeral ? null : this.getSavedLastConversationId(identity.uid);
 
     if (lastConvId) {
       // Renderiza o chat imediatamente a partir do IndexedDB antes mesmo de aguardar Auth remoto
       session.conversationId = lastConvId;
       session.roomId = lastConvId;
-      saveSession(session);
+      if (!isEphemeral) {
+        saveSession(session);
+      }
       const localConv = await getLocalConversation(lastConvId).catch(() => null);
       if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
         return false;
@@ -2378,8 +2458,11 @@ export class Talk2TMApp {
           session.emailVerified = syncedVerified;
           changed = true;
         }
-        if (changed) {
+        if (changed && !isEphemeral) {
           saveSession(session);
+        }
+        if (!isEphemeral && pin && (!authRes.identity.portableAuthSynced || authRes.identity.pendingAuthSync)) {
+          void syncPortableAuthInBackground(authRes.identity, pin);
         }
       }
       if (this.currentSession && this.currentSession.userId === identity.uid) {
@@ -2394,10 +2477,12 @@ export class Talk2TMApp {
       this.hubIncomingInvites = [];
       this.hubOutgoingInvites = [];
       this.hubConversations = [];
-      this.ui.showConnectView(session);
+      this.ui.showConnectView(session, { isEphemeral });
       this.renderConnectHubData();
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
-      void this.preloadLocalHubConversations(session.userId);
+      if (!isEphemeral) {
+        void this.preloadLocalHubConversations(session.userId);
+      }
       const authRes = await authPromise;
       if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
         return false;
@@ -2422,8 +2507,11 @@ export class Talk2TMApp {
           session.emailVerified = syncedVerified;
           changed = true;
         }
-        if (changed) {
+        if (changed && !isEphemeral) {
           saveSession(session);
+        }
+        if (!isEphemeral && pin && (!authRes.identity.portableAuthSynced || authRes.identity.pendingAuthSync)) {
+          void syncPortableAuthInBackground(authRes.identity, pin);
         }
       }
       if (this.currentSession && this.currentSession.userId === identity.uid) {
@@ -2435,6 +2523,89 @@ export class Talk2TMApp {
     }
 
     return true;
+  }
+
+  /**
+   * Autentica conta existente via Telefone / @utilizador / E-mail + PIN (aparelho novo ou conta adicional).
+   */
+  public async handleLoginWithIdentifier(params: {
+    identifier: string;
+    pin: string;
+    rememberOnDevice: boolean;
+  }): Promise<void> {
+    const res = await loginWithIdentifierAndPin(params);
+    await this.unlockWithLocalIdentity(res.identity, params.pin.trim(), {
+      ephemeral: !res.rememberOnDevice,
+    });
+    if (!res.rememberOnDevice && res.identity.emailVerified) {
+      this.ui.showTemporaryNotice(t('login.ephemeralNotice'));
+    }
+  }
+
+  /**
+   * Troca rápida entre contas guardadas neste aparelho na secção "Contas neste aparelho".
+   */
+  public async handleSwitchDeviceAccount(uid: string): Promise<void> {
+    const target = getAllLocalIdentities().find((acc) => acc.uid === uid);
+    if (!target) {
+      throw new Error(t('err.localAccountNotFound'));
+    }
+    const knownPin = this.activeUnlockPin;
+    if (knownPin) {
+      const matched = await findLocalIdentitiesByPin(knownPin);
+      if (matched.some((m) => m.uid === uid)) {
+        await this.unlockWithLocalIdentity(target, knownPin);
+        return;
+      }
+    }
+    this.leaveSession();
+    this.ui.showLockView({ preferKeypad: true });
+    this.ui.setLockSelectedUid(target.uid);
+  }
+
+  /**
+   * Remove uma conta apenas deste dispositivo, mantendo intacta a conta na nuvem e os dados de outros perfis.
+   */
+  public async handleForgetDeviceAccount(uid: string): Promise<void> {
+    if (isProtectedLegacyUid(uid)) {
+      throw new Error(t('safety.errCannotDeleteLegacy'));
+    }
+    const isRemovingCurrent =
+      Boolean(this.currentSession && this.currentSession.userId === uid) &&
+      !this.isEphemeralSession;
+
+    const cachedConvs = await getLocalConversationsForUser(uid).catch(() => []);
+    const convIds = Array.from(
+      new Set([
+        ...cachedConvs.map((c) => c.conversationId),
+        ...(isRemovingCurrent ? this.hubConversations.map((c) => c.conversationId) : []),
+        ...(isRemovingCurrent && this.currentSession?.conversationId
+          ? [this.currentSession.conversationId]
+          : []),
+      ])
+    );
+
+    if (isRemovingCurrent) {
+      this.resetSessionStateForSwitch();
+      const auth = getFirebaseAuth();
+      if (auth?.currentUser?.uid === uid) {
+        await signOut(auth).catch(() => {});
+        syncAuthState(null);
+      }
+      await forgetAccountFromDevice(uid, convIds);
+      this.ui.showLockView();
+      this.ui.showTemporaryNotice(t('devices.removedNotice'));
+      return;
+    }
+
+    await forgetAccountFromDevice(uid, convIds);
+    this.ui.renderDeviceAccountsCard();
+    this.ui.showTemporaryNotice(t('devices.removedNotice'));
+  }
+
+  public handleRequestAddAccount(): void {
+    this.leaveSession();
+    this.ui.showLoginView();
   }
 
   /**
@@ -2517,7 +2688,12 @@ export class Talk2TMApp {
       throw new Error(t('app.activeSessionRequired'));
     }
     const uid = this.currentSession.userId;
-    await updateLocalPinForAccount(uid, currentPin, newPin);
+    const cleanNewPin = newPin.trim();
+    const updated = await updateLocalPinForAccount(uid, currentPin, cleanNewPin);
+    this.activeUnlockPin = cleanNewPin;
+    if (!this.isEphemeralSession) {
+      void syncPortableAuthInBackground(updated, cleanNewPin);
+    }
   }
 
   private stopActiveChatMatchSubscription(): void {
@@ -2626,7 +2802,9 @@ export class Talk2TMApp {
     };
     this.currentSession = hubSession;
     this.currentRoom = null;
-    saveSession(hubSession);
+    if (!this.isEphemeralSession) {
+      saveSession(hubSession);
+    }
 
     const sameHubConversations =
       this.hubConversations.length > 0 &&
@@ -2645,7 +2823,7 @@ export class Talk2TMApp {
     this.hubDatingMatches = loadLocalDatingMatches(hubSession.userId);
     this.blockedPeerUids = new Set(loadLocalBlockedUids(hubSession.userId));
 
-    this.ui.showConnectView(hubSession);
+    this.ui.showConnectView(hubSession, { isEphemeral: this.isEphemeralSession });
     this.renderImmediateReferralMetrics(hubSession.userId);
     this.setConnectionState(navigator.onLine ? 'online' : 'offline');
     this.startSessionTimeout();
@@ -3215,9 +3393,11 @@ export class Talk2TMApp {
     this.currentSession.userId = effectiveUid;
     this.currentSession.conversationId = conversationId;
     this.currentSession.roomId = conversationId;
-    saveSession(this.currentSession);
-    this.persistMonitorContext(this.currentSession);
-    this.saveLastConversationId(effectiveUid, conversationId);
+    if (!this.isEphemeralSession) {
+      saveSession(this.currentSession);
+      this.persistMonitorContext(this.currentSession);
+      this.saveLastConversationId(effectiveUid, conversationId);
+    }
     this.stopBackgroundMonitor();
 
     // Garante consolidação do Firebase Auth antes de consultar metadados/listeners na conversa
