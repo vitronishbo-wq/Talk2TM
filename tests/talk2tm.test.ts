@@ -4527,6 +4527,41 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
   });
 
+  // 86. Consolidação das 8 Regras de Resiliência & Design "Contas neste aparelho"
+  await checkAsync('Consolidação Final: 8 Regras de Resiliência e Design Contas neste aparelho', async () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+
+    // Regras 1 & 2: Mesmo PIN em contas diferentes gera credenciais Auth distintas por accountSalt e UID independente
+    const authCredA = await derivePortableAuthCredential('246810', 'aaaa1111aaaa1111aaaa1111aaaa1111');
+    const authCredB = await derivePortableAuthCredential('246810', 'bbbb2222bbbb2222bbbb2222bbbb2222');
+    assert(authCredA !== authCredB, 'Mesmo PIN com salts distintos deve derivar credenciais Firebase Auth independentes');
+
+    // Regra 4: Cofre local adulterado/inválido falha criptograficamente em unsealAuthSecretWithPin
+    const validSeal = await sealAuthSecretWithPin('secret_xyz_123456', '246810');
+    let tamperedFailed = false;
+    try {
+      await unsealAuthSecretWithPin(
+        {
+          pinSalt: validSeal.pinSalt,
+          vaultIv: validSeal.vaultIv,
+          vaultCiphertext: validSeal.vaultCiphertext.replace(/^./, validSeal.vaultCiphertext[0] === '0' ? '1' : '0'),
+        },
+        '246810'
+      );
+    } catch {
+      tamperedFailed = true;
+    }
+    assert(tamperedFailed, 'Credencial local corrompida deve falhar na verificação AES-GCM');
+
+    // Regras 3, 4, 5, 6, 7, 8 & Design consolidado
+    assert(appSrc.includes('closeCurrentSessionBeforeAccountChange') && appSrc.includes('unsealAuthSecretWithPin(identity, pin)'), 'app.ts deve encerrar totalmente sessão/Auth antes de trocar/adicionar conta e validar cofre local no desbloqueio');
+    assert(appSrc.includes('currentLocal.pendingAuthSync || !currentLocal.portableAuthSynced'), 'app.ts deve sincronizar PIN alterado offline assim que a ligação regressar');
+    assert(idSrc.includes("accountData.accountStatus === 'deleting'") && idSrc.includes('getPinAttemptStatus'), 'identity.ts deve proteger recuperação e tentativas falhadas contra força bruta');
+    assert(domSrc.includes('ttm-device-right') && domSrc.includes('devicesAddLabelEl') && domSrc.includes('devices.cloudSafeHint'), 'dom.ts deve renderizar o cartão Contas neste aparelho alinhado ao layout consolidado');
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }

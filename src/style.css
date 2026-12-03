@@ -3717,13 +3717,18 @@ html, body {
 
 /* Cartão "Contas neste aparelho" na aba Conta */
 .ttm-devices-card {
-  gap: 12px;
+  gap: 8px;
+}
+
+.ttm-devices-card .ttm-connect-section-title {
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .ttm-devices-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 .ttm-device-row {
@@ -3731,20 +3736,12 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.025);
+  padding: 11px 2px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
 }
 
-.ttm-device-row.is-active {
-  border-color: rgba(34, 197, 94, 0.45);
-  background: rgba(34, 197, 94, 0.07);
-}
-
-.ttm-device-row.is-temp {
-  border-color: rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.08);
+.ttm-device-row:last-child {
+  border-bottom: none;
 }
 
 .ttm-device-meta {
@@ -3760,7 +3757,6 @@ html, body {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex-wrap: wrap;
 }
 
 .ttm-device-name {
@@ -3772,12 +3768,20 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.ttm-device-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .ttm-device-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.2px;
 }
@@ -3791,7 +3795,7 @@ html, body {
 .ttm-device-badge.is-local {
   background: rgba(148, 163, 184, 0.14);
   color: var(--text-muted);
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid rgba(148, 163, 184, 0.28);
 }
 
 .ttm-device-badge.is-temp {
@@ -3816,12 +3820,36 @@ html, body {
 }
 
 .ttm-devices-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
+  padding: 10px 4px 6px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.ttm-devices-add-btn:hover {
+  color: var(--accent-blue);
+}
+
+.ttm-devices-add-btn:active {
+  opacity: 0.78;
 }
 
 .ttm-devices-hint {
   margin: 0;
+  padding-left: 2px;
 }
 
 

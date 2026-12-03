@@ -185,6 +185,7 @@ import {
   restoreLocalIdentity,
   sendRecoveryEmailLink,
   syncPortableAuthInBackground,
+  unsealAuthSecretWithPin,
   updateLocalPinForAccount,
   verifyInAppPasswordResetCode,
   LocalIdentity,
@@ -669,8 +670,25 @@ export class Talk2TMApp {
 
     resetPinAttemptGuard();
     // Isolamento rigoroso ao entrar/alternar para conta legada (Truman / Mãezinha)
+    const wasEphemeralBefore = this.isEphemeralSession;
+    const prevEphemeralUid = this.currentSession?.userId;
+    const prevEphemeralConvIds = Array.from(
+      new Set([
+        ...this.hubConversations.map((c) => c.conversationId),
+        ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
+      ])
+    );
     this.resetSessionStateForSwitch();
     const switchNonce = this.activeSwitchNonce;
+
+    if (wasEphemeralBefore) {
+      if (prevEphemeralUid) {
+        await forgetAccountFromDevice(prevEphemeralUid, prevEphemeralConvIds).catch(() => {});
+      } else {
+        await clearAccountScopedIndexedDBData(prevEphemeralConvIds).catch(() => {});
+      }
+      if (this.activeSwitchNonce !== switchNonce) return false;
+    }
 
     const currentAuth = getCurrentAuthUser();
     const expectedLegacyEmail =
@@ -2057,8 +2075,16 @@ export class Talk2TMApp {
         );
       }
 
-      // Garante drenagem de mensagens pendentes no outbox mesmo em segundo plano
+      // Garante drenagem de mensagens pendentes no outbox e sincroniza PIN alterado offline quando houver ligação
       await this.syncPendingOutbox();
+      if (this.currentSession && !this.isEphemeralSession && this.activeUnlockPin) {
+        const currentLocal = getAllLocalIdentities().find(
+          (acc) => acc.uid === this.currentSession?.userId
+        );
+        if (currentLocal && (currentLocal.pendingAuthSync || !currentLocal.portableAuthSynced)) {
+          void syncPortableAuthInBackground(currentLocal, this.activeUnlockPin);
+        }
+      }
     } catch (err) {
       console.debug('Talk2TM [WakeUp]: sincronização em segundo plano adiou:', err);
     } finally {
@@ -2347,9 +2373,28 @@ export class Talk2TMApp {
     pin?: string,
     options?: { ephemeral?: boolean }
   ): Promise<boolean> {
+    const wasEphemeralBefore = this.isEphemeralSession;
+    const prevEphemeralUid = this.currentSession?.userId;
+    const prevEphemeralConvIds = Array.from(
+      new Set([
+        ...this.hubConversations.map((c) => c.conversationId),
+        ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
+      ])
+    );
+
     this.resetSessionStateForSwitch();
     const switchNonce = this.activeSwitchNonce;
     const isEphemeral = Boolean(options?.ephemeral);
+
+    if (wasEphemeralBefore && (prevEphemeralUid !== identity.uid || !isEphemeral)) {
+      if (prevEphemeralUid) {
+        await forgetAccountFromDevice(prevEphemeralUid, prevEphemeralConvIds).catch(() => {});
+      } else {
+        await clearAccountScopedIndexedDBData(prevEphemeralConvIds).catch(() => {});
+      }
+      if (this.activeSwitchNonce !== switchNonce) return false;
+    }
+
     this.isEphemeralSession = isEphemeral;
     this.activeUnlockPin = pin || null;
 
@@ -2372,6 +2417,26 @@ export class Talk2TMApp {
     }
 
     const isLegacyAccount = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
+    if (!isLegacyAccount) {
+      if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
+        try {
+          await unsealAuthSecretWithPin(identity, pin);
+        } catch {
+          this.resetSessionStateForSwitch();
+          this.ui.showLockView({ preferKeypad: true });
+          this.ui.showTemporaryNotice(t('err.localCredentialUnavailable'));
+          return false;
+        }
+        if (this.activeSwitchNonce !== switchNonce) return false;
+      } else if (!pin && !identity.internalSecret) {
+        this.resetSessionStateForSwitch();
+        this.ui.showLockView({ preferKeypad: true });
+        this.ui.setLockSelectedUid(identity.uid);
+        return false;
+      }
+    }
+
     if (!isLegacyAccount && !identity.emailVerified) {
       const authRes = await authenticateVaultIdentity(identity, pin, {
         persistLocally: !isEphemeral,
@@ -2543,6 +2608,37 @@ export class Talk2TMApp {
   }
 
   /**
+   * Encerra completamente a sessão anterior (timers, listeners, sessão efémera e Firebase Auth)
+   * antes de abrir o ecrã de troca ou adição de conta.
+   */
+  private async closeCurrentSessionBeforeAccountChange(): Promise<void> {
+    const wasEphemeral = this.isEphemeralSession;
+    const prevUid = this.currentSession?.userId;
+    const prevConvIds = Array.from(
+      new Set([
+        ...this.hubConversations.map((c) => c.conversationId),
+        ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
+      ])
+    );
+
+    this.resetSessionStateForSwitch();
+
+    const auth = getFirebaseAuth();
+    if (auth?.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
+    syncAuthState(null);
+
+    if (wasEphemeral) {
+      if (prevUid) {
+        await forgetAccountFromDevice(prevUid, prevConvIds).catch(() => {});
+      } else {
+        await clearAccountScopedIndexedDBData(prevConvIds).catch(() => {});
+      }
+    }
+  }
+
+  /**
    * Troca rápida entre contas guardadas neste aparelho na secção "Contas neste aparelho".
    */
   public async handleSwitchDeviceAccount(uid: string): Promise<void> {
@@ -2558,7 +2654,7 @@ export class Talk2TMApp {
         return;
       }
     }
-    this.leaveSession();
+    await this.closeCurrentSessionBeforeAccountChange();
     this.ui.showLockView({ preferKeypad: true });
     this.ui.setLockSelectedUid(target.uid);
   }
@@ -2604,8 +2700,9 @@ export class Talk2TMApp {
   }
 
   public handleRequestAddAccount(): void {
-    this.leaveSession();
-    this.ui.showLoginView();
+    void this.closeCurrentSessionBeforeAccountChange().then(() => {
+      this.ui.showLoginView();
+    });
   }
 
   /**
@@ -2679,6 +2776,7 @@ export class Talk2TMApp {
     oobCode: string;
     newPin: string;
   }): Promise<void> {
+    await this.closeCurrentSessionBeforeAccountChange();
     const identity = await completePasswordResetInApp(params);
     await this.unlockWithLocalIdentity(identity, params.newPin.trim());
   }

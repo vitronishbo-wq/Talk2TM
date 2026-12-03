@@ -1917,6 +1917,11 @@ export async function completePasswordResetInApp(params: {
     throw new Error(t('err.accountMetadataMissing'));
   }
   const accountData = userSnap.data() as UserAccount;
+  if (accountData.accountStatus === 'deleting') {
+    await signOut(auth).catch(() => {});
+    syncAuthState(null);
+    throw new Error(t('login.errInvalidCredentials'));
+  }
   const talk2tmId = accountData.talk2tmId;
 
   const profileSnap = await getDoc(doc(db, 'userProfiles', talk2tmId));

@@ -327,6 +327,7 @@ export class ChatUI {
   private devicesCardTitleEl!: HTMLElement;
   private devicesListEl!: HTMLElement;
   private devicesAddBtnEl!: HTMLButtonElement;
+  private devicesAddLabelEl!: HTMLSpanElement;
   private devicesHintEl!: HTMLElement;
   private removeConfirmUid: string | null = null;
   private removeConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -2195,8 +2196,23 @@ export class ChatUI {
 
     this.devicesAddBtnEl = document.createElement('button');
     this.devicesAddBtnEl.type = 'button';
-    this.devicesAddBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-devices-add-btn';
-    this.devicesAddBtnEl.textContent = t('devices.addAccountBtn');
+    this.devicesAddBtnEl.className = 'ttm-devices-add-btn';
+    const addIconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    addIconSvg.setAttribute('viewBox', '0 0 24 24');
+    addIconSvg.setAttribute('width', '18');
+    addIconSvg.setAttribute('height', '18');
+    addIconSvg.setAttribute('fill', 'none');
+    addIconSvg.setAttribute('stroke', 'currentColor');
+    addIconSvg.setAttribute('stroke-width', '2');
+    addIconSvg.setAttribute('stroke-linecap', 'round');
+    addIconSvg.setAttribute('stroke-linejoin', 'round');
+    addIconSvg.setAttribute('aria-hidden', 'true');
+    addIconSvg.innerHTML =
+      '<circle cx="12" cy="12" r="9"></circle><path d="M12 8v8"></path><path d="M8 12h8"></path>';
+    this.devicesAddLabelEl = document.createElement('span');
+    this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
+    this.devicesAddBtnEl.appendChild(addIconSvg);
+    this.devicesAddBtnEl.appendChild(this.devicesAddLabelEl);
     this.devicesAddBtnEl.addEventListener('click', () => {
       this.events.onRequestAddAccount?.();
     });
@@ -3268,14 +3284,12 @@ export class ChatUI {
       titleLine.className = 'ttm-device-title-line';
       const nameEl = document.createElement('span');
       nameEl.className = 'ttm-device-name';
-      nameEl.textContent = this.currentSession.username
-        ? `${tempName} (@${this.currentSession.username})`
-        : tempName;
-      const badge = document.createElement('span');
-      badge.className = 'ttm-device-badge is-temp';
-      badge.textContent = t('devices.badgeTemporary');
+      nameEl.textContent =
+        this.currentSession.username &&
+        this.currentSession.username.toLowerCase() !== tempName.toLowerCase()
+          ? `${tempName} (@${this.currentSession.username})`
+          : tempName;
       titleLine.appendChild(nameEl);
-      titleLine.appendChild(badge);
 
       const sub = document.createElement('div');
       sub.className = 'ttm-device-sub';
@@ -3283,7 +3297,16 @@ export class ChatUI {
 
       meta.appendChild(titleLine);
       meta.appendChild(sub);
+
+      const tempRight = document.createElement('div');
+      tempRight.className = 'ttm-device-right';
+      const badge = document.createElement('span');
+      badge.className = 'ttm-device-badge is-temp';
+      badge.textContent = t('devices.badgeTemporary');
+      tempRight.appendChild(badge);
+
       tempRow.appendChild(meta);
+      tempRow.appendChild(tempRight);
       this.devicesListEl.appendChild(tempRow);
     }
 
@@ -3302,14 +3325,12 @@ export class ChatUI {
 
       const nameEl = document.createElement('span');
       nameEl.className = 'ttm-device-name';
-      nameEl.textContent = acc.username ? `${acc.displayName} (@${acc.username})` : acc.displayName;
-
-      const badge = document.createElement('span');
-      badge.className = `ttm-device-badge ${isCurrent ? 'is-active' : 'is-local'}`;
-      badge.textContent = isCurrent ? t('devices.badgeActive') : t('devices.badgeLocal');
+      nameEl.textContent =
+        acc.username && acc.username.toLowerCase() !== acc.displayName.toLowerCase()
+          ? `${acc.displayName} (@${acc.username})`
+          : acc.displayName;
 
       titleLine.appendChild(nameEl);
-      titleLine.appendChild(badge);
 
       const subEl = document.createElement('div');
       subEl.className = 'ttm-device-sub';
@@ -3322,6 +3343,14 @@ export class ChatUI {
 
       meta.appendChild(titleLine);
       meta.appendChild(subEl);
+
+      const rightCol = document.createElement('div');
+      rightCol.className = 'ttm-device-right';
+
+      const badge = document.createElement('span');
+      badge.className = `ttm-device-badge ${isCurrent ? 'is-active' : 'is-local'}`;
+      badge.textContent = isCurrent ? t('devices.badgeActive') : t('devices.badgeLocal');
+      rightCol.appendChild(badge);
 
       const actions = document.createElement('div');
       actions.className = 'ttm-device-actions';
@@ -3375,8 +3404,12 @@ export class ChatUI {
         actions.appendChild(removeBtn);
       }
 
+      if (actions.childElementCount > 0) {
+        rightCol.appendChild(actions);
+      }
+
       row.appendChild(meta);
-      row.appendChild(actions);
+      row.appendChild(rightCol);
       this.devicesListEl.appendChild(row);
     }
   }
@@ -5141,7 +5174,7 @@ export class ChatUI {
     this.connectOutgoingTitleEl.textContent = t('connect.outgoingTitle');
     this.connectConvTitleEl.textContent = t('connect.conversationsTitle');
     this.devicesCardTitleEl.textContent = t('devices.title');
-    this.devicesAddBtnEl.textContent = t('devices.addAccountBtn');
+    this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
     this.devicesHintEl.textContent = t('devices.cloudSafeHint');
     this.renderDeviceAccountsCard();
 
