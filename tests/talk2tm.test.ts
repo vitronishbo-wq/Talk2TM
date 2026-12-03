@@ -182,14 +182,17 @@ import {
   buildDatingMatchId,
   buildDatingMatchPayload,
   bumpDatingPhotoGeneration,
+  cacheCandidatePhotoUrl,
   clearDatingMemoryFallbackForTests,
   clearDatingRuntimeStateForTests,
   doesProfileMatchFilters,
   filterActiveDatingMatches,
   filterAndLimitDiscoveryCandidates,
+  getCachedCandidatePhotoUrl,
   getDailyDiscoveryQuota,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
+  getOwnCachedPhotoUrl,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   isGenderCompatible,
@@ -209,6 +212,7 @@ import {
   validateDatingProfileInput,
 } from '../src/dating';
 import {
+  DATING_PHOTO_BLUR_MAX_LEN,
   DATING_PHOTO_MAX_BYTES,
   DATING_PHOTO_MAX_DIMENSION,
   DATING_PHOTO_MAX_RAW_BYTES,
@@ -2382,9 +2386,17 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       !shouldDisplayCandidatePhoto({
         ...baseCandidate,
         photoUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/avatar.webp',
+        photoStatus: 'none',
+      }),
+      'Foto com estado none não deve renderizar imagem'
+    );
+    assert(
+      shouldDisplayCandidatePhoto({
+        ...baseCandidate,
+        photoUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/avatar.webp',
         photoStatus: 'pending',
       }),
-      'Foto pendente nunca pode aparecer no cartão público de descoberta'
+      'Foto legada ainda em pending com HTTPS válido deve ser exibida no modelo publish-first'
     );
     assert(
       !shouldDisplayCandidatePhoto({
@@ -3935,7 +3947,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     assert(uploadedPaths.length === 2, 'Dois uploads devem ocorrer');
     assert(uploadedPaths[0] === `datingPhotos/${uid}/avatar.webp` && uploadedPaths[1] === uploadedPaths[0], 'Reenvio deve sobrescrever o caminho determinístico único sem duplicar');
-    assert(second.photoUrl === 'https://cdn.example/avatar.webp?v=2' && second.photoStatus === 'pending', 'Última foto confirmada deve prevalecer com status pending para moderação');
+    assert(second.photoUrl === 'https://cdn.example/avatar.webp?v=2' && second.photoStatus === 'approved', 'Última foto confirmada deve publicar imediatamente com status approved');
     assert(patchUpdates.length === 2, 'Firestore deve ser atualizado apenas com metadados da foto confirmada');
   });
 
@@ -4220,7 +4232,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         isOnline: () => true,
       },
     });
-    assert(retried.photoUrl === `https://cdn.example/${uidA}/avatar.webp` && retried.photoStatus === 'pending', 'Retry pós-reload deve atualizar o perfil com sucesso');
+    assert(retried.photoUrl === `https://cdn.example/${uidA}/avatar.webp` && retried.photoStatus === 'approved', 'Retry pós-reload deve atualizar e publicar o perfil com sucesso');
     await clearPendingPhotoUpload(uidA);
     assert((await getPendingPhotoUpload(uidA)) === null, 'Fila pendente deve ser limpa após confirmação');
 
@@ -4560,6 +4572,158 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(appSrc.includes('currentLocal.pendingAuthSync || !currentLocal.portableAuthSynced'), 'app.ts deve sincronizar PIN alterado offline assim que a ligação regressar');
     assert(idSrc.includes("accountData.accountStatus === 'deleting'") && idSrc.includes('getPinAttemptStatus'), 'identity.ts deve proteger recuperação e tentativas falhadas contra força bruta');
     assert(domSrc.includes('ttm-device-right') && domSrc.includes('devicesAddLabelEl') && domSrc.includes('devices.cloudSafeHint'), 'dom.ts deve renderizar o cartão Contas neste aparelho alinhado ao layout consolidado');
+  });
+
+  // 87. Visibilidade imediata de fotos (publish-first), micro blur-up <= 700 bytes, anti-frame preto e avatares globais
+  await checkAsync('Fotos Next-Gen: blur-up <= 700 bytes, rejeição de frame preto, cache de parceiros e deploy storage.rules', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+
+    const uid = 'uid_blur_photo';
+    await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      'TM-BLUR-7777',
+      {
+        displayName: 'Camila',
+        age: 26,
+        gender: 'woman',
+        seeking: 'men',
+        countryCode: 'AO',
+        city: 'Luanda',
+        bio: 'Teste blur-up',
+        intent: 'serious',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      { existingProfile: null, deps: { createRemote: async () => {}, isOnline: () => true } }
+    );
+
+    const sampleBlur = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const withPhoto = await updateOwnDatingPhoto({
+      uid,
+      fileBlob: new Blob([new Uint8Array(4096)], { type: 'image/webp' }),
+      blurDataUrl: sampleBlur,
+      deps: {
+        uploadPhoto: async (u) => ({
+          photoUrl: `https://cdn.example/${u}/avatar.webp`,
+          photoPath: buildDatingPhotoStoragePath(u),
+        }),
+        updateRemote: async () => {},
+        isOnline: () => true,
+      },
+    });
+    assert(withPhoto.photoStatus === 'approved' && withPhoto.photoBlurDataUrl === sampleBlur, 'Upload deve guardar photoStatus=approved e photoBlurDataUrl <= 700 bytes');
+    assert(getOwnCachedPhotoUrl(uid) === `https://cdn.example/${uid}/avatar.webp`, 'getOwnCachedPhotoUrl deve devolver foto HTTPS do próprio perfil');
+
+    const afterTextEdit = await upsertOwnDatingProfileWithSyncMeta(
+      uid,
+      'TM-BLUR-7777',
+      {
+        displayName: 'Camila M.',
+        age: 26,
+        gender: 'woman',
+        seeking: 'men',
+        countryCode: 'AO',
+        city: 'Luanda',
+        bio: 'Bio editada',
+        intent: 'serious',
+        adultConfirmed: true,
+        termsAccepted: true,
+      },
+      { deps: { updateRemote: async () => {}, isOnline: () => true } }
+    );
+    assert(afterTextEdit.profile.photoBlurDataUrl === sampleBlur, 'Edição textual não pode apagar photoBlurDataUrl');
+
+    const afterRemove = await removeOwnDatingPhoto(uid, {
+      deps: { updateRemote: async () => {}, deletePhoto: async () => {}, isOnline: () => true },
+    });
+    assert(afterRemove.photoBlurDataUrl === null && afterRemove.photoStatus === 'none', 'Remoção deve limpar photoBlurDataUrl');
+    assert(getOwnCachedPhotoUrl(uid) === undefined, 'Perfil sem foto não deve devolver URL em getOwnCachedPhotoUrl');
+
+    saveLocalDatingProfile({ ...withPhoto, photoStatus: 'rejected' });
+    assert(getOwnCachedPhotoUrl(uid) === undefined, 'Perfil com foto rejeitada deve permanecer oculto');
+
+    cacheCandidatePhotoUrl('partner_1', 'https://cdn.example/p1.webp');
+    cacheCandidatePhotoUrl('partner_bad', 'http://insecure.example/p2.webp');
+    assert(getCachedCandidatePhotoUrl('partner_1') === 'https://cdn.example/p1.webp', 'Cache de parceiro deve guardar e devolver URL HTTPS');
+    assert(getCachedCandidatePhotoUrl('partner_bad') === undefined, 'Cache de parceiro deve ignorar URLs inseguras');
+
+    // Testa compressImageToDatingWebP com micro-blur e rejeição de frame preto/vazio
+    const prevGlobals = {
+      createImageBitmap: (globalThis as any).createImageBitmap,
+      document: (globalThis as any).document,
+      FileReader: (globalThis as any).FileReader,
+    };
+    let pixelFrameMode: 'valid' | 'black' = 'valid';
+    try {
+      const pngBytes = new Uint8Array(32);
+      pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      pngBytes[18] = 0x02; pngBytes[19] = 0x00; // 512
+      pngBytes[22] = 0x02; pngBytes[23] = 0x00; // 512
+      const mockFile = {
+        type: 'image/png',
+        size: 12 * 1024,
+        slice: () => ({ arrayBuffer: async () => pngBytes.buffer }),
+      } as unknown as File;
+
+      (globalThis as any).FileReader = undefined;
+      (globalThis as any).createImageBitmap = async () => ({
+        width: 512,
+        height: 512,
+        close: () => {},
+      });
+      (globalThis as any).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            clearRect: () => {},
+            drawImage: () => {},
+            getImageData: () => ({
+              data:
+                pixelFrameMode === 'black'
+                  ? new Uint8ClampedArray([0, 0, 0, 255, 0, 1, 0, 255])
+                  : new Uint8ClampedArray([120, 80, 200, 255, 220, 180, 140, 255]),
+            }),
+          }),
+          toDataURL: () => sampleBlur,
+          toBlob: (cb: (b: Blob | null) => void) => {
+            cb(new Blob([new Uint8Array(12 * 1024)], { type: 'image/webp' }));
+          },
+        }),
+      };
+
+      const validRes = await compressImageToDatingWebP(mockFile);
+      assert(
+        typeof validRes.blurDataUrl === 'string' &&
+          validRes.blurDataUrl.length <= DATING_PHOTO_BLUR_MAX_LEN &&
+          validRes.blurDataUrl.startsWith('data:image/webp;base64,'),
+        'Compressão deve gerar micro blurDataUrl <= 700 bytes sem segunda passagem de decode'
+      );
+
+      pixelFrameMode = 'black';
+      let blackRejected = false;
+      try {
+        await compressImageToDatingWebP(mockFile);
+      } catch (err) {
+        blackRejected = err instanceof DatingPhotoError && err.code === 'IMAGE_DECODE_FAILED';
+      }
+      assert(blackRejected, 'Pre-flight no canvas deve rejeitar imagens totalmente pretas ou transparentes');
+    } finally {
+      (globalThis as any).createImageBitmap = prevGlobals.createImageBitmap;
+      (globalThis as any).document = prevGlobals.document;
+      (globalThis as any).FileReader = prevGlobals.FileReader;
+    }
+
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const ciSrc = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/firebase-deploy.yml'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+
+    assert(rulesSrc.includes("data.photoStatus in ['approved', 'pending']") && rulesSrc.includes('photoBlurDataUrl'), 'firestore.rules deve suportar publish-first e photoBlurDataUrl validado');
+    assert(ciSrc.includes('firestore:rules,firestore:indexes,storage'), 'CI de deploy Firebase deve publicar também storage.rules');
+    assert(panelSrc.includes('candidateHeroBlurEl') && panelSrc.includes('ttm-dating-hero-blur'), 'DatingPanel deve renderizar camada micro blur-up nos cartões');
+    assert(domSrc.includes('refreshAccountAvatars') && domSrc.includes('resolveAccountAvatarPhoto'), 'dom.ts deve atualizar e propagar avatares em Conta, Dispositivos, Seletor e Conversas');
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

@@ -215,6 +215,7 @@ export interface PendingPhotoUploadRecord {
   width: number;
   height: number;
   previewDataUrl?: string;
+  blurDataUrl?: string;
   status: PendingPhotoUploadStatus;
   errorCode?: string | null;
   errorMessage?: string | null;
@@ -244,6 +245,7 @@ export interface DatingProfile {
   suspended: boolean;
   photoUrl?: string | null;
   photoPath?: string | null;
+  photoBlurDataUrl?: string | null;
   photoStatus?: DatingPhotoStatus;
   photoUpdatedAt?: string | null;
   photoModerationNote?: string | null;
@@ -260,6 +262,7 @@ export interface AdminPhotoQueueItem {
   countryCode: string;
   photoUrl: string | null;
   photoPath: string | null;
+  photoBlurDataUrl?: string | null;
   photoStatus: DatingPhotoStatus;
   photoUpdatedAt: string;
   photoModerationNote?: string | null;

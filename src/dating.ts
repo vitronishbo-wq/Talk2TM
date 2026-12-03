@@ -83,6 +83,8 @@ const DATING_FILTERS_CACHE_PREFIX = 'talk2tm_dating_filters_v1_';
 const DATING_EVALUATIONS_CACHE_PREFIX = 'talk2tm_dating_evals_v1_';
 const DATING_BLOCKS_CACHE_PREFIX = 'talk2tm_dating_blocks_v1_';
 const DATING_MATCHES_CACHE_PREFIX = 'talk2tm_dating_matches_v1_';
+const DATING_PARTNER_PHOTOS_CACHE_KEY = 'talk2tm_partner_photos_v1';
+const MAX_CACHED_PARTNER_PHOTOS = 60;
 
 const VALID_COUNTRY_CODES = new Set(PHONE_COUNTRIES.map((c) => c.iso));
 const VALID_GENDERS = new Set<DatingGender>(['woman', 'man', 'non_binary']);
@@ -90,6 +92,7 @@ const VALID_SEEKING = new Set<DatingSeeking>(['women', 'men', 'all']);
 const VALID_INTENTS = new Set<DatingIntent>(['serious', 'meet_people', 'chat']);
 
 const memoryStorageFallback = new Map<string, string>();
+const partnerPhotoMemoryCache = new Map<string, string>();
 
 function readStorageItem(key: string): string | null {
   try {
@@ -115,6 +118,78 @@ function writeStorageItem(key: string, value: string): void {
 
 export function clearDatingMemoryFallbackForTests(): void {
   memoryStorageFallback.clear();
+  partnerPhotoMemoryCache.clear();
+}
+
+function hydratePartnerPhotoCacheFromStorage(): void {
+  if (partnerPhotoMemoryCache.size > 0) return;
+  const raw = readStorageItem(DATING_PARTNER_PHOTOS_CACHE_KEY);
+  if (!raw) return;
+  try {
+    const entries = JSON.parse(raw) as unknown;
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        if (
+          Array.isArray(entry) &&
+          typeof entry[0] === 'string' &&
+          typeof entry[1] === 'string' &&
+          entry[1].startsWith('https://')
+        ) {
+          partnerPhotoMemoryCache.set(entry[0], entry[1]);
+        }
+      }
+    }
+  } catch {
+    // ignora cache corrompido
+  }
+}
+
+export function cacheCandidatePhotoUrl(uid?: string | null, photoUrl?: string | null): void {
+  const cleanUid = (uid || '').trim();
+  const cleanUrl = (photoUrl || '').trim();
+  if (!cleanUid || !cleanUrl.startsWith('https://')) return;
+
+  hydratePartnerPhotoCacheFromStorage();
+  if (partnerPhotoMemoryCache.has(cleanUid)) {
+    partnerPhotoMemoryCache.delete(cleanUid);
+  }
+  partnerPhotoMemoryCache.set(cleanUid, cleanUrl);
+  while (partnerPhotoMemoryCache.size > MAX_CACHED_PARTNER_PHOTOS) {
+    const oldestKey = partnerPhotoMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    partnerPhotoMemoryCache.delete(oldestKey);
+  }
+  writeStorageItem(
+    DATING_PARTNER_PHOTOS_CACHE_KEY,
+    JSON.stringify(Array.from(partnerPhotoMemoryCache.entries()))
+  );
+}
+
+export function getCachedCandidatePhotoUrl(uid?: string | null): string | undefined {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return undefined;
+  hydratePartnerPhotoCacheFromStorage();
+  const url = partnerPhotoMemoryCache.get(cleanUid);
+  return url && url.startsWith('https://') ? url : undefined;
+}
+
+export function getOwnCachedPhotoUrl(uid?: string | null): string | undefined {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return undefined;
+  const profile = loadSavedDatingProfile(cleanUid);
+  if (!profile || profile.photoStatus === 'rejected' || profile.photoStatus === 'none') {
+    return undefined;
+  }
+  if (typeof profile.photoUrl === 'string' && profile.photoUrl.startsWith('https://')) {
+    return profile.photoUrl;
+  }
+  if (
+    typeof profile.photoBlurDataUrl === 'string' &&
+    /^data:image\/(webp|png|jpeg);base64,/i.test(profile.photoBlurDataUrl)
+  ) {
+    return profile.photoBlurDataUrl;
+  }
+  return undefined;
 }
 
 export function getLocalDayKey(date: Date = new Date()): string {
@@ -564,6 +639,7 @@ export function enqueueDatingProfileMutation<T>(uid: string, task: () => Promise
 export function clearDatingRuntimeStateForTests(): void {
   profileMutationQueueByUid.clear();
   photoGenerationByUid.clear();
+  partnerPhotoMemoryCache.clear();
 }
 
 export interface DatingProfileWriteResult {
@@ -841,8 +917,9 @@ export async function upsertOwnDatingProfile(
 }
 
 /**
- * Garante que apenas fotografias explicitamente aprovadas pela moderação
- * sejam exibidas a terceiros nos cartões de descoberta ou lista de matches.
+ * Modelo Publish-First, Moderate-by-Exception:
+ * exibe fotografias HTTPS válidas que não tenham sido rejeitadas nem removidas
+ * (inclui 'approved' e registos legados ainda marcados como 'pending').
  */
 export function shouldDisplayCandidatePhoto(
   profile?: Pick<DatingProfile, 'photoUrl' | 'photoStatus'> | null
@@ -850,13 +927,15 @@ export function shouldDisplayCandidatePhoto(
   return Boolean(
     typeof profile?.photoUrl === 'string' &&
       profile.photoUrl.startsWith('https://') &&
-      profile.photoStatus === 'approved'
+      profile.photoStatus !== 'rejected' &&
+      profile.photoStatus !== 'none'
   );
 }
 
 export async function updateOwnDatingPhoto(params: {
   uid: string;
   fileBlob: Blob;
+  blurDataUrl?: string | null;
   existingProfile?: DatingProfile | null;
   expectedGeneration?: number;
   timeoutMs?: number;
@@ -892,6 +971,13 @@ export async function updateOwnDatingPhoto(params: {
     throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
   }
 
+  const cleanBlur =
+    typeof params.blurDataUrl === 'string' &&
+    params.blurDataUrl.length <= 700 &&
+    /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(params.blurDataUrl)
+      ? params.blurDataUrl
+      : null;
+
   // Upload no Storage ocorre FORA da fila de escrita textual para nunca travar edições do perfil.
   // Se falhar, a fotografia anterior no Firestore e no cache local permanece intacta.
   const { photoUrl, photoPath } = await resolvedDeps.uploadPhoto!(uid, fileBlob, {
@@ -923,7 +1009,8 @@ export async function updateOwnDatingPhoto(params: {
       ...latest,
       photoUrl,
       photoPath,
-      photoStatus: 'pending',
+      photoBlurDataUrl: cleanBlur,
+      photoStatus: 'approved',
       photoUpdatedAt: nowIso,
       photoModerationNote: null,
       updatedAt: nowIso,
@@ -935,7 +1022,8 @@ export async function updateOwnDatingPhoto(params: {
       resolvedDeps.updateRemote!(uid, {
         photoUrl,
         photoPath,
-        photoStatus: 'pending',
+        photoBlurDataUrl: cleanBlur,
+        photoStatus: 'approved',
         photoUpdatedAt: nowIso,
         photoModerationNote: null,
         updatedAt: nowIso,
@@ -982,6 +1070,7 @@ export async function removeOwnDatingPhoto(
       ...existing,
       photoUrl: null,
       photoPath: null,
+      photoBlurDataUrl: null,
       photoStatus: 'none',
       photoUpdatedAt: nowIso,
       photoModerationNote: null,
@@ -994,6 +1083,7 @@ export async function removeOwnDatingPhoto(
       resolvedDeps.updateRemote!(uid, {
         photoUrl: null,
         photoPath: null,
+        photoBlurDataUrl: null,
         photoStatus: 'none',
         photoUpdatedAt: nowIso,
         photoModerationNote: null,
@@ -1201,6 +1291,9 @@ export async function discoverDatingProfiles(params: {
     });
 
     for (const item of filtered) {
+      if (shouldDisplayCandidatePhoto(item)) {
+        cacheCandidatePhotoUrl(item.uid, item.photoUrl);
+      }
       collected.push(item);
       if (collected.length >= refreshedQuota.remainingToday) break;
     }

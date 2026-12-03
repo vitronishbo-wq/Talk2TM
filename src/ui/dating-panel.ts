@@ -1,11 +1,13 @@
 import {
   bumpDatingPhotoGeneration,
+  cacheCandidatePhotoUrl,
   DATING_BIO_MAX_LENGTH,
   DATING_CITY_MAX_LENGTH,
   DATING_DAILY_DISCOVERY_LIMIT,
   DATING_MAX_AGE,
   DATING_MIN_AGE,
   filterActiveDatingMatches,
+  getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
   shouldDisplayCandidatePhoto,
@@ -69,12 +71,18 @@ export function createMonogramAvatar(
   initialsSpan.textContent = computeMonogramInitials(name);
   el.appendChild(initialsSpan);
 
-  if (photoUrl && /^https:\/\//i.test(photoUrl)) {
+  const isAllowedPhotoUrl = Boolean(
+    photoUrl &&
+      (/^https:\/\//i.test(photoUrl) ||
+        /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(photoUrl))
+  );
+  if (isAllowedPhotoUrl && photoUrl) {
     const img = document.createElement('img');
     img.className = 'ttm-avatar-img';
     img.src = photoUrl;
     img.alt = name || '';
     img.loading = 'lazy';
+    img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
     img.addEventListener('error', () => {
       img.remove();
@@ -116,11 +124,13 @@ export interface DatingPanelCallbacks {
   onBlockUser?: (targetUid: string, targetName: string) => Promise<void>;
   onUploadPhoto?: (params: {
     blob: Blob;
+    blurDataUrl?: string | null;
     existingProfile?: DatingProfile | null;
     expectedGeneration?: number;
     onProgress?: (percent: number) => void;
   }) => Promise<DatingProfile>;
   onRemovePhoto?: () => Promise<DatingProfile>;
+  onSelfPhotoChanged?: (uid: string, photoUrl: string | null) => void;
   onShareInvite?: () => void;
 }
 
@@ -188,7 +198,9 @@ export class DatingPanel {
   private filterApplyBtn!: HTMLButtonElement;
 
   private stageCardEl!: HTMLElement;
+  private candidateHeroBlurEl!: HTMLImageElement;
   private candidatePhotoEl!: HTMLImageElement;
+  private currentRenderedCandidateUid: string | null = null;
   private candidateHeroFallbackEl!: HTMLElement;
   private candidateHeroMedallionEl!: HTMLElement;
   private candidateHeroTagEl!: HTMLElement;
@@ -458,13 +470,30 @@ export class DatingPanel {
     const heroMediaEl = document.createElement('div');
     heroMediaEl.className = 'ttm-dating-hero-media';
 
+    this.candidateHeroBlurEl = document.createElement('img');
+    this.candidateHeroBlurEl.className = 'ttm-dating-hero-blur';
+    this.candidateHeroBlurEl.alt = '';
+    this.candidateHeroBlurEl.setAttribute('aria-hidden', 'true');
+    this.candidateHeroBlurEl.style.display = 'none';
+    this.candidateHeroBlurEl.addEventListener('error', () => {
+      this.candidateHeroBlurEl.style.display = 'none';
+    });
+
     this.candidatePhotoEl = document.createElement('img');
     this.candidatePhotoEl.className = 'ttm-dating-card-photo';
     this.candidatePhotoEl.loading = 'lazy';
+    this.candidatePhotoEl.decoding = 'async';
     this.candidatePhotoEl.referrerPolicy = 'no-referrer';
     this.candidatePhotoEl.style.display = 'none';
+    this.candidatePhotoEl.addEventListener('load', () => {
+      if (this.candidatePhotoEl.dataset.candidateUid === this.currentRenderedCandidateUid) {
+        this.candidatePhotoEl.classList.add('is-loaded');
+      }
+    });
     this.candidatePhotoEl.addEventListener('error', () => {
+      this.candidatePhotoEl.classList.remove('is-loaded');
       this.candidatePhotoEl.style.display = 'none';
+      this.candidateHeroBlurEl.style.display = 'none';
       this.candidateHeroFallbackEl.style.display = 'flex';
     });
 
@@ -513,6 +542,7 @@ export class DatingPanel {
     heroScrimEl.appendChild(heroMetaRow);
 
     heroMediaEl.appendChild(this.candidateHeroFallbackEl);
+    heroMediaEl.appendChild(this.candidateHeroBlurEl);
     heroMediaEl.appendChild(this.candidatePhotoEl);
     heroMediaEl.appendChild(this.cardShareBtnEl);
     heroMediaEl.appendChild(heroScrimEl);
@@ -1111,9 +1141,11 @@ export class DatingPanel {
       key === 'WEBP_ENCODE_UNSUPPORTED' ||
       key === 'CANVAS_UNSUPPORTED' ||
       key === 'IMAGE_PROCESSING_UNSUPPORTED' ||
+      key === 'IMAGE_DECODE_FAILED' ||
       msg.startsWith('WEBP_ENCODE_UNSUPPORTED') ||
       msg.startsWith('CANVAS_UNSUPPORTED') ||
-      msg.startsWith('IMAGE_PROCESSING_UNSUPPORTED')
+      msg.startsWith('IMAGE_PROCESSING_UNSUPPORTED') ||
+      msg.startsWith('IMAGE_DECODE_FAILED')
     ) {
       return t('dating.photoErrUnsupported');
     }
@@ -1286,6 +1318,7 @@ export class DatingPanel {
         width: compressed.width,
         height: compressed.height,
         previewDataUrl: compressed.previewDataUrl,
+        blurDataUrl: compressed.blurDataUrl,
         status: 'pending',
         errorCode: null,
         errorMessage: null,
@@ -1296,6 +1329,7 @@ export class DatingPanel {
       };
       this.stagedPhotoRecord = record;
       await savePendingPhotoUpload(record);
+      this.callbacks.onSelfPhotoChanged?.(uid, compressed.previewDataUrl);
     } catch (err) {
       this.profileFeedbackEl.textContent = this.mapPhotoError(err);
       this.profileFeedbackEl.classList.add('is-error');
@@ -1345,6 +1379,7 @@ export class DatingPanel {
       const blob = pendingPhotoRecordToBlob(uploadingRecord);
       const updated = await this.callbacks.onUploadPhoto({
         blob,
+        blurDataUrl: uploadingRecord.blurDataUrl ?? null,
         existingProfile: this.currentProfile,
         expectedGeneration: expectedGen,
         onProgress: (pct) => {
@@ -1362,6 +1397,7 @@ export class DatingPanel {
       this.photoUploadProgressPct = null;
       this.photoJustSentKb = Math.max(1, Math.round(uploadingRecord.byteSize / 1024));
       await clearPendingPhotoUpload(uid);
+      this.callbacks.onSelfPhotoChanged?.(uid, this.resolveSelfAvatarPhotoUrl());
 
       if (this.isEditingProfile) {
         this.profileFeedbackEl.textContent = t('dating.photoSentState', { kb: this.photoJustSentKb });
@@ -1416,6 +1452,9 @@ export class DatingPanel {
     this.photoJustSentKb = null;
 
     if (!this.currentProfile || !this.callbacks.onRemovePhoto) {
+      if (uid) {
+        this.callbacks.onSelfPhotoChanged?.(uid, null);
+      }
       this.renderPhotoStatusEverywhere();
       return;
     }
@@ -1428,6 +1467,9 @@ export class DatingPanel {
     try {
       this.currentProfile = await this.callbacks.onRemovePhoto();
       this.profileFeedbackEl.textContent = t('dating.photoRemoved');
+      if (uid) {
+        this.callbacks.onSelfPhotoChanged?.(uid, null);
+      }
     } catch (err) {
       this.profileFeedbackEl.textContent = this.mapPhotoError(err);
       this.profileFeedbackEl.classList.add('is-error');
@@ -1437,11 +1479,32 @@ export class DatingPanel {
     }
   }
 
+  private resolveSelfAvatarPhotoUrl(): string | null {
+    if (this.stagedPhotoRecord?.previewDataUrl) {
+      return this.stagedPhotoRecord.previewDataUrl;
+    }
+    const p = this.currentProfile;
+    if (!p || p.photoStatus === 'rejected' || p.photoStatus === 'none') {
+      return null;
+    }
+    if (typeof p.photoUrl === 'string' && p.photoUrl.startsWith('https://')) {
+      return p.photoUrl;
+    }
+    if (
+      typeof p.photoBlurDataUrl === 'string' &&
+      /^data:image\/(webp|png|jpeg);base64,/i.test(p.photoBlurDataUrl)
+    ) {
+      return p.photoBlurDataUrl;
+    }
+    return null;
+  }
+
   public reset(): void {
     this.activeUid = null;
     this.selfDisplayName = '';
     this.subViewMode = 'discover';
     this.currentProfile = null;
+    this.currentRenderedCandidateUid = null;
     this.queue = [];
     this.usedToday = 0;
     this.remainingToday = DATING_DAILY_DISCOVERY_LIMIT;
@@ -1568,6 +1631,7 @@ export class DatingPanel {
         this.isEditingProfile = false;
         this.populateProfileFormFromExisting(this.currentProfile);
       }
+      this.callbacks.onSelfPhotoChanged?.(targetUid, this.resolveSelfAvatarPhotoUrl());
       if (!this.celebratingMatch && !this.isEditingProfile && this.activeUid) {
         const active = filterActiveDatingMatches(this.matches, this.activeUid);
         const unseen = active.find((m) => {
@@ -1639,6 +1703,11 @@ export class DatingPanel {
 
   private applyDiscoveryResult(result: DatingDiscoveryResult): void {
     this.queue = [...result.candidates];
+    for (const candidate of this.queue) {
+      if (shouldDisplayCandidatePhoto(candidate)) {
+        cacheCandidatePhotoUrl(candidate.uid, candidate.photoUrl);
+      }
+    }
     this.usedToday = result.usedToday;
     this.remainingToday = result.remainingToday;
     this.nextCursor = result.nextCursorUpdatedAt;
@@ -1992,7 +2061,8 @@ export class DatingPanel {
       item.className = 'ttm-connect-item';
 
       const partnerName = partner.displayName || t('connect.defaultContact');
-      const avatar = createMonogramAvatar(partnerName, partner.uid || partnerName, 'md');
+      const partnerPhoto = getCachedCandidatePhotoUrl(partner.uid);
+      const avatar = createMonogramAvatar(partnerName, partner.uid || partnerName, 'md', partnerPhoto);
       item.appendChild(avatar);
 
       const meta = document.createElement('div');
@@ -2150,10 +2220,8 @@ export class DatingPanel {
     this.matchAvatarsEl.innerHTML = '';
     const partner = getDatingMatchPartner(match, this.activeUid);
     const selfName = this.currentProfile?.displayName || this.selfDisplayName || t('connect.defaultName');
-    const selfPhoto =
-      this.currentProfile && shouldDisplayCandidatePhoto(this.currentProfile)
-        ? this.currentProfile.photoUrl
-        : undefined;
+    const selfPhoto = this.resolveSelfAvatarPhotoUrl() || undefined;
+    const partnerPhoto = getCachedCandidatePhotoUrl(partner.uid);
 
     const selfAvatar = createMonogramAvatar(selfName, this.activeUid, 'xl', selfPhoto);
     selfAvatar.classList.add('ttm-match-avatar-item', 'is-left');
@@ -2166,7 +2234,8 @@ export class DatingPanel {
     const partnerAvatar = createMonogramAvatar(
       partner.displayName || t('connect.defaultContact'),
       partner.uid || partner.displayName,
-      'xl'
+      'xl',
+      partnerPhoto
     );
     partnerAvatar.classList.add('ttm-match-avatar-item', 'is-right');
 
@@ -2181,6 +2250,7 @@ export class DatingPanel {
     this.discoveryWrapEl.style.display = showProfileForm ? 'none' : 'flex';
 
     if (showProfileForm) {
+      this.currentRenderedCandidateUid = null;
       this.profileTitleEl.textContent = this.currentProfile
         ? t('dating.editTitle')
         : t('dating.setupTitle');
@@ -2205,6 +2275,7 @@ export class DatingPanel {
 
     const p = this.currentProfile!;
     if (isMatchesSubView) {
+      this.currentRenderedCandidateUid = null;
       this.topBarEl.style.display = 'none';
       this.statusBannerEl.style.display = 'none';
       this.filtersCardEl.style.display = 'none';
@@ -2239,6 +2310,7 @@ export class DatingPanel {
     }
 
     if (this.celebratingMatch && this.activeUid) {
+      this.currentRenderedCandidateUid = null;
       const partner = getDatingMatchPartner(this.celebratingMatch, this.activeUid);
       this.renderMatchCelebrationAvatars(this.celebratingMatch);
       this.matchBannerDescEl.textContent = t('dating.matchBannerDesc', {
@@ -2252,6 +2324,7 @@ export class DatingPanel {
     this.matchBannerCardEl.style.display = 'none';
 
     if (this.isLoading) {
+      this.currentRenderedCandidateUid = null;
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'flex';
       this.emptyTitleEl.textContent = '';
@@ -2261,6 +2334,7 @@ export class DatingPanel {
     }
 
     if (this.lastError) {
+      this.currentRenderedCandidateUid = null;
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'flex';
       this.emptyTitleEl.textContent = '';
@@ -2271,6 +2345,7 @@ export class DatingPanel {
 
     const activeCandidate = this.queue[0];
     if (this.remainingToday <= 0) {
+      this.currentRenderedCandidateUid = null;
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'flex';
       this.emptyTitleEl.textContent = t('dating.emptyLimitTitle', {
@@ -2285,20 +2360,67 @@ export class DatingPanel {
     if (activeCandidate && p.discoverable && !p.paused && !p.suspended) {
       this.emptyCardEl.style.display = 'none';
       this.stageCardEl.style.display = 'flex';
+      this.currentRenderedCandidateUid = activeCandidate.uid;
 
       const tone = computeAvatarToneIndex(activeCandidate.uid || activeCandidate.displayName);
       this.candidateHeroFallbackEl.className = `ttm-dating-hero-fallback ttm-tone-${tone}`;
+      this.candidateHeroFallbackEl.style.display = 'flex';
       this.candidateHeroMedallionEl.textContent = computeMonogramInitials(activeCandidate.displayName);
 
-      if (shouldDisplayCandidatePhoto(activeCandidate)) {
-        this.candidatePhotoEl.src = activeCandidate.photoUrl || '';
+      const showPhoto = shouldDisplayCandidatePhoto(activeCandidate);
+      if (showPhoto && activeCandidate.photoUrl) {
+        cacheCandidatePhotoUrl(activeCandidate.uid, activeCandidate.photoUrl);
+      }
+
+      const nextCandidate = this.queue[1];
+      if (
+        nextCandidate &&
+        shouldDisplayCandidatePhoto(nextCandidate) &&
+        nextCandidate.photoUrl &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        cacheCandidatePhotoUrl(nextCandidate.uid, nextCandidate.photoUrl);
+        if (typeof Image !== 'undefined') {
+          const preloader = new Image();
+          preloader.decoding = 'async';
+          preloader.referrerPolicy = 'no-referrer';
+          preloader.src = nextCandidate.photoUrl;
+        }
+      }
+
+      const hasBlur =
+        showPhoto &&
+        typeof activeCandidate.photoBlurDataUrl === 'string' &&
+        /^data:image\/(webp|png|jpeg);base64,/i.test(activeCandidate.photoBlurDataUrl);
+
+      if (showPhoto && activeCandidate.photoUrl) {
+        if (hasBlur) {
+          this.candidateHeroBlurEl.src = activeCandidate.photoBlurDataUrl!;
+          this.candidateHeroBlurEl.style.display = 'block';
+        } else {
+          this.candidateHeroBlurEl.style.display = 'none';
+          this.candidateHeroBlurEl.removeAttribute('src');
+        }
+
+        const nextUrl = activeCandidate.photoUrl;
+        const isSameSrc = this.candidatePhotoEl.getAttribute('src') === nextUrl;
+        this.candidatePhotoEl.dataset.candidateUid = activeCandidate.uid;
         this.candidatePhotoEl.alt = activeCandidate.displayName;
         this.candidatePhotoEl.style.display = 'block';
-        this.candidateHeroFallbackEl.style.display = 'none';
+        if (!isSameSrc) {
+          this.candidatePhotoEl.classList.remove('is-loaded');
+          this.candidatePhotoEl.src = nextUrl;
+        }
+        if (this.candidatePhotoEl.complete && this.candidatePhotoEl.naturalWidth > 0) {
+          this.candidatePhotoEl.classList.add('is-loaded');
+        }
       } else {
+        this.candidateHeroBlurEl.style.display = 'none';
+        this.candidateHeroBlurEl.removeAttribute('src');
+        this.candidatePhotoEl.classList.remove('is-loaded');
         this.candidatePhotoEl.style.display = 'none';
-        this.candidatePhotoEl.src = '';
-        this.candidateHeroFallbackEl.style.display = 'flex';
+        this.candidatePhotoEl.removeAttribute('src');
+        delete this.candidatePhotoEl.dataset.candidateUid;
       }
 
       const country = getCountryByIso(activeCandidate.countryCode);
@@ -2316,6 +2438,7 @@ export class DatingPanel {
       return;
     }
 
+    this.currentRenderedCandidateUid = null;
     this.stageCardEl.style.display = 'none';
     this.emptyCardEl.style.display = 'flex';
     this.emptyTitleEl.textContent = t('dating.emptyNoMatchesTitle');

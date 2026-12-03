@@ -964,6 +964,12 @@ service cloud.firestore {
                data.photoPath is string &&
                data.photoPath == 'datingPhotos/' + profileUid + '/avatar.webp'
              )) &&
+             (!('photoBlurDataUrl' in data) || data.photoBlurDataUrl == null || (
+               data.photoBlurDataUrl is string &&
+               data.photoBlurDataUrl.size() >= 24 &&
+               data.photoBlurDataUrl.size() <= 700 &&
+               data.photoBlurDataUrl.matches('^data:image/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$')
+             )) &&
              (!('photoStatus' in data) || isValidDatingPhotoStatus(data.photoStatus)) &&
              (!('photoUpdatedAt' in data) || data.photoUpdatedAt == null || (
                data.photoUpdatedAt is string &&
@@ -981,10 +987,11 @@ service cloud.firestore {
              (
                data.photoStatus == 'none' &&
                (!('photoUrl' in data) || data.photoUrl == null) &&
-               (!('photoPath' in data) || data.photoPath == null)
+               (!('photoPath' in data) || data.photoPath == null) &&
+               (!('photoBlurDataUrl' in data) || data.photoBlurDataUrl == null)
              ) ||
              (
-               data.photoStatus == 'pending' &&
+               data.photoStatus in ['approved', 'pending'] &&
                ('photoUrl' in data) && data.photoUrl is string && data.photoUrl.matches('^https://.*') &&
                ('photoPath' in data) && data.photoPath == 'datingPhotos/' + profileUid + '/avatar.webp' &&
                (!('photoModerationNote' in data) || data.photoModerationNote == null)
@@ -1035,7 +1042,7 @@ service cloud.firestore {
                          'countryCode', 'city', 'cityKey', 'bio', 'intent',
                          'adultConfirmed', 'termsAcceptedAt', 'termsVersion',
                          'discoverable', 'paused', 'suspended',
-                         'photoUrl', 'photoPath', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
+                         'photoUrl', 'photoPath', 'photoBlurDataUrl', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
                          'createdAt', 'updatedAt'
                        ]) &&
                        request.resource.data.uid == request.auth.uid &&
@@ -1060,14 +1067,14 @@ service cloud.firestore {
                              'countryCode', 'city', 'cityKey', 'bio', 'intent',
                              'adultConfirmed', 'termsAcceptedAt', 'termsVersion',
                              'discoverable', 'paused',
-                             'photoUrl', 'photoPath', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
+                             'photoUrl', 'photoPath', 'photoBlurDataUrl', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
                              'updatedAt'
                            ]) &&
                            isValidDatingProfileFields(request.resource.data) &&
                            isValidOptionalDatingPhotoFields(request.resource.data, profileUid) &&
                            (
                              !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-                               'photoUrl', 'photoPath', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote'
+                               'photoUrl', 'photoPath', 'photoBlurDataUrl', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote'
                              ]) ||
                              isValidOwnerDatingPhotoState(request.resource.data, profileUid)
                            )
@@ -1084,7 +1091,7 @@ service cloud.firestore {
                              ) ||
                              (
                                request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                                 'photoStatus', 'photoModerationNote', 'photoUpdatedAt', 'photoUrl', 'photoPath', 'updatedAt'
+                                 'photoStatus', 'photoModerationNote', 'photoUpdatedAt', 'photoUrl', 'photoPath', 'photoBlurDataUrl', 'updatedAt'
                                ]) &&
                                'photoStatus' in request.resource.data &&
                                isValidDatingPhotoStatus(request.resource.data.photoStatus) &&

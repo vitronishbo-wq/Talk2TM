@@ -17,7 +17,12 @@ import {
   Room,
   UserSession,
 } from '../types';
-import { getDatingMatchPartner, getUnseenDatingMatches } from '../dating';
+import {
+  getCachedCandidatePhotoUrl,
+  getDatingMatchPartner,
+  getOwnCachedPhotoUrl,
+  getUnseenDatingMatches,
+} from '../dating';
 import {
   buildWhatsAppReferralShareUrl,
   computeConversionRatePercent,
@@ -135,6 +140,7 @@ export interface UIEvents {
   onDeleteOwnAccount?: (currentPin: string) => Promise<void>;
   onUploadDatingPhoto?: (params: {
     blob: Blob;
+    blurDataUrl?: string | null;
     existingProfile?: DatingProfile | null;
     expectedGeneration?: number;
     onProgress?: (percent: number) => void;
@@ -432,6 +438,7 @@ export class ChatUI {
 
   private renderedMessageIds: Set<string> = new Set();
   private renderedMessages: Map<string, { msg: Message; isSelf: boolean }> = new Map();
+  private selfPhotoOverrideByUid: Map<string, string | null> = new Map();
   private currentRoom: Room | null = null;
   private currentSession: UserSession | null = null;
 
@@ -2246,6 +2253,9 @@ export class ChatUI {
       onMarkMatchSeen: this.events.onMarkDatingMatchSeen,
       onUploadPhoto: this.events.onUploadDatingPhoto,
       onRemovePhoto: this.events.onRemoveDatingPhoto,
+      onSelfPhotoChanged: (uid, photoUrl) => {
+        this.refreshAccountAvatars(uid, photoUrl);
+      },
       onShareInvite: () => {
         void this.handleDatingShareInvite();
       },
@@ -3189,7 +3199,14 @@ export class ChatUI {
       btn.className = 'ttm-picker-item';
       btn.setAttribute('data-uid', summary.uid);
 
-      btn.appendChild(createMonogramAvatar(summary.displayName, summary.uid, 'sm'));
+      btn.appendChild(
+        createMonogramAvatar(
+          summary.displayName,
+          summary.uid,
+          'sm',
+          this.resolveAccountAvatarPhoto(summary.uid)
+        )
+      );
 
       const meta = document.createElement('div');
       meta.className = 'ttm-picker-meta';
@@ -3275,7 +3292,14 @@ export class ChatUI {
       tempRow.className = 'ttm-device-row is-temp';
 
       const tempName = this.currentSession.displayName || t('connect.defaultName');
-      tempRow.appendChild(createMonogramAvatar(tempName, this.currentSession.userId, 'sm'));
+      tempRow.appendChild(
+        createMonogramAvatar(
+          tempName,
+          this.currentSession.userId,
+          'sm',
+          this.resolveAccountAvatarPhoto(this.currentSession.userId)
+        )
+      );
 
       const meta = document.createElement('div');
       meta.className = 'ttm-device-meta';
@@ -3315,7 +3339,14 @@ export class ChatUI {
       const row = document.createElement('div');
       row.className = `ttm-device-row ${isCurrent ? 'is-active' : ''}`;
 
-      row.appendChild(createMonogramAvatar(acc.displayName, acc.uid, 'sm'));
+      row.appendChild(
+        createMonogramAvatar(
+          acc.displayName,
+          acc.uid,
+          'sm',
+          this.resolveAccountAvatarPhoto(acc.uid)
+        )
+      );
 
       const meta = document.createElement('div');
       meta.className = 'ttm-device-meta';
@@ -3426,6 +3457,7 @@ export class ChatUI {
     this.resetRemoveDeviceConfirmState();
     this.isEphemeralActive = false;
     this.outgoingTargetNameCache.clear();
+    this.selfPhotoOverrideByUid.clear();
     this.lastHubData = null;
     this.activeReportContext = null;
     this.currentChatPartnerUid = null;
@@ -3444,6 +3476,38 @@ export class ChatUI {
     if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
     if (this.outgoingInvitesListEl) this.outgoingInvitesListEl.innerHTML = '';
     if (this.conversationsListEl) this.conversationsListEl.innerHTML = '';
+  }
+
+  private resolveAccountAvatarPhoto(uid: string): string | undefined {
+    const cleanUid = (uid || '').trim();
+    if (!cleanUid) return undefined;
+    if (this.selfPhotoOverrideByUid.has(cleanUid)) {
+      return this.selfPhotoOverrideByUid.get(cleanUid) || undefined;
+    }
+    return getOwnCachedPhotoUrl(cleanUid) || getCachedCandidatePhotoUrl(cleanUid);
+  }
+
+  public refreshAccountAvatars(uid?: string, photoUrl?: string | null): void {
+    if (uid) {
+      const cleanUid = uid.trim();
+      if (cleanUid) {
+        this.selfPhotoOverrideByUid.set(cleanUid, photoUrl || null);
+      }
+    }
+    if (!this.currentSession) return;
+    const selfName = this.currentSession.displayName || t('connect.defaultName');
+    if (this.selfAvatarSlotEl) {
+      this.selfAvatarSlotEl.innerHTML = '';
+      this.selfAvatarSlotEl.appendChild(
+        createMonogramAvatar(
+          selfName,
+          this.currentSession.userId,
+          'md',
+          this.resolveAccountAvatarPhoto(this.currentSession.userId)
+        )
+      );
+    }
+    this.renderDeviceAccountsCard();
   }
 
   private populateReportReasonSelect(): void {
@@ -3897,7 +3961,14 @@ export class ChatUI {
     this.connectSelfNameEl.textContent = selfName;
     if (this.selfAvatarSlotEl) {
       this.selfAvatarSlotEl.innerHTML = '';
-      this.selfAvatarSlotEl.appendChild(createMonogramAvatar(selfName, session.userId, 'md'));
+      this.selfAvatarSlotEl.appendChild(
+        createMonogramAvatar(
+          selfName,
+          session.userId,
+          'md',
+          this.resolveAccountAvatarPhoto(session.userId)
+        )
+      );
     }
     const metaParts: string[] = [];
     if (session.username) {
@@ -3991,7 +4062,14 @@ export class ChatUI {
         item.className = 'ttm-connect-item';
 
         const senderName = inv.fromDisplayName || t('connect.defaultContact');
-        item.appendChild(createMonogramAvatar(senderName, inv.fromUid || senderName, 'md'));
+        item.appendChild(
+          createMonogramAvatar(
+            senderName,
+            inv.fromUid || senderName,
+            'md',
+            this.resolveAccountAvatarPhoto(inv.fromUid || '')
+          )
+        );
 
         const meta = document.createElement('div');
         meta.className = 'ttm-connect-item-meta';
@@ -4107,7 +4185,14 @@ export class ChatUI {
 
         const item = document.createElement('div');
         item.className = 'ttm-connect-item';
-        item.appendChild(createMonogramAvatar(safePartnerName, partnerUid || safePartnerName, 'md'));
+        item.appendChild(
+          createMonogramAvatar(
+            safePartnerName,
+            partnerUid || safePartnerName,
+            'md',
+            this.resolveAccountAvatarPhoto(partnerUid || '')
+          )
+        );
 
         const meta = document.createElement('div');
         meta.className = 'ttm-connect-item-meta';

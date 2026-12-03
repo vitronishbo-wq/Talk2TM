@@ -2534,14 +2534,43 @@ html, body {
   flex-shrink: 0;
 }
 
+.ttm-dating-hero-blur {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(18px);
+  transform: scale(1.1);
+  z-index: 1;
+  pointer-events: none;
+}
+
 .ttm-dating-card-photo {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.ttm-dating-card-photo.is-loaded {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttm-dating-card-photo {
+    transition: none;
+  }
 }
 
 .ttm-dating-hero-fallback {
+  position: relative;
+  z-index: 0;
   width: 100%;
   height: 100%;
   display: flex;

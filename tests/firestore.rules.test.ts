@@ -2246,33 +2246,67 @@ async function runEmulatorRulesTests(): Promise<void> {
 
       const validPhotoUrl = `https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0618196986.appspot.com/o/datingPhotos%2F${f4UidA}%2Favatar.webp?alt=media`;
       const validPhotoPath = `datingPhotos/${f4UidA}/avatar.webp`;
+      const validBlurDataUrl = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
 
-      // 1. Dono não pode auto-aprovar sua fotografia nem apontar photoPath de outro utilizador
+      // 1. Dono não pode apontar photoPath de outro utilizador, usar HTTP, injetar nota, usar blur inválido nem marcar 'rejected'
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: validPhotoUrl,
+          photoPath: `datingPhotos/${f4UidB}/avatar.webp`,
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: 'http://insecure.example.com/avatar.webp',
+          photoPath: validPhotoPath,
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: validPhotoUrl,
+          photoPath: validPhotoPath,
+          photoBlurDataUrl: 'javascript:alert(1)',
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
       await assertFails(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           photoUrl: validPhotoUrl,
           photoPath: validPhotoPath,
           photoStatus: 'approved',
+          photoModerationNote: 'Aprovado manualmente pelo dono',
           photoUpdatedAt: nowIso,
           updatedAt: nowIso,
         })
       );
       await assertFails(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
-          photoUrl: validPhotoUrl,
-          photoPath: `datingPhotos/${f4UidB}/avatar.webp`,
-          photoStatus: 'pending',
+          photoUrl: null,
+          photoPath: null,
+          photoStatus: 'rejected',
           photoUpdatedAt: nowIso,
           updatedAt: nowIso,
         })
       );
 
-      // Dono submete foto como 'pending'
+      // Dono publica foto válida como 'approved' (publish-first) com micro blurDataUrl
       await assertSucceeds(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           photoUrl: validPhotoUrl,
           photoPath: validPhotoPath,
-          photoStatus: 'pending',
+          photoBlurDataUrl: validBlurDataUrl,
+          photoStatus: 'approved',
           photoUpdatedAt: nowIso,
           photoModerationNote: null,
           updatedAt: nowIso,
@@ -2282,41 +2316,32 @@ async function runEmulatorRulesTests(): Promise<void> {
       // Admin não verificado e outro utilizador não podem moderar foto
       await assertFails(
         updateDoc(doc(dbAdminUnverified, 'datingProfiles', f4UidA), {
-          photoStatus: 'approved',
+          photoStatus: 'rejected',
           updatedAt: nowIso,
         })
       );
       await assertFails(
         updateDoc(doc(f4DbB, 'datingProfiles', f4UidA), {
-          photoStatus: 'approved',
+          photoStatus: 'rejected',
           updatedAt: nowIso,
         })
       );
 
-      // Admin verificado aprova fotografia
-      await assertSucceeds(
-        updateDoc(doc(dbAdmin, 'datingProfiles', f4UidA), {
-          photoStatus: 'approved',
-          photoModerationNote: null,
-          photoUpdatedAt: nowIso,
-          updatedAt: nowIso,
-        })
-      );
-
-      // Após aprovada, o dono ainda consegue atualizar sua biografia sem perder validação
+      // Dono ainda consegue atualizar sua biografia após foto publicada sem perder validação
       await assertSucceeds(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
-          bio: 'Biografia atualizada com foto já aprovada.',
+          bio: 'Biografia atualizada com foto já publicada.',
           updatedAt: nowIso,
         })
       );
 
-      // Admin pode rejeitar e limpar URL/Path da foto
+      // Admin verificado pode rejeitar e limpar URL/Path/Blur da foto
       await assertSucceeds(
         updateDoc(doc(dbAdmin, 'datingProfiles', f4UidA), {
           photoStatus: 'rejected',
           photoUrl: null,
           photoPath: null,
+          photoBlurDataUrl: null,
           photoModerationNote: 'Foto rejeitada pela moderação.',
           photoUpdatedAt: nowIso,
           updatedAt: nowIso,

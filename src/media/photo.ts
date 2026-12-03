@@ -12,6 +12,7 @@ export const DATING_PHOTO_MAX_DIMENSION = 720;
 export const DATING_PHOTO_MIN_DIMENSION = 300;
 export const DATING_PHOTO_MAX_BYTES = 180 * 1024;
 export const DATING_PHOTO_MAX_RAW_BYTES = 25 * 1024 * 1024;
+export const DATING_PHOTO_BLUR_MAX_LEN = 700;
 export const DATING_PHOTO_UPLOAD_TIMEOUT_MS = 15_000;
 export const DATING_PHOTO_ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 
@@ -50,6 +51,7 @@ export interface CompressedDatingPhoto {
   width: number;
   height: number;
   previewDataUrl: string;
+  blurDataUrl?: string;
   passesUsed: number;
 }
 
@@ -349,6 +351,65 @@ function drawResizedCanvas(
   return canvas;
 }
 
+function extractMicroBlurAndValidate(sourceCanvas: HTMLCanvasElement): string | undefined {
+  if (typeof document === 'undefined' || typeof sourceCanvas.toDataURL !== 'function') {
+    return undefined;
+  }
+  const srcW = Math.max(1, sourceCanvas.width || 1);
+  const srcH = Math.max(1, sourceCanvas.height || 1);
+  const maxSide = 16;
+  const largest = Math.max(srcW, srcH);
+  const w = Math.max(4, Math.round((srcW / largest) * maxSide));
+  const h = Math.max(4, Math.round((srcH / largest) * maxSide));
+
+  const microCanvas = document.createElement('canvas');
+  microCanvas.width = w;
+  microCanvas.height = h;
+  try {
+    const mCtx = microCanvas.getContext('2d');
+    if (!mCtx) return undefined;
+    mCtx.clearRect(0, 0, w, h);
+    mCtx.drawImage(sourceCanvas, 0, 0, w, h);
+
+    if (typeof mCtx.getImageData === 'function') {
+      const data = mCtx.getImageData(0, 0, w, h).data;
+      let hasOpaque = false;
+      let maxChannel = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const a = data[i + 3];
+        if (a > 4) {
+          hasOpaque = true;
+          if (r > maxChannel) maxChannel = r;
+          if (g > maxChannel) maxChannel = g;
+          if (b > maxChannel) maxChannel = b;
+        }
+      }
+      if (!hasOpaque || maxChannel <= 2) {
+        throw new DatingPhotoError('IMAGE_DECODE_FAILED', 'blank-or-black-frame');
+      }
+    }
+
+    if (typeof microCanvas.toDataURL === 'function') {
+      const webpUrl = microCanvas.toDataURL('image/webp', 0.24);
+      const validPattern = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/;
+      if (webpUrl && webpUrl.length <= DATING_PHOTO_BLUR_MAX_LEN && validPattern.test(webpUrl)) {
+        return webpUrl;
+      }
+      const jpegUrl = microCanvas.toDataURL('image/jpeg', 0.28);
+      if (jpegUrl && jpegUrl.length <= DATING_PHOTO_BLUR_MAX_LEN && validPattern.test(jpegUrl)) {
+        return jpegUrl;
+      }
+    }
+    return undefined;
+  } finally {
+    microCanvas.width = 0;
+    microCanvas.height = 0;
+  }
+}
+
 /**
  * Converte e comprime localmente para WebP (máx. 720px, <= 180 KB),
  * removendo metadados EXIF e reduzindo passagens de canvas (típico: 1 passagem, máx. 4).
@@ -378,6 +439,7 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
     );
     const initialQuality = file.size > 4 * 1024 * 1024 ? 0.76 : 0.80;
     canvas = drawResizedCanvas(decoded.source, target720.width, target720.height);
+    const blurDataUrl = extractMicroBlurAndValidate(canvas);
 
     passesUsed++;
     const firstBlob = await canvasToWebPBlob(canvas, initialQuality);
@@ -392,6 +454,7 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
         width: target720.width,
         height: target720.height,
         previewDataUrl,
+        blurDataUrl,
         passesUsed,
       };
     }
@@ -411,6 +474,7 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
         width: target720.width,
         height: target720.height,
         previewDataUrl,
+        blurDataUrl,
         passesUsed,
       };
     }
@@ -438,6 +502,7 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
           width: stepTarget.width,
           height: stepTarget.height,
           previewDataUrl,
+          blurDataUrl,
           passesUsed,
         };
       }

@@ -360,6 +360,7 @@
         "suspended": { "type": "boolean" },
         "photoUrl": { "type": ["string", "null"], "maxLength": 600 },
         "photoPath": { "type": ["string", "null"], "maxLength": 200 },
+        "photoBlurDataUrl": { "type": ["string", "null"], "maxLength": 700 },
         "photoStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
         "photoUpdatedAt": { "type": ["string", "null"], "format": "date-time" },
         "photoModerationNote": { "type": ["string", "null"], "maxLength": 200 },

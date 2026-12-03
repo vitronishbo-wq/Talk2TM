@@ -1,4 +1,4 @@
-name: Deploy to Firebase (Hosting, Rules & Indexes)
+name: Deploy to Firebase (Hosting, Rules, Storage & Indexes)
 
 on:
   push:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   firebase_deploy:
-    name: Validate & Deploy (Hosting + Firestore Rules)
+    name: Validate & Deploy (Hosting + Firestore & Storage Rules)
     runs-on: ubuntu-latest
     if: ${{ github.repository != '' }}
 
@@ -55,7 +55,7 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID || '1:511328922010:web:58c5982b1ab704d93f3223' }}
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
 
-      - name: Deploy Firestore Security Rules & Indexes
+      - name: Deploy Firestore & Storage Rules & Indexes
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
@@ -69,7 +69,7 @@ jobs:
           chmod 600 "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
           npx -y firebase-tools@latest deploy \
-            --only firestore:rules,firestore:indexes \
+            --only firestore:rules,firestore:indexes,storage \
             --project gen-lang-client-0618196986 \
             --non-interactive
 

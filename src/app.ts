@@ -48,6 +48,7 @@ import {
   discoverDatingProfiles,
   ensureConversationForDatingMatch,
   getDatingMatchPartner,
+  getOwnCachedPhotoUrl,
   getOwnDatingProfile,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
@@ -2947,6 +2948,15 @@ export class Talk2TMApp {
     this.attachConnectHubListeners(hubSession);
     if (isAuthValidAndNonAnonymous()) {
       void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
+      if (hubSession.talk2tmId && !loadSavedDatingProfile(effectiveUid)) {
+        void getOwnDatingProfile(effectiveUid)
+          .then((profile) => {
+            if (profile && this.currentSession?.userId === effectiveUid && this.ui.isConnectViewActive()) {
+              this.ui.refreshAccountAvatars(effectiveUid, getOwnCachedPhotoUrl(effectiveUid) ?? null);
+            }
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -3196,6 +3206,7 @@ export class Talk2TMApp {
       getPendingPhotoUpload(uid).catch(() => null),
     ]);
     if (profile) {
+      this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? null);
       void recordUserWeeklyActivityIfNeeded({
         uid,
         city: profile.city,
@@ -3266,6 +3277,7 @@ export class Talk2TMApp {
 
   private async handleUploadDatingPhoto(params: {
     blob: Blob;
+    blurDataUrl?: string | null;
     existingProfile?: DatingProfile | null;
     expectedGeneration?: number;
     onProgress?: (percent: number) => void;
@@ -3280,6 +3292,7 @@ export class Talk2TMApp {
       const updated = await updateOwnDatingPhoto({
         uid,
         fileBlob: params.blob,
+        blurDataUrl: params.blurDataUrl,
         existingProfile: params.existingProfile ?? loadSavedDatingProfile(uid),
         expectedGeneration: params.expectedGeneration,
         signal: controller.signal,
@@ -3288,6 +3301,7 @@ export class Talk2TMApp {
       if (this.activeSwitchNonce !== startNonce || this.currentSession?.userId !== uid) {
         throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
       }
+      this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? updated.photoUrl ?? null);
       return updated;
     } finally {
       if (this.datingPhotoAbortController === controller) {
@@ -3300,9 +3314,11 @@ export class Talk2TMApp {
     const uid = await this.ensureActiveNonAnonUid();
     this.abortActiveDatingPhotoUpload();
     await clearPendingPhotoUpload(uid).catch(() => {});
-    return await removeOwnDatingPhoto(uid, {
+    const updated = await removeOwnDatingPhoto(uid, {
       existingProfile: loadSavedDatingProfile(uid),
     });
+    this.ui.refreshAccountAvatars(uid, null);
+    return updated;
   }
 
   private async handleDiscoverDating(
