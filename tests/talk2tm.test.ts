@@ -4721,7 +4721,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
 
     assert(rulesSrc.includes("data.photoStatus in ['approved', 'pending']") && rulesSrc.includes('photoBlurDataUrl'), 'firestore.rules deve suportar publish-first e photoBlurDataUrl validado');
-    assert(ciSrc.includes('firestore:rules,firestore:indexes,storage'), 'CI de deploy Firebase deve publicar também storage.rules');
+    assert(ciSrc.includes('--only firestore:rules,firestore:indexes') && ciSrc.includes('--only storage'), 'CI de deploy Firebase deve separar firestore e storage para não bloquear Firestore/Hosting');
     assert(panelSrc.includes('candidateHeroBlurEl') && panelSrc.includes('ttm-dating-hero-blur'), 'DatingPanel deve renderizar camada micro blur-up nos cartões');
     assert(domSrc.includes('refreshAccountAvatars') && domSrc.includes('resolveAccountAvatarPhoto'), 'dom.ts deve atualizar e propagar avatares em Conta, Dispositivos, Seletor e Conversas');
   });
