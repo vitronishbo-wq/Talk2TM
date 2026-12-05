@@ -12,10 +12,16 @@
 import {
   LoginDirectoryEntry,
   PhoneDirectoryEntry,
+  PublicDirectoryEntry,
   UsernameDirectoryEntry,
+  UserPrivacySettings,
   UserProfile,
   UserAccount,
 } from './types';
+import {
+  clearLocalCachedUserPrivacy,
+  saveLocalCachedUserPrivacy,
+} from './privacy';
 import {
   getFirebaseDB,
   getFirebaseAuth,
@@ -1181,12 +1187,22 @@ export async function registerAccountWithEmail(
     await updateProfile(user, { displayName: usernameCheck.username }).catch(() => {});
     await user.getIdToken(true).catch(() => {});
 
+    let usernameTakenPrivate = false;
     const [existingUsernameSnap, existingPhoneSnap] = await Promise.all([
-      getDoc(doc(db, 'usernames', usernameCheck.usernameLower)),
+      getDoc(doc(db, 'usernames', usernameCheck.usernameLower)).catch((err: any) => {
+        if (err?.code === 'permission-denied') {
+          usernameTakenPrivate = true;
+          return null;
+        }
+        throw err;
+      }),
       getDoc(doc(db, 'phoneLookup', phoneHash)),
     ]);
 
-    if (existingUsernameSnap.exists() && existingUsernameSnap.data()?.uid !== user.uid) {
+    if (
+      usernameTakenPrivate ||
+      (existingUsernameSnap && existingUsernameSnap.exists() && existingUsernameSnap.data()?.uid !== user.uid)
+    ) {
       throw new Error(t('err.usernameInUse'));
     }
     if (existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== user.uid) {
@@ -1230,9 +1246,34 @@ export async function registerAccountWithEmail(
       username: usernameCheck.username,
       uid: user.uid,
       talk2tmId,
+      visibility: 'public',
       createdAt: now,
     };
     await setDoc(doc(db, 'usernames', usernameCheck.usernameLower), usernameEntry);
+
+    const initialPrivacy: UserPrivacySettings = {
+      uid: user.uid,
+      visibility: 'public',
+      showUsername: true,
+      showPhoto: false,
+      publicNote: '',
+      updatedAt: now,
+    };
+    await setDoc(doc(db, 'userPrivacy', user.uid), initialPrivacy);
+    saveLocalCachedUserPrivacy(initialPrivacy);
+
+    const initialPublicDir: PublicDirectoryEntry = {
+      uid: user.uid,
+      talk2tmId,
+      displayName: usernameCheck.username,
+      username: usernameCheck.username,
+      photoUrl: null,
+      publicNote: '',
+      visibility: 'public',
+      active: true,
+      updatedAt: now,
+    };
+    await setDoc(doc(db, 'publicDirectory', user.uid), initialPublicDir);
 
     await writeLoginDirectoryEntries(db, {
       uid: user.uid,
@@ -2378,6 +2419,8 @@ export async function deleteOwnAccountCompletely(params: {
   const optionalRefs: DocumentReference[] = [
     doc(db, 'userRateLimits', uid),
     doc(db, 'datingProfiles', uid),
+    doc(db, 'publicDirectory', uid),
+    doc(db, 'userPrivacy', uid),
     doc(db, 'referralStats', uid),
     doc(db, 'referralAttributions', uid),
     doc(db, 'growthTelemetry', uid),
@@ -2412,6 +2455,7 @@ export async function deleteOwnAccountCompletely(params: {
 
   // 9. Limpa cofre local e IndexedDB exclusivamente para esta conta
   const deletedList = Array.from(deletedConversationIds);
+  clearLocalCachedUserPrivacy(uid);
   removeAccountFromLocalVault(uid, deletedList);
   await clearAccountScopedIndexedDBData(deletedList, uid);
 

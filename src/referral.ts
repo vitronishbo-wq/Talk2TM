@@ -14,10 +14,13 @@ import { getFirebaseDB, initFirebase } from './firebase/firestore';
 import { ReferralAttribution, ReferralLink, ReferralMetricsSummary, ReferralStats } from './types';
 
 export const REFERRAL_CODE_REGEX = /^[A-Z0-9]{6,12}$/;
+export const INVITE_USERNAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._]{2,23}$/;
 const PENDING_REF_KEY = 'talk2tm_pending_ref_v1';
+const PENDING_INVITE_U_KEY = 'talk2tm_pending_invite_u_v1';
 const REF_SUMMARY_PREFIX = 'talk2tm_ref_summary_v1_';
 
 let memoryPendingReferralCode: string | null = null;
+let memoryPendingInviteUsername: string | null = null;
 const memorySummaryCache = new Map<string, ReferralMetricsSummary>();
 
 export function isValidReferralCode(code: string | null | undefined): boolean {
@@ -36,6 +39,22 @@ export function extractReferralCodeFromSearch(search: string): string | null {
   try {
     const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
     return normalizeReferralCode(params.get('ref'));
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeInviteUsernameParam(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^@+/, '');
+  return INVITE_USERNAME_REGEX.test(cleaned) ? cleaned : null;
+}
+
+export function extractInviteUsernameFromSearch(search: string): string | null {
+  if (!search || typeof search !== 'string') return null;
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+    return normalizeInviteUsernameParam(params.get('u'));
   } catch {
     return null;
   }
@@ -68,6 +87,25 @@ export function buildCanonicalReferralUrl(origin: string, code: string): string 
   const safeCode = normalizeReferralCode(code) || '';
   if (!normalizedOrigin) return safeCode ? `/?ref=${safeCode}` : '/';
   return safeCode ? `${normalizedOrigin}/?ref=${safeCode}` : normalizedOrigin;
+}
+
+export function buildDirectUsernameInviteUrl(
+  origin: string,
+  username: string,
+  referralCode?: string | null
+): string {
+  const normalizedOrigin = String(origin || '').replace(/\/+$/, '');
+  const safeUsername = normalizeInviteUsernameParam(username);
+  if (!safeUsername) {
+    return buildCanonicalReferralUrl(origin, referralCode || '');
+  }
+  const safeCode = normalizeReferralCode(referralCode);
+  const queryParts = [`u=${encodeURIComponent(`@${safeUsername}`)}`];
+  if (safeCode) {
+    queryParts.push(`ref=${encodeURIComponent(safeCode)}`);
+  }
+  const qs = `?${queryParts.join('&')}`;
+  return normalizedOrigin ? `${normalizedOrigin}/${qs}` : `/${qs}`;
 }
 
 export function buildWhatsAppReferralShareUrl(messageText: string): string {
@@ -123,6 +161,47 @@ export function clearPendingReferralCode(): void {
   }
 }
 
+export function savePendingInviteUsername(rawUsername: string | null | undefined): string | null {
+  const normalized = normalizeInviteUsernameParam(rawUsername);
+  if (!normalized) return null;
+  memoryPendingInviteUsername = normalized;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PENDING_INVITE_U_KEY, normalized);
+    }
+  } catch {
+    // fallback em memória
+  }
+  return normalized;
+}
+
+export function getPendingInviteUsername(): string | null {
+  if (memoryPendingInviteUsername) return memoryPendingInviteUsername;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = normalizeInviteUsernameParam(localStorage.getItem(PENDING_INVITE_U_KEY));
+      if (stored) {
+        memoryPendingInviteUsername = stored;
+        return stored;
+      }
+    }
+  } catch {
+    // noop
+  }
+  return null;
+}
+
+export function clearPendingInviteUsername(): void {
+  memoryPendingInviteUsername = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(PENDING_INVITE_U_KEY);
+    }
+  } catch {
+    // noop
+  }
+}
+
 export function loadCachedReferralMetrics(uid: string): ReferralMetricsSummary | null {
   if (!uid) return null;
   const mem = memorySummaryCache.get(uid);
@@ -157,6 +236,7 @@ export function saveCachedReferralMetrics(uid: string, summary: ReferralMetricsS
 
 export function clearReferralMemoryForTests(): void {
   memoryPendingReferralCode = null;
+  memoryPendingInviteUsername = null;
   memorySummaryCache.clear();
 }
 

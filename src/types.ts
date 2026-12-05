@@ -119,12 +119,42 @@ export interface PhoneDirectoryEntry {
 /**
  * 2c. usernames/{usernameLower} — Índice único de utilizador (ex: truman01)
  */
+export type AccountVisibilityLevel = 'public' | 'username' | 'private';
+
 export interface UsernameDirectoryEntry {
   usernameLower: string;
   username: string;
   uid: string;
   talk2tmId: string;
+  visibility?: AccountVisibilityLevel;
   createdAt: string;
+}
+
+/**
+ * 2e. userPrivacy/{uid} — Preferências privadas de visibilidade e autorizações explícitas de divulgação
+ */
+export interface UserPrivacySettings {
+  uid: string;
+  visibility: AccountVisibilityLevel;
+  showUsername: boolean;
+  showPhoto: boolean;
+  publicNote?: string;
+  updatedAt: string;
+}
+
+/**
+ * 2f. publicDirectory/{uid} — Diretório opt-in sem PII exibindo exclusivamente dados autorizados pelo utilizador
+ */
+export interface PublicDirectoryEntry {
+  uid: string;
+  talk2tmId: string;
+  displayName: string;
+  username?: string;
+  photoUrl?: string | null;
+  publicNote?: string;
+  visibility: 'public';
+  active: true;
+  updatedAt: string;
 }
 
 /**

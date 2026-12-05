@@ -32,7 +32,16 @@ import {
   arrayUnion,
   writeBatch,
 } from 'firebase/firestore';
-import { Conversation, ConversationInvite, ConversationMessage, Message, PhoneDirectoryEntry, Room, UserProfile } from '../types';
+import {
+  Conversation,
+  ConversationInvite,
+  ConversationMessage,
+  Message,
+  PhoneDirectoryEntry,
+  Room,
+  UsernameDirectoryEntry,
+  UserProfile,
+} from '../types';
 import { t } from '../i18n';
 import { addBlockedUidLocally, isLocallyBlockedPair, recordInviteRateLimitAttempt } from '../safety';
 import { AllowedUser, USER_AUTH_CREDENTIALS } from '../config';
@@ -1306,6 +1315,117 @@ export async function sendConversationInviteByPhone(
   return {
     ...res,
     targetDisplayName: targetProfile.displayName,
+  };
+}
+
+/**
+ * Descoberta e Convite por @username exato.
+ * Contas com privacidade 'private' são bloqueadas pelas regras de Firestore e devolvem o mesmo erro neutro
+ * que um utilizador inexistente, evitando enumeração ou fuga de existência.
+ */
+export async function sendConversationInviteByUsername(
+  fromUser: { uid: string; talk2tmId: string; displayName: string },
+  rawTargetUsername: string
+): Promise<{
+  status: 'invited' | 'already_connected';
+  invite?: ConversationInvite;
+  conversation?: Conversation;
+  targetDisplayName: string;
+}> {
+  const cleaned = String(rawTargetUsername || '').trim().replace(/^@+/, '');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._]{2,23}$/.test(cleaned)) {
+    throw new Error(t('err.usernameFormat'));
+  }
+
+  const usernameLower = cleaned.toLowerCase();
+  const { db, configured } = await initFirebase();
+  if (!configured || !db || !isAuthValidAndNonAnonymous()) {
+    throw new Error(t('err.authRequiredForContacts'));
+  }
+
+  let directoryEntry: UsernameDirectoryEntry | null = null;
+  try {
+    const lookupSnap = await getDoc(doc(db, 'usernames', usernameLower));
+    if (lookupSnap.exists()) {
+      directoryEntry = lookupSnap.data() as UsernameDirectoryEntry;
+    }
+  } catch (err: any) {
+    if (err?.code === 'permission-denied') {
+      throw new Error(t('err.usernameNotFound'));
+    }
+    handleFirestoreError(err, OperationType.GET, `usernames/${usernameLower}`);
+  }
+
+  if (!directoryEntry || directoryEntry.visibility === 'private') {
+    throw new Error(t('err.usernameNotFound'));
+  }
+  if (directoryEntry.uid === fromUser.uid) {
+    throw new Error(t('err.cannotInviteSelfUsername'));
+  }
+
+  let targetProfile: UserProfile | null = null;
+  try {
+    const profileSnap = await getDoc(doc(db, 'userProfiles', directoryEntry.talk2tmId));
+    if (profileSnap.exists()) {
+      targetProfile = profileSnap.data() as UserProfile;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `userProfiles/${directoryEntry.talk2tmId}`);
+  }
+
+  if (!targetProfile || targetProfile.active === false) {
+    throw new Error(t('err.usernameNotFound'));
+  }
+
+  const res = await sendInviteToTargetProfile(db, fromUser, targetProfile);
+  return {
+    ...res,
+    targetDisplayName: targetProfile.displayName,
+  };
+}
+
+/**
+ * Convite direto para uma pessoa listada no diretório "Explorar Pessoas".
+ */
+export async function sendConversationInviteToPublicUser(
+  fromUser: { uid: string; talk2tmId: string; displayName: string },
+  target: { uid: string; talk2tmId: string; displayName: string }
+): Promise<{
+  status: 'invited' | 'already_connected';
+  invite?: ConversationInvite;
+  conversation?: Conversation;
+  targetDisplayName: string;
+}> {
+  if (!target?.uid || !target?.talk2tmId) {
+    throw new Error(t('err.contactUnavailable'));
+  }
+  if (target.uid === fromUser.uid) {
+    throw new Error(t('err.cannotInviteSelfUsername'));
+  }
+
+  const { db, configured } = await initFirebase();
+  if (!configured || !db || !isAuthValidAndNonAnonymous()) {
+    throw new Error(t('err.authRequiredForContacts'));
+  }
+
+  let targetProfile: UserProfile | null = null;
+  try {
+    const profileSnap = await getDoc(doc(db, 'userProfiles', target.talk2tmId));
+    if (profileSnap.exists()) {
+      targetProfile = profileSnap.data() as UserProfile;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `userProfiles/${target.talk2tmId}`);
+  }
+
+  if (!targetProfile || targetProfile.active === false || targetProfile.uid !== target.uid) {
+    throw new Error(t('err.contactUnavailable'));
+  }
+
+  const res = await sendInviteToTargetProfile(db, fromUser, targetProfile);
+  return {
+    ...res,
+    targetDisplayName: targetProfile.displayName || target.displayName,
   };
 }
 

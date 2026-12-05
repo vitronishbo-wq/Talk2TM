@@ -30,11 +30,22 @@ import {
   DatingProfileInput,
   Message,
   PendingPhotoUploadRecord,
+  PublicDirectoryEntry,
   ReportReason,
   ReportSourceType,
   Room,
+  UserPrivacySettings,
   UserSession,
 } from './types';
+import {
+  ensureInitialPublicDirectorySync,
+  fetchPublicDirectoryPeople,
+  getDefaultUserPrivacy,
+  loadLocalCachedUserPrivacy,
+  loadUserPrivacySettings,
+  saveAndSyncUserPrivacy,
+  syncPublicDirectoryPhotoIfEnabled,
+} from './privacy';
 import {
   blockUserConnection,
   checkAndRecordMessageBurst,
@@ -76,15 +87,20 @@ import { recordUserWeeklyActivityIfNeeded } from './growth';
 import {
   attributeRegistrationReferral,
   buildCanonicalReferralUrl,
+  buildDirectUsernameInviteUrl,
   buildWhatsAppReferralShareUrl,
+  clearPendingInviteUsername,
   clearPendingReferralCode,
   deriveDeterministicReferralCode,
+  extractInviteUsernameFromSearch,
   extractReferralCodeFromSearch,
   fetchOwnReferralMetrics,
   fetchPublicReferralInvite,
+  getPendingInviteUsername,
   getPendingReferralCode,
   incrementOwnReferralShareCount,
   loadCachedReferralMetrics,
+  savePendingInviteUsername,
   savePendingReferralCode,
 } from './referral';
 import { generateId, sanitizeMessageText } from './utils/sanitize';
@@ -143,6 +159,8 @@ import {
   getConversationById,
   getOrCreateConversation,
   sendConversationInviteByPhone,
+  sendConversationInviteByUsername,
+  sendConversationInviteToPublicUser,
   fetchUserProfileByTalk2tmId,
   acceptConversationInvite,
   declineConversationInvite,
@@ -329,6 +347,7 @@ export class Talk2TMApp {
   private activeSwitchNonce: number = 0;
   private isEphemeralSession: boolean = false;
   private activeUnlockPin: string | null = null;
+  private currentPrivacySettings: UserPrivacySettings | null = null;
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
@@ -405,8 +424,23 @@ export class Talk2TMApp {
       onChangeLocalPin: async (currentPin: string, newPin: string) => {
         await this.handleChangeLocalPin(currentPin, newPin);
       },
-      onSendInvite: async (targetPhone: string) => {
-        await this.handleSendInvite(targetPhone);
+      onSendInvite: async (target: string | { mode: 'phone' | 'username'; value: string }) => {
+        await this.handleSendInvite(target);
+      },
+      onInviteDirectoryPerson: async (person: PublicDirectoryEntry) => {
+        await this.handleInviteDirectoryPerson(person);
+      },
+      onLoadPublicDirectory: async (cursorUpdatedAt?: string) => {
+        return await this.handleLoadPublicDirectory(cursorUpdatedAt);
+      },
+      onLoadAccountPrivacy: async () => {
+        return await this.handleLoadAccountPrivacy();
+      },
+      onSaveAccountPrivacy: async (privacy: Partial<UserPrivacySettings>) => {
+        return await this.handleSaveAccountPrivacy(privacy);
+      },
+      onDismissPendingDirectInvite: () => {
+        clearPendingInviteUsername();
       },
       onAcceptInvite: async (invite: ConversationInvite) => {
         await this.handleAcceptInvite(invite);
@@ -987,6 +1021,7 @@ export class Talk2TMApp {
     const filteredMatches = this.filterUnblockedDatingMatches(this.hubDatingMatches, myUid);
     if (this.ui.isConnectViewActive()) {
       this.ui.updateDatingMatches(filteredMatches, myUid);
+      this.ui.filterBlockedFromPublicDirectory(this.blockedPeerUids);
       this.renderConnectHubData();
     }
     if (this.currentSession?.conversationId && this.currentRoom) {
@@ -1093,6 +1128,7 @@ export class Talk2TMApp {
 
     this.isEphemeralSession = false;
     this.activeUnlockPin = null;
+    this.currentPrivacySettings = null;
     this.currentSession = null;
     this.currentRoom = null;
     clearSession();
@@ -2309,15 +2345,22 @@ export class Talk2TMApp {
       }
 
       const refCode = extractReferralCodeFromSearch(window.location.search);
-      if (refCode) {
-        savePendingReferralCode(refCode);
+      const inviteUsername = extractInviteUsernameFromSearch(window.location.search);
+      if (refCode || inviteUsername) {
+        if (refCode) {
+          savePendingReferralCode(refCode);
+        }
+        if (inviteUsername) {
+          savePendingInviteUsername(inviteUsername);
+        }
         if (window.history?.replaceState) {
           window.history.replaceState({}, '', window.location.pathname);
         }
-        const invite = await fetchPublicReferralInvite(refCode).catch(() => null);
+        const invite = refCode ? await fetchPublicReferralInvite(refCode).catch(() => null) : null;
         this.ui.showReferralLandingView({
-          code: refCode,
+          code: refCode || undefined,
           referrerDisplayName: invite?.referrerDisplayName,
+          targetUsername: inviteUsername || undefined,
         });
         return;
       }
@@ -2923,7 +2966,12 @@ export class Talk2TMApp {
     this.blockedPeerUids = new Set(loadLocalBlockedUids(hubSession.userId));
 
     this.ui.showConnectView(hubSession, { isEphemeral: this.isEphemeralSession });
+    const immediatePrivacy =
+      loadLocalCachedUserPrivacy(hubSession.userId) || getDefaultUserPrivacy(hubSession.userId);
+    this.currentPrivacySettings = immediatePrivacy;
+    this.ui.updateAccountPrivacyState(immediatePrivacy);
     this.renderImmediateReferralMetrics(hubSession.userId);
+    this.refreshDirectProfileLinkState(hubSession.userId, immediatePrivacy);
     this.setConnectionState(navigator.onLine ? 'online' : 'offline');
     this.startSessionTimeout();
     this.resetInactivityTimer();
@@ -2932,6 +2980,13 @@ export class Talk2TMApp {
       hubSession.userId
     );
     this.renderConnectHubData();
+
+    const pendingDirectU = getPendingInviteUsername();
+    if (pendingDirectU && pendingDirectU.toLowerCase() !== (hubSession.username || '').toLowerCase()) {
+      this.ui.setPendingDirectInviteUsername(pendingDirectU, { switchToConnections: true });
+    } else if (pendingDirectU && pendingDirectU.toLowerCase() === (hubSession.username || '').toLowerCase()) {
+      clearPendingInviteUsername();
+    }
 
     // Pré-carrega conversas já sincronizadas no IndexedDB imediatamente (sem bloquear Auth/rede)
     void this.preloadLocalHubConversations(hubSession.userId);
@@ -2948,6 +3003,23 @@ export class Talk2TMApp {
     this.attachConnectHubListeners(hubSession);
     if (isAuthValidAndNonAnonymous()) {
       void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
+      if (hubSession.talk2tmId && !isProtectedLegacyUid(effectiveUid)) {
+        void ensureInitialPublicDirectorySync({
+          uid: effectiveUid,
+          talk2tmId: hubSession.talk2tmId,
+          displayName: hubSession.displayName,
+          username: hubSession.username,
+        })
+          .then((syncedPrivacy) => {
+            if (this.currentSession?.userId === effectiveUid && this.ui.isConnectViewActive()) {
+              this.currentPrivacySettings = syncedPrivacy;
+              this.ui.updateAccountPrivacyState(syncedPrivacy);
+              this.refreshDirectProfileLinkState(effectiveUid, syncedPrivacy);
+            }
+          })
+          .catch(() => {});
+        void this.ui.refreshPublicDirectory();
+      }
       if (hubSession.talk2tmId && !loadSavedDatingProfile(effectiveUid)) {
         void getOwnDatingProfile(effectiveUid)
           .then((profile) => {
@@ -2958,6 +3030,23 @@ export class Talk2TMApp {
           .catch(() => {});
       }
     }
+  }
+
+  private refreshDirectProfileLinkState(uid: string, privacy: UserPrivacySettings): void {
+    if (!this.ui) return;
+    const username = this.currentSession?.username || '';
+    if (!username || privacy.visibility === 'private' || isProtectedLegacyUid(uid)) {
+      this.ui.updateDirectProfileLink(null);
+      return;
+    }
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const code = this.lastReferralSummaryCode(uid);
+    const directUrl = buildDirectUsernameInviteUrl(origin, username, code);
+    this.ui.updateDirectProfileLink(directUrl);
+  }
+
+  private lastReferralSummaryCode(uid: string): string {
+    return loadCachedReferralMetrics(uid)?.referralCode || deriveDeterministicReferralCode(uid);
   }
 
   private renderImmediateReferralMetrics(uid: string): void {
@@ -3121,7 +3210,9 @@ export class Talk2TMApp {
     }
   }
 
-  private async handleSendInvite(targetPhone: string): Promise<void> {
+  private async handleSendInvite(
+    target: string | { mode: 'phone' | 'username'; value: string }
+  ): Promise<void> {
     if (!this.currentSession || !this.currentSession.talk2tmId) {
       throw new Error(t('err.identityNeededInvite'));
     }
@@ -3130,14 +3221,29 @@ export class Talk2TMApp {
       await waitForAuthCompletion(3000);
     }
     const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const res = await sendConversationInviteByPhone(
-      {
-        uid: myUid,
-        talk2tmId: this.currentSession.talk2tmId,
-        displayName: this.currentSession.displayName,
-      },
-      targetPhone
-    );
+    const fromUser = {
+      uid: myUid,
+      talk2tmId: this.currentSession.talk2tmId,
+      displayName: this.currentSession.displayName,
+    };
+
+    const mode = typeof target === 'string' ? 'phone' : target.mode;
+    const value = typeof target === 'string' ? target : target.value;
+
+    const res =
+      mode === 'username'
+        ? await sendConversationInviteByUsername(fromUser, value)
+        : await sendConversationInviteByPhone(fromUser, value);
+
+    if (mode === 'username') {
+      const pending = getPendingInviteUsername();
+      const cleanedVal = value.trim().replace(/^@+/, '').toLowerCase();
+      if (pending && pending.toLowerCase() === cleanedVal) {
+        clearPendingInviteUsername();
+        this.ui.setPendingDirectInviteUsername(null);
+      }
+    }
+
     if (res.status === 'already_connected' && res.conversation) {
       this.ui.showConnectFeedback(t('connect.readyOpening'));
       await this.connectToConversation(res.conversation.conversationId);
@@ -3147,6 +3253,87 @@ export class Talk2TMApp {
       }
       this.ui.showConnectFeedback(t('connect.inviteSentTo', { name: res.targetDisplayName || '' }));
     }
+  }
+
+  private async handleInviteDirectoryPerson(person: PublicDirectoryEntry): Promise<void> {
+    if (!this.currentSession || !this.currentSession.talk2tmId) {
+      throw new Error(t('err.identityNeededInvite'));
+    }
+    if (!isAuthValidAndNonAnonymous()) {
+      await restoreLocalIdentity();
+      await waitForAuthCompletion(3000);
+    }
+    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const res = await sendConversationInviteToPublicUser(
+      {
+        uid: myUid,
+        talk2tmId: this.currentSession.talk2tmId,
+        displayName: this.currentSession.displayName,
+      },
+      {
+        uid: person.uid,
+        talk2tmId: person.talk2tmId,
+        displayName: person.displayName,
+      }
+    );
+    if (res.status === 'already_connected' && res.conversation) {
+      this.ui.showConnectFeedback(t('connect.readyOpening'));
+      await this.connectToConversation(res.conversation.conversationId);
+    } else {
+      if (res.invite?.inviteId && (res.targetDisplayName || person.displayName)) {
+        this.ui.cacheOutgoingInviteTargetName(
+          res.invite.inviteId,
+          res.targetDisplayName || person.displayName
+        );
+      }
+      this.ui.showConnectFeedback(
+        t('connect.inviteSentTo', { name: res.targetDisplayName || person.displayName })
+      );
+    }
+  }
+
+  private async handleLoadPublicDirectory(cursorUpdatedAt?: string): Promise<{
+    entries: PublicDirectoryEntry[];
+    hasMore: boolean;
+    nextCursorUpdatedAt?: string;
+  }> {
+    const uid = getCurrentAuthUser()?.uid || this.currentSession?.userId || '';
+    return await fetchPublicDirectoryPeople({
+      viewerUid: uid,
+      blockedUids: this.blockedPeerUids,
+      pageSize: 20,
+      cursorUpdatedAt,
+    });
+  }
+
+  private async handleLoadAccountPrivacy(): Promise<UserPrivacySettings> {
+    const uid = this.currentSession?.userId || getCurrentAuthUser()?.uid || '';
+    const loaded = await loadUserPrivacySettings(uid);
+    this.currentPrivacySettings = loaded;
+    this.refreshDirectProfileLinkState(uid, loaded);
+    return loaded;
+  }
+
+  private async handleSaveAccountPrivacy(
+    privacy: Partial<UserPrivacySettings>
+  ): Promise<UserPrivacySettings> {
+    const uid = await this.ensureActiveNonAnonUid();
+    const talk2tmId = this.currentSession?.talk2tmId;
+    if (!talk2tmId || !this.currentSession) {
+      throw new Error(t('err.identityNeededInvite'));
+    }
+    const saved = await saveAndSyncUserPrivacy({
+      uid,
+      talk2tmId,
+      displayName: this.currentSession.displayName,
+      username: this.currentSession.username,
+      privacy,
+      approvedPhotoUrl: getOwnCachedPhotoUrl(uid) ?? undefined,
+    });
+    this.currentPrivacySettings = saved;
+    this.ui.updateAccountPrivacyState(saved);
+    this.refreshDirectProfileLinkState(uid, saved);
+    return saved;
   }
 
   private async handleAcceptInvite(invite: ConversationInvite): Promise<void> {
@@ -3304,6 +3491,15 @@ export class Talk2TMApp {
         throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
       }
       this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? updated.photoUrl ?? null);
+      if (this.currentSession?.talk2tmId) {
+        void syncPublicDirectoryPhotoIfEnabled({
+          uid,
+          talk2tmId: this.currentSession.talk2tmId,
+          displayName: this.currentSession.displayName,
+          username: this.currentSession.username,
+          photoUrl: updated.photoUrl ?? null,
+        });
+      }
       return updated;
     } finally {
       if (this.datingPhotoAbortController === controller) {
@@ -3320,6 +3516,15 @@ export class Talk2TMApp {
       existingProfile: loadSavedDatingProfile(uid),
     });
     this.ui.refreshAccountAvatars(uid, null);
+    if (this.currentSession?.talk2tmId) {
+      void syncPublicDirectoryPhotoIfEnabled({
+        uid,
+        talk2tmId: this.currentSession.talk2tmId,
+        displayName: this.currentSession.displayName,
+        username: this.currentSession.username,
+        photoUrl: null,
+      });
+    }
     return updated;
   }
 

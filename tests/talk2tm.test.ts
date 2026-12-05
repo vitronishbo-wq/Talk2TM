@@ -246,19 +246,36 @@ import {
 } from '../src/storage/indexeddb';
 import {
   buildCanonicalReferralUrl,
+  buildDirectUsernameInviteUrl,
   buildWhatsAppReferralShareUrl,
+  clearPendingInviteUsername,
   clearPendingReferralCode,
   clearReferralMemoryForTests,
   computeConversionRatePercent,
   deriveDeterministicReferralCode,
+  extractInviteUsernameFromSearch,
   extractReferralCodeFromSearch,
+  getPendingInviteUsername,
   getPendingReferralCode,
   isValidReferralCode,
   loadCachedReferralMetrics,
+  normalizeInviteUsernameParam,
   normalizeReferralCode,
   saveCachedReferralMetrics,
+  savePendingInviteUsername,
   savePendingReferralCode,
 } from '../src/referral';
+import {
+  PUBLIC_NOTE_MAX_LENGTH,
+  buildPublicDirectoryEntryPayload,
+  clearLocalCachedUserPrivacy,
+  clearPrivacyMemoryForTests,
+  filterDirectoryEntriesForViewer,
+  getDefaultUserPrivacy,
+  loadLocalCachedUserPrivacy,
+  normalizeUserPrivacySettings,
+  saveLocalCachedUserPrivacy,
+} from '../src/privacy';
 import {
   buildDiscreetNotificationPayload,
   clearNotificationMemoryStateForTests,
@@ -272,7 +289,7 @@ import {
   getLocalDateDayKey,
   getWeekWindowStartIso,
 } from '../src/growth';
-import type { DatingMatch, DatingProfile, PendingPhotoUploadRecord } from '../src/types';
+import type { DatingMatch, DatingProfile, PendingPhotoUploadRecord, PublicDirectoryEntry } from '../src/types';
 
 function assert(condition: boolean, description: string): void {
   if (!condition) {
@@ -1541,14 +1558,16 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     const usernameSection = firestoreRules.slice(
       firestoreRules.indexOf('match /usernames/{usernameLower}'),
-      firestoreRules.indexOf('match /conversations/{conversationId}')
+      firestoreRules.indexOf('match /userPrivacy/{uid}')
     );
     assert(
       usernameSection.includes('allow get: if isAuthenticated()') &&
+      usernameSection.includes("resource.data.get('visibility', 'public') != 'private'") &&
       usernameSection.includes('allow list: if false;') &&
-      usernameSection.includes('allow update: if false;') &&
+      usernameSection.includes('allow update: if isAuthenticated()') &&
+      usernameSection.includes("diff(resource.data).affectedKeys().hasOnly(['visibility'])") &&
       usernameSection.includes('isAccountDeletionInProgress(request.auth.uid)'),
-      'usernames/{usernameLower} deve permitir apenas get autenticado, proibir list/update e restringir delete ao Hard Delete'
+      'usernames/{usernameLower} deve permitir get autenticado respeitando visibilidade privada, proibir list, restringir update a visibility do dono e exigir Hard Delete para delete'
     );
   });
 
@@ -3019,6 +3038,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
         rules: [
           '/userRateLimits/{uid}:delete',
           '/datingProfiles/{profileUid}:delete',
+          '/publicDirectory/{uid}:delete',
+          '/userPrivacy/{uid}:delete',
           '/phoneLookup/{phoneHash}:delete',
           '/userProfiles/{talk2tmId}:delete',
           '/users/{uid}:delete',
@@ -5231,6 +5252,231 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !renderYaml.toLowerCase().includes('service_role') &&
         !renderYaml.includes('SUPABASE_ACCESS_TOKEN'),
       'render.yaml deve documentar apenas VITE_PHOTO_STORAGE_ENDPOINT sem expor chaves privadas'
+    );
+  });
+
+  // 14. Privacidade em 3 níveis, Explorar Pessoas, Convite por @username e Link Direto (?u=@username)
+  await checkAsync('Descoberta, @username, Link Direto (?u=) e Privacidade em 3 níveis respeitam consentimento explícito e zero PII', async () => {
+    clearPrivacyMemoryForTests();
+    clearReferralMemoryForTests();
+
+    // 1. Predefinições: contas normais nascem públicas (sem expor foto sem autorização); contas legadas são sempre privadas
+    const defNormal = getDefaultUserPrivacy('uid_joao_01');
+    assert(
+      defNormal.visibility === 'public' &&
+        defNormal.showUsername === true &&
+        defNormal.showPhoto === false &&
+        defNormal.publicNote === '',
+      'Conta nova deve nascer com visibility=public, showUsername=true e showPhoto=false'
+    );
+
+    const defLegacy = getDefaultUserPrivacy('uid_truman_852456');
+    assert(
+      defLegacy.visibility === 'private' && defLegacy.showUsername === false && defLegacy.showPhoto === false,
+      'Conta legada protegida deve permanecer private sem exposição'
+    );
+    const forcedLegacy = normalizeUserPrivacySettings('uid_maezinha_135790', {
+      visibility: 'public',
+      showUsername: true,
+      showPhoto: true,
+      publicNote: 'tentativa',
+    });
+    assert(
+      forcedLegacy.visibility === 'private' && forcedLegacy.showUsername === false && forcedLegacy.showPhoto === false,
+      'normalizeUserPrivacySettings nunca pode abrir conta legada para public'
+    );
+
+    // 2. Truncagem e sanitização de nota pública (máx 100 chars, sem HTML tags)
+    const normNote = normalizeUserPrivacySettings('uid_ana_02', {
+      visibility: 'public',
+      showUsername: false,
+      showPhoto: true,
+      publicNote: '  <b>Olá</b> mundo\n\t' + 'x'.repeat(150),
+    });
+    assert(
+      normNote.publicNote.length === PUBLIC_NOTE_MAX_LENGTH &&
+        !normNote.publicNote.includes('<') &&
+        !normNote.publicNote.includes('\n'),
+      'publicNote deve remover tags/quebras de linha e limitar-se a 100 caracteres'
+    );
+
+    // 3. Payload público do diretório: zero PII, bloqueado quando username/private, respeita opt-in de foto e @username
+    const hiddenUsernameEntry = buildPublicDirectoryEntryPayload({
+      uid: 'uid_ana_02',
+      talk2tmId: 'TM-ANA2-9999',
+      displayName: 'Ana Silva',
+      username: 'anasilva',
+      photoUrl: 'https://cdn.exemplo.com/datingPhotos/uid_ana_02/v1.webp',
+      privacy: {
+        uid: 'uid_ana_02',
+        visibility: 'public',
+        showUsername: false,
+        showPhoto: false,
+        publicNote: 'Disponível para conversar',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    });
+    assert(
+      hiddenUsernameEntry !== null &&
+        hiddenUsernameEntry.username === undefined &&
+        hiddenUsernameEntry.photoUrl === null &&
+        !('phoneHash' in hiddenUsernameEntry) &&
+        !('email' in hiddenUsernameEntry),
+      'Payload público deve omitir @username e photoUrl quando não autorizados e nunca conter PII'
+    );
+
+    const optInPhotoEntry = buildPublicDirectoryEntryPayload({
+      uid: 'uid_ana_02',
+      talk2tmId: 'TM-ANA2-9999',
+      displayName: 'Ana Silva',
+      username: 'anasilva',
+      photoUrl: 'data:image/webp;base64,AAAA',
+      privacy: {
+        uid: 'uid_ana_02',
+        visibility: 'public',
+        showUsername: true,
+        showPhoto: true,
+        publicNote: '',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    });
+    assert(
+      optInPhotoEntry !== null &&
+        optInPhotoEntry.username === 'anasilva' &&
+        optInPhotoEntry.photoUrl === null,
+      'Payload público deve rejeitar data: Base64 mesmo com showPhoto=true e exigir HTTPS'
+    );
+
+    const httpsOptInEntry = buildPublicDirectoryEntryPayload({
+      uid: 'uid_ana_02',
+      talk2tmId: 'TM-ANA2-9999',
+      displayName: 'Ana Silva',
+      username: 'anasilva',
+      photoUrl: 'https://ekdwlfdtddquremiuoxc.supabase.co/storage/v1/object/public/talk2tm-media/datingPhotos/uid_ana_02/v1.webp',
+      privacy: {
+        uid: 'uid_ana_02',
+        visibility: 'public',
+        showUsername: true,
+        showPhoto: true,
+        publicNote: '',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    });
+    assert(
+      Boolean(httpsOptInEntry?.photoUrl?.startsWith('https://')),
+      'Payload público deve aceitar URL HTTPS quando showPhoto=true'
+    );
+
+    assert(
+      buildPublicDirectoryEntryPayload({
+        uid: 'uid_ana_02',
+        talk2tmId: 'TM-ANA2-9999',
+        displayName: 'Ana Silva',
+        username: 'anasilva',
+        privacy: { ...defNormal, uid: 'uid_ana_02', visibility: 'username' },
+      }) === null &&
+        buildPublicDirectoryEntryPayload({
+          uid: 'uid_ana_02',
+          talk2tmId: 'TM-ANA2-9999',
+          displayName: 'Ana Silva',
+          username: 'anasilva',
+          privacy: { ...defNormal, uid: 'uid_ana_02', visibility: 'private' },
+        }) === null,
+      'Níveis username e private nunca devem gerar entrada no directório publicDirectory'
+    );
+
+    // Cache local de privacidade
+    saveLocalCachedUserPrivacy({
+      uid: 'uid_cache_1',
+      visibility: 'username',
+      showUsername: true,
+      showPhoto: false,
+      publicNote: 'Só por link',
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    });
+    assert(loadLocalCachedUserPrivacy('uid_cache_1')?.visibility === 'username', 'Cache local deve guardar privacidade');
+    clearLocalCachedUserPrivacy('uid_cache_1');
+    assert(loadLocalCachedUserPrivacy('uid_cache_1') === null, 'clearLocalCachedUserPrivacy deve limpar registo');
+
+    // 4. Filtro do visualizador para Explorar Pessoas (exclui próprio UID, legados, bloqueados, duplicados, não-públicos)
+    const sampleEntries: PublicDirectoryEntry[] = [
+      { uid: 'viewer_1', talk2tmId: 'TM-VIEW-0001', displayName: 'Eu', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
+      { uid: 'uid_truman_852456', talk2tmId: 'TM-TRUM-0001', displayName: 'Truman', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
+      { uid: 'blocked_2', talk2tmId: 'TM-BLCK-0002', displayName: 'Bloqueado', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
+      { uid: 'joao_1', talk2tmId: 'TM-JOAO-0003', displayName: 'João Manuel', username: 'joaomanuel', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
+      { uid: 'joao_1', talk2tmId: 'TM-JOAO-0003', displayName: 'João Manuel', username: 'joaomanuel', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
+      { uid: 'ana_hidden', talk2tmId: 'TM-ANAH-0004', displayName: 'Ana Oculta', visibility: 'username', active: true, updatedAt: '2026-12-01T10:00:00Z' } as unknown as PublicDirectoryEntry,
+    ];
+    const filteredDir = filterDirectoryEntriesForViewer(sampleEntries, 'viewer_1', new Set(['blocked_2']));
+    assert(
+      filteredDir.length === 1 && filteredDir[0].uid === 'joao_1',
+      'filterDirectoryEntriesForViewer deve manter apenas contas públicas ativas não bloqueadas e não legadas'
+    );
+
+    // 5. Link direto por ?u=@username e armazenamento pendente
+    assert(
+      extractInviteUsernameFromSearch('?u=%40joaomanuel&ref=TMABC123') === 'joaomanuel' &&
+        extractInviteUsernameFromSearch('?u=ana.silva') === 'ana.silva' &&
+        extractInviteUsernameFromSearch('?u=a') === null &&
+        normalizeInviteUsernameParam('@Truman_01') === 'Truman_01',
+      'extractInviteUsernameFromSearch deve normalizar @username com e sem @ e validar formato'
+    );
+    const directUrl = buildDirectUsernameInviteUrl('https://talk2tm.onrender.com/', '@joaomanuel', 'TM234567');
+    assert(
+      directUrl === 'https://talk2tm.onrender.com/?u=%40joaomanuel&ref=TM234567',
+      'buildDirectUsernameInviteUrl deve construir URL canónica com u=@username e ref'
+    );
+    savePendingInviteUsername('@anasilva');
+    assert(getPendingInviteUsername() === 'anasilva', 'Pending invite username deve persistir normalizado');
+    clearPendingInviteUsername();
+    assert(getPendingInviteUsername() === null, 'clearPendingInviteUsername deve limpar estado pendente');
+
+    // 6. Firestore Rules & Indexes para userPrivacy e publicDirectory
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert(
+      rulesSrc.includes('match /userPrivacy/{uid}') &&
+        rulesSrc.includes('match /publicDirectory/{uid}') &&
+        !rulesSrc.slice(rulesSrc.indexOf('match /publicDirectory/{uid}')).includes('phoneHash') &&
+        rulesSrc.includes('data.showPhoto is bool'),
+      'firestore.rules deve proteger userPrivacy (dono-apenas) e publicDirectory (apenas public/active e sem PII)'
+    );
+    const indexesJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firestore.indexes.json'), 'utf8'));
+    const hasPublicDirIdx = Array.isArray(indexesJson.indexes) &&
+      indexesJson.indexes.some(
+        (idx: { collectionGroup?: string; fields?: Array<{ fieldPath: string }> }) =>
+          idx.collectionGroup === 'publicDirectory' &&
+          idx.fields?.map((f) => f.fieldPath).join(',') === 'active,visibility,updatedAt'
+      );
+    assert(hasPublicDirIdx, 'firestore.indexes.json deve conter o índice composto active,visibility,updatedAt de publicDirectory');
+
+    // 7. Neutralidade anti-enumeração e UI sem vazar cache Dating no Explorar Pessoas
+    const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
+    const fnUserInvite = fsSrc.slice(fsSrc.indexOf('export async function sendConversationInviteByUsername'));
+    assert(
+      fnUserInvite.includes("err?.code === 'permission-denied'") &&
+        fnUserInvite.includes("t('err.usernameNotFound')") &&
+        fnUserInvite.includes("directoryEntry.visibility === 'private'"),
+      'sendConversationInviteByUsername deve devolver err.usernameNotFound neutro para permission-denied ou visibility=private'
+    );
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const modalSlice = domSrc.slice(
+      domSrc.indexOf('function buildPublicProfileModal'),
+      domSrc.indexOf('async function renderExploreSection')
+    );
+    assert(
+      !modalSlice.includes('getCachedCandidatePhotoUrl') &&
+        !modalSlice.includes('datingProfiles') &&
+        domSrc.includes('ttm-explore-card') &&
+        domSrc.includes('is-neutral-monogram'),
+      'Modal Ver perfil de Explorar Pessoas nunca deve ler cache de fotos Dating e deve renderizar monograma neutro por predefinição'
+    );
+
+    const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    assert(
+      idSrc.includes("doc(db, 'publicDirectory', uid)") &&
+        idSrc.includes("doc(db, 'userPrivacy', uid)") &&
+        idSrc.includes('clearLocalCachedUserPrivacy(uid)'),
+      'Hard Delete em src/identity.ts deve remover publicDirectory, userPrivacy e cache local de privacidade'
     );
   });
 

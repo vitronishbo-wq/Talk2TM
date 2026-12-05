@@ -486,15 +486,26 @@ service cloud.firestore {
                        isAccountDeletionInProgress(request.auth.uid);
     }
 
-    // 2c. usernames/{usernameLower} — Unicidade de nome de utilizador sem listagem pública
+    // 2c. usernames/{usernameLower} — Unicidade de nome de utilizador com respeito à privacidade (privado bloqueia consulta externa)
+    function isValidAccountVisibility(v) {
+      return v in ['public', 'username', 'private'];
+    }
+
     match /usernames/{usernameLower} {
-      allow get: if isAuthenticated() && usernameLower is string && usernameLower.matches('^[a-z0-9._]{3,30}$');
+      allow get: if isAuthenticated() &&
+                    usernameLower is string &&
+                    usernameLower.matches('^[a-z0-9._]{3,30}$') &&
+                    (
+                      resource == null ||
+                      resource.data.uid == request.auth.uid ||
+                      resource.data.get('visibility', 'public') != 'private'
+                    );
       allow list: if false;
       allow create: if isAuthenticated() &&
                        usernameLower is string &&
                        usernameLower.matches('^[a-z0-9._]{3,30}$') &&
                        request.resource.data.keys().hasAll(['usernameLower', 'username', 'uid', 'talk2tmId', 'createdAt']) &&
-                       request.resource.data.keys().hasOnly(['usernameLower', 'username', 'uid', 'talk2tmId', 'createdAt']) &&
+                       request.resource.data.keys().hasOnly(['usernameLower', 'username', 'uid', 'talk2tmId', 'visibility', 'createdAt']) &&
                        request.resource.data.usernameLower == usernameLower &&
                        request.resource.data.username is string &&
                        request.resource.data.username.size() >= 3 &&
@@ -502,17 +513,113 @@ service cloud.firestore {
                        request.resource.data.username.lower() == usernameLower &&
                        request.resource.data.uid == request.auth.uid &&
                        isValidTalk2tmId(request.resource.data.talk2tmId) &&
+                       (!('visibility' in request.resource.data) || isValidAccountVisibility(request.resource.data.visibility)) &&
                        request.resource.data.createdAt is string &&
                        request.resource.data.createdAt.size() >= 1 &&
                        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
                        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.talk2tmId == request.resource.data.talk2tmId;
-      allow update: if false;
+      allow update: if isAuthenticated() &&
+                       usernameLower is string &&
+                       usernameLower.matches('^[a-z0-9._]{3,30}$') &&
+                       resource != null &&
+                       resource.data.uid == request.auth.uid &&
+                       isCallerNotDeleting() &&
+                       request.resource.data.usernameLower == resource.data.usernameLower &&
+                       request.resource.data.username == resource.data.username &&
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.talk2tmId == resource.data.talk2tmId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visibility']) &&
+                       isValidAccountVisibility(request.resource.data.visibility);
       allow delete: if isAuthenticated() &&
                        usernameLower is string &&
                        usernameLower.matches('^[a-z0-9._]{3,30}$') &&
                        resource != null &&
                        resource.data.uid == request.auth.uid &&
                        isAccountDeletionInProgress(request.auth.uid);
+    }
+
+    // 2e. userPrivacy/{uid} — Preferências privadas de visibilidade e autorizações explícitas de divulgação
+    function isValidUserPrivacyData(data, uid) {
+      return data.keys().hasAll(['uid', 'visibility', 'showUsername', 'showPhoto', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'visibility', 'showUsername', 'showPhoto', 'publicNote', 'updatedAt']) &&
+             data.uid == uid &&
+             isValidAccountVisibility(data.visibility) &&
+             (!isProtectedLegacyUid(uid) || data.visibility == 'private') &&
+             data.showUsername is bool &&
+             data.showPhoto is bool &&
+             (!('publicNote' in data) || data.publicNote == null || (data.publicNote is string && data.publicNote.size() <= 100)) &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 1 &&
+             data.updatedAt.size() <= 64;
+    }
+
+    match /userPrivacy/{uid} {
+      allow get: if isUser(uid) && isValidId(uid);
+      allow list: if false;
+      allow create, update: if isUser(uid) &&
+                               isValidId(uid) &&
+                               isCallerNotDeleting() &&
+                               isValidUserPrivacyData(request.resource.data, uid);
+      allow delete: if isUser(uid) &&
+                       isValidId(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       isAccountDeletionInProgress(uid);
+    }
+
+    // 2f. publicDirectory/{uid} — Directório Explorar Pessoas sem PII (apenas campos autorizados)
+    function isValidPublicDirectoryData(data, uid) {
+      return data.keys().hasAll(['uid', 'talk2tmId', 'displayName', 'visibility', 'active', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'uid', 'talk2tmId', 'displayName', 'username',
+               'photoUrl', 'publicNote', 'visibility', 'active', 'updatedAt'
+             ]) &&
+             data.uid == uid &&
+             isValidTalk2tmId(data.talk2tmId) &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 30 &&
+             (!('username' in data) || (
+               data.username is string &&
+               data.username.size() >= 3 &&
+               data.username.size() <= 30
+             )) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (
+               data.photoUrl is string &&
+               data.photoUrl.size() >= 12 &&
+               data.photoUrl.size() <= 700 &&
+               data.photoUrl.matches('^https://.*')
+             )) &&
+             (!('publicNote' in data) || data.publicNote == null || (
+               data.publicNote is string &&
+               data.publicNote.size() <= 100
+             )) &&
+             data.visibility == 'public' &&
+             data.active == true &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 1 &&
+             data.updatedAt.size() <= 64;
+    }
+
+    match /publicDirectory/{uid} {
+      allow get: if isAuthenticated() && isValidId(uid);
+      allow list: if isAuthenticated() &&
+                     isCallerActive() &&
+                     resource.data.active == true &&
+                     resource.data.visibility == 'public';
+      allow create, update: if isUser(uid) &&
+                               isValidId(uid) &&
+                               !isProtectedLegacyUid(uid) &&
+                               isCallerActive() &&
+                               isValidPublicDirectoryData(request.resource.data, uid) &&
+                               isValidActiveProfileForUser(
+                                 request.resource.data.talk2tmId,
+                                 uid,
+                                 request.resource.data.displayName
+                               );
+      allow delete: if isUser(uid) &&
+                       isValidId(uid) &&
+                       !isProtectedLegacyUid(uid);
     }
 
     // 2d. loginDirectory/{lookupId} — Índice cego cifrado para login em novos aparelhos (listagem bloqueada)

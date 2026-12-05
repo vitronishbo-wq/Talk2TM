@@ -199,12 +199,47 @@
           "type": "string",
           "pattern": "^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$"
         },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "username", "private"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["usernameLower", "username", "uid", "talk2tmId", "createdAt"]
+    },
+    "UserPrivacySettings": {
+      "title": "UserPrivacySettings",
+      "description": "Preferências privadas de visibilidade (público, username, privado) e autorizações explícitas de divulgação.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public", "username", "private"] },
+        "showUsername": { "type": "boolean" },
+        "showPhoto": { "type": "boolean" },
+        "publicNote": { "type": ["string", "null"], "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "visibility", "showUsername", "showPhoto", "updatedAt"]
+    },
+    "PublicDirectoryEntry": {
+      "title": "PublicDirectoryEntry",
+      "description": "Entrada opcional sem PII no directório Explorar Pessoas contendo exclusivamente dados autorizados pelo utilizador.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "talk2tmId": { "type": "string", "pattern": "^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "photoUrl": { "type": ["string", "null"], "maxLength": 700 },
+        "publicNote": { "type": ["string", "null"], "maxLength": 100 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "talk2tmId", "displayName", "visibility", "active", "updatedAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -607,7 +642,15 @@
     },
     "/usernames/{usernameLower}": {
       "schema": "UsernameDirectoryEntry",
-      "description": "Índice único de nomes de utilizador sem listagem pública."
+      "description": "Índice único de nomes de utilizador sem listagem pública e com respeito ao nível de privacidade."
+    },
+    "/userPrivacy/{uid}": {
+      "schema": "UserPrivacySettings",
+      "description": "Preferências privadas de visibilidade e divulgação autorizada pelo utilizador."
+    },
+    "/publicDirectory/{uid}": {
+      "schema": "PublicDirectoryEntry",
+      "description": "Directório opt-in sem PII para Explorar Pessoas (apenas perfis públicos ativos)."
     },
     "/conversations/{conversationId}": {
       "schema": "Conversation",

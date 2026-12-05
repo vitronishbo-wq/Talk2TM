@@ -2750,6 +2750,151 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertSucceeds(deleteDoc(doc(ldDbA, 'loginDirectory', lookupA)));
     });
 
+    await testCase('26. userPrivacy, publicDirectory e usernames: privacidade em 3 níveis, zero PII e limpeza Hard Delete', async () => {
+      const pUidA = 'uid_priv_alpha_1';
+      const pUidB = 'uid_priv_beta_2';
+      const pDbA = testEnv.authenticatedContext(pUidA, { email: 'priv_a@exemplo.com' }).firestore();
+      const pDbB = testEnv.authenticatedContext(pUidB, { email: 'priv_b@exemplo.com' }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users', pUidA), {
+          uid: pUidA,
+          talk2tmId: 'TM-PVA1-1111',
+          phoneHash: 'c'.repeat(64),
+          phoneMasked: '+244 ••• 111',
+          displayName: 'JoaoManuel',
+          username: 'joaomanuel',
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'userProfiles', 'TM-PVA1-1111'), {
+          talk2tmId: 'TM-PVA1-1111',
+          uid: pUidA,
+          displayName: 'JoaoManuel',
+          username: 'joaomanuel',
+          active: true,
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'users', pUidB), {
+          uid: pUidB,
+          talk2tmId: 'TM-PVB2-2222',
+          phoneHash: 'd'.repeat(64),
+          phoneMasked: '+244 ••• 222',
+          displayName: 'AnaSilva',
+          username: 'anasilva',
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'userProfiles', 'TM-PVB2-2222'), {
+          talk2tmId: 'TM-PVB2-2222',
+          uid: pUidB,
+          displayName: 'AnaSilva',
+          username: 'anasilva',
+          active: true,
+          createdAt: nowIso,
+        });
+      });
+
+      // 1. userPrivacy: apenas o próprio utilizador lê/escreve; listagem bloqueada; terceiro recusado
+      await assertSucceeds(
+        setDoc(doc(pDbA, 'userPrivacy', pUidA), {
+          uid: pUidA,
+          visibility: 'public',
+          showUsername: true,
+          showPhoto: false,
+          publicNote: 'Disponível para conversar',
+          updatedAt: nowIso,
+        })
+      );
+      await assertSucceeds(getDoc(doc(pDbA, 'userPrivacy', pUidA)));
+      await assertFails(getDoc(doc(pDbB, 'userPrivacy', pUidA)));
+      await assertFails(getDocs(query(collection(pDbA, 'userPrivacy'), limit(5))));
+      await assertFails(
+        setDoc(doc(pDbB, 'userPrivacy', pUidA), {
+          uid: pUidA,
+          visibility: 'private',
+          showUsername: false,
+          showPhoto: false,
+          updatedAt: nowIso,
+        })
+      );
+
+      // 2. publicDirectory: apenas o dono publica sem PII e outro utilizador autenticado lista apenas public/active
+      await assertSucceeds(
+        setDoc(doc(pDbA, 'publicDirectory', pUidA), {
+          uid: pUidA,
+          talk2tmId: 'TM-PVA1-1111',
+          displayName: 'JoaoManuel',
+          username: 'joaomanuel',
+          photoUrl: null,
+          publicNote: 'Disponível para conversar',
+          visibility: 'public',
+          active: true,
+          updatedAt: nowIso,
+        })
+      );
+      // Bloqueia foto Base64 ou campos extras no publicDirectory
+      await assertFails(
+        setDoc(doc(pDbA, 'publicDirectory', pUidA), {
+          uid: pUidA,
+          talk2tmId: 'TM-PVA1-1111',
+          displayName: 'JoaoManuel',
+          photoUrl: 'data:image/webp;base64,AAAA',
+          visibility: 'public',
+          active: true,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(getDocs(query(collection(unauthDb, 'publicDirectory'), limit(5))));
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(pDbB, 'publicDirectory'),
+            where('active', '==', true),
+            where('visibility', '==', 'public'),
+            orderBy('updatedAt', 'desc'),
+            limit(10)
+          )
+        )
+      );
+
+      // 3. usernames/{usernameLower}: private bloqueia consulta de terceiros, mantendo acesso ao dono
+      await assertSucceeds(
+        setDoc(doc(pDbA, 'usernames', 'joaomanuel'), {
+          usernameLower: 'joaomanuel',
+          username: 'joaomanuel',
+          uid: pUidA,
+          talk2tmId: 'TM-PVA1-1111',
+          visibility: 'public',
+          createdAt: nowIso,
+        })
+      );
+      await assertSucceeds(getDoc(doc(pDbB, 'usernames', 'joaomanuel')));
+      await assertSucceeds(
+        updateDoc(doc(pDbA, 'usernames', 'joaomanuel'), {
+          visibility: 'private',
+        })
+      );
+      await assertFails(getDoc(doc(pDbB, 'usernames', 'joaomanuel')));
+      await assertSucceeds(getDoc(doc(pDbA, 'usernames', 'joaomanuel')));
+      await assertFails(
+        updateDoc(doc(pDbB, 'usernames', 'joaomanuel'), {
+          visibility: 'public',
+        })
+      );
+
+      // 4. Hard Delete remove publicDirectory e exige accountStatus=='deleting' para userPrivacy
+      await assertSucceeds(deleteDoc(doc(pDbA, 'publicDirectory', pUidA)));
+      await assertFails(deleteDoc(doc(pDbA, 'userPrivacy', pUidA)));
+      await assertSucceeds(
+        updateDoc(doc(pDbA, 'users', pUidA), {
+          accountStatus: 'deleting',
+          deletionRequestedAt: nowIso,
+        })
+      );
+      await assertSucceeds(deleteDoc(doc(pDbA, 'userPrivacy', pUidA)));
+    });
+
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);
   } finally {
     await testEnv.cleanup();

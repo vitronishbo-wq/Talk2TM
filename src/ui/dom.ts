@@ -1,4 +1,5 @@
 import {
+  AccountVisibilityLevel,
   ConnectionState,
   Conversation,
   ConversationInvite,
@@ -11,12 +12,15 @@ import {
   DatingProfileInput,
   Message,
   PendingPhotoUploadRecord,
+  PublicDirectoryEntry,
   ReferralMetricsSummary,
   ReportReason,
   ReportSourceType,
   Room,
+  UserPrivacySettings,
   UserSession,
 } from '../types';
+import { PUBLIC_NOTE_MAX_LENGTH } from '../privacy';
 import type { StorageAvailabilityResult } from '../media/photo';
 import {
   getCachedCandidatePhotoUrl,
@@ -94,7 +98,16 @@ export interface UIEvents {
     newPin: string;
   }) => Promise<void>;
   onChangeLocalPin?: (currentPin: string, newPin: string) => Promise<void>;
-  onSendInvite?: (targetPhone: string) => Promise<string | void>;
+  onSendInvite?: (target: string | { mode: 'phone' | 'username'; value: string }) => Promise<string | void>;
+  onInviteDirectoryPerson?: (person: PublicDirectoryEntry) => Promise<void>;
+  onLoadPublicDirectory?: (cursorUpdatedAt?: string) => Promise<{
+    entries: PublicDirectoryEntry[];
+    hasMore: boolean;
+    nextCursorUpdatedAt?: string;
+  }>;
+  onLoadAccountPrivacy?: () => Promise<UserPrivacySettings>;
+  onSaveAccountPrivacy?: (privacy: Partial<UserPrivacySettings>) => Promise<UserPrivacySettings>;
+  onDismissPendingDirectInvite?: () => void;
   onAcceptInvite?: (invite: ConversationInvite) => Promise<void>;
   onDeclineInvite?: (inviteId: string) => Promise<void>;
   onCancelInvite?: (inviteId: string) => Promise<void>;
@@ -201,7 +214,11 @@ export class ChatUI {
   private landingBullet3El!: HTMLElement;
   private landingCtaBtnEl!: HTMLButtonElement;
   private landingSecondaryBtnEl!: HTMLButtonElement;
-  private activeReferralInvite: { code: string; referrerDisplayName?: string } | null = null;
+  private activeReferralInvite: {
+    code?: string;
+    referrerDisplayName?: string;
+    targetUsername?: string;
+  } | null = null;
 
   // Tela de Cadastro Único (User + Tel +244 + E-mail + PIN local >= 6 dígitos) + Ativação por Link
   private onboardingViewEl!: HTMLElement;
@@ -300,12 +317,77 @@ export class ChatUI {
   private connectRefStatsEl!: HTMLElement;
   private connectRefWhatsappLinkEl!: HTMLAnchorElement;
   private connectRefCopyBtnEl!: HTMLButtonElement;
+  private directLinkBoxEl!: HTMLElement;
+  private directLinkLabelEl!: HTMLElement;
+  private directLinkUrlEl!: HTMLElement;
+  private directLinkCopyBtnEl!: HTMLButtonElement;
+  private directProfileUrl: string | null = null;
   private lastReferralSummary: ReferralMetricsSummary | null = null;
+  private exploreTitleEl!: HTMLElement;
+  private exploreSubtitleEl!: HTMLElement;
+  private exploreRefreshBtnEl!: HTMLButtonElement;
+  private publicDirListEl!: HTMLElement;
+  private publicDirLoadMoreBtnEl!: HTMLButtonElement;
+  private publicDirEntries: PublicDirectoryEntry[] = [];
+  private publicDirHasMore = false;
+  private publicDirNextCursor?: string;
+  private publicDirLoading = false;
   private connectInviteTitleEl!: HTMLElement;
+  private pendingDirectInviteBannerEl!: HTMLElement;
+  private pendingDirectInviteTextEl!: HTMLElement;
+  private pendingDirectInviteBtnEl!: HTMLButtonElement;
+  private pendingDirectInviteDismissBtnEl!: HTMLButtonElement;
+  private pendingDirectInviteUsername: string | null = null;
+  private inviteMode: 'username' | 'phone' = 'username';
+  private inviteModeUsernameBtnEl!: HTMLButtonElement;
+  private inviteModePhoneBtnEl!: HTMLButtonElement;
+  private connectUsernameWrapEl!: HTMLElement;
+  private connectUsernameInputEl!: HTMLInputElement;
+  private connectUsernameHintEl!: HTMLElement;
+  private connectPhoneWrapEl!: HTMLElement;
   private connectTargetField!: PhoneInputField;
   private connectTargetPreviewEl!: HTMLElement;
   private connectInviteBtn!: HTMLButtonElement;
   private connectFeedbackEl!: HTMLElement;
+  private privacyCardEl!: HTMLElement;
+  private privacyCardTitleEl!: HTMLElement;
+  private privacyCardDescEl!: HTMLElement;
+  private privacyLegacyHintEl!: HTMLElement;
+  private privacyVisibilityRadios: Record<AccountVisibilityLevel, HTMLInputElement> = {} as Record<
+    AccountVisibilityLevel,
+    HTMLInputElement
+  >;
+  private privacyOptionTitles: Record<AccountVisibilityLevel, HTMLElement> = {} as Record<
+    AccountVisibilityLevel,
+    HTMLElement
+  >;
+  private privacyOptionDescs: Record<AccountVisibilityLevel, HTMLElement> = {} as Record<
+    AccountVisibilityLevel,
+    HTMLElement
+  >;
+  private privacyDisclosureTitleEl!: HTMLElement;
+  private privacyShowUsernameCheckEl!: HTMLInputElement;
+  private privacyShowUsernameTextEl!: HTMLElement;
+  private privacyShowPhotoCheckEl!: HTMLInputElement;
+  private privacyShowPhotoTextEl!: HTMLElement;
+  private privacyNoteLabelEl!: HTMLElement;
+  private privacyNoteInputEl!: HTMLInputElement;
+  private privacySaveBtnEl!: HTMLButtonElement;
+  private privacyFeedbackEl!: HTMLElement;
+  private currentPrivacyState: UserPrivacySettings | null = null;
+  private publicProfileModalEl!: HTMLElement;
+  private publicProfileAvatarSlotEl!: HTMLElement;
+  private publicProfileNameEl!: HTMLElement;
+  private publicProfileUsernameEl!: HTMLElement;
+  private publicProfileNoteWrapEl!: HTMLElement;
+  private publicProfileNoteLabelEl!: HTMLElement;
+  private publicProfileNoteEl!: HTMLElement;
+  private publicProfileHintEl!: HTMLElement;
+  private publicProfilePrimaryBtnEl!: HTMLButtonElement;
+  private publicProfileReportBtnEl!: HTMLButtonElement;
+  private publicProfileBlockBtnEl!: HTMLButtonElement;
+  private publicProfileCloseBtnEl!: HTMLButtonElement;
+  private activePublicProfileEntry: PublicDirectoryEntry | null = null;
   private connectIncomingTitleEl!: HTMLElement;
   private incomingInvitesListEl!: HTMLElement;
   private connectOutgoingTitleEl!: HTMLElement;
@@ -572,6 +654,7 @@ export class ChatUI {
     this.buildShareSheetModal();
     this.buildBlockedDoneModal();
     this.buildAccountPickerModal();
+    this.buildPublicProfileModal();
 
     this.mainEl.appendChild(this.passViewEl);
     this.mainEl.appendChild(this.landingViewEl);
@@ -585,6 +668,7 @@ export class ChatUI {
     this.appWrapper.appendChild(this.shareSheetModalEl);
     this.appWrapper.appendChild(this.blockedDoneModalEl);
     this.appWrapper.appendChild(this.accountPickerModalEl);
+    this.appWrapper.appendChild(this.publicProfileModalEl);
 
     this.container.appendChild(this.appWrapper);
 
@@ -1732,7 +1816,53 @@ export class ChatUI {
     selfCard.appendChild(this.connectPinPanelEl);
     selfCard.appendChild(this.connectDeletePanelEl);
 
-    // Cartão 2: Procurar contacto por telefone exato e convidar
+    // Cartão 1.6: Explorar Pessoas (apenas contas públicas com consentimento explícito)
+    const exploreCard = document.createElement('div');
+    exploreCard.className = 'ttm-connect-card ttm-explore-card';
+
+    const exploreHead = document.createElement('div');
+    exploreHead.className = 'ttm-explore-head';
+
+    this.exploreTitleEl = document.createElement('div');
+    this.exploreTitleEl.className = 'ttm-explore-title';
+    this.exploreTitleEl.textContent = t('explore.title');
+
+    this.exploreRefreshBtnEl = document.createElement('button');
+    this.exploreRefreshBtnEl.type = 'button';
+    this.exploreRefreshBtnEl.className = 'ttm-explore-refresh-btn';
+    this.exploreRefreshBtnEl.title = t('explore.refreshAria');
+    this.exploreRefreshBtnEl.setAttribute('aria-label', t('explore.refreshAria'));
+    this.exploreRefreshBtnEl.innerHTML =
+      '<svg class="ttm-explore-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+    this.exploreRefreshBtnEl.addEventListener('click', () => {
+      void this.refreshPublicDirectory();
+    });
+
+    exploreHead.appendChild(this.exploreTitleEl);
+    exploreHead.appendChild(this.exploreRefreshBtnEl);
+
+    this.exploreSubtitleEl = document.createElement('div');
+    this.exploreSubtitleEl.className = 'ttm-explore-subtitle';
+    this.exploreSubtitleEl.textContent = t('explore.subtitle');
+
+    this.publicDirListEl = document.createElement('div');
+    this.publicDirListEl.className = 'ttm-explore-list';
+
+    this.publicDirLoadMoreBtnEl = document.createElement('button');
+    this.publicDirLoadMoreBtnEl.type = 'button';
+    this.publicDirLoadMoreBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-explore-more-btn';
+    this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
+    this.publicDirLoadMoreBtnEl.style.display = 'none';
+    this.publicDirLoadMoreBtnEl.addEventListener('click', () => {
+      void this.loadMorePublicDirectory();
+    });
+
+    exploreCard.appendChild(exploreHead);
+    exploreCard.appendChild(this.exploreSubtitleEl);
+    exploreCard.appendChild(this.publicDirListEl);
+    exploreCard.appendChild(this.publicDirLoadMoreBtnEl);
+
+    // Cartão 2: Procurar e convidar contacto (@utilizador ou telefone exato)
     const inviteCard = document.createElement('div');
     inviteCard.className = 'ttm-connect-card';
 
@@ -1741,11 +1871,89 @@ export class ChatUI {
     inviteTitle.textContent = t('connect.inviteTitle');
     this.connectInviteTitleEl = inviteTitle;
 
+    // Faixa opcional para convite direto vindo de ?u=@username
+    this.pendingDirectInviteBannerEl = document.createElement('div');
+    this.pendingDirectInviteBannerEl.className = 'ttm-pending-direct-banner';
+    this.pendingDirectInviteBannerEl.style.display = 'none';
+
+    this.pendingDirectInviteTextEl = document.createElement('span');
+    this.pendingDirectInviteTextEl.className = 'ttm-pending-direct-text';
+
+    const pendingDirectActions = document.createElement('div');
+    pendingDirectActions.className = 'ttm-pending-direct-actions';
+
+    this.pendingDirectInviteBtnEl = document.createElement('button');
+    this.pendingDirectInviteBtnEl.type = 'button';
+    this.pendingDirectInviteBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
+    this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
+    this.pendingDirectInviteBtnEl.addEventListener('click', () => {
+      if (!this.pendingDirectInviteUsername) return;
+      void this.submitDirectUsernameInvite(this.pendingDirectInviteUsername);
+    });
+
+    this.pendingDirectInviteDismissBtnEl = document.createElement('button');
+    this.pendingDirectInviteDismissBtnEl.type = 'button';
+    this.pendingDirectInviteDismissBtnEl.className = 'ttm-btn-mini';
+    this.pendingDirectInviteDismissBtnEl.textContent = '×';
+    this.pendingDirectInviteDismissBtnEl.setAttribute('aria-label', t('common.close'));
+    this.pendingDirectInviteDismissBtnEl.addEventListener('click', () => {
+      this.setPendingDirectInviteUsername(null);
+      this.events.onDismissPendingDirectInvite?.();
+    });
+
+    pendingDirectActions.appendChild(this.pendingDirectInviteBtnEl);
+    pendingDirectActions.appendChild(this.pendingDirectInviteDismissBtnEl);
+    this.pendingDirectInviteBannerEl.appendChild(this.pendingDirectInviteTextEl);
+    this.pendingDirectInviteBannerEl.appendChild(pendingDirectActions);
+
+    const inviteModeTabs = document.createElement('div');
+    inviteModeTabs.className = 'ttm-segmented-tabs';
+
+    this.inviteModeUsernameBtnEl = document.createElement('button');
+    this.inviteModeUsernameBtnEl.type = 'button';
+    this.inviteModeUsernameBtnEl.className = 'ttm-segmented-btn is-active';
+    this.inviteModeUsernameBtnEl.textContent = t('connect.inviteModeUsername');
+    this.inviteModeUsernameBtnEl.addEventListener('click', () => {
+      this.setInviteSearchMode('username');
+    });
+
+    this.inviteModePhoneBtnEl = document.createElement('button');
+    this.inviteModePhoneBtnEl.type = 'button';
+    this.inviteModePhoneBtnEl.className = 'ttm-segmented-btn';
+    this.inviteModePhoneBtnEl.textContent = t('connect.inviteModePhone');
+    this.inviteModePhoneBtnEl.addEventListener('click', () => {
+      this.setInviteSearchMode('phone');
+    });
+
+    inviteModeTabs.appendChild(this.inviteModeUsernameBtnEl);
+    inviteModeTabs.appendChild(this.inviteModePhoneBtnEl);
+
     const inviteForm = document.createElement('form');
     inviteForm.className = 'ttm-connect-form';
 
+    this.connectUsernameWrapEl = document.createElement('div');
+    this.connectUsernameWrapEl.className = 'ttm-connect-mode-wrap';
+
+    this.connectUsernameInputEl = document.createElement('input');
+    this.connectUsernameInputEl.type = 'text';
+    this.connectUsernameInputEl.className = 'ttm-connect-input ttm-connect-input-username';
+    this.connectUsernameInputEl.placeholder = t('connect.inviteUsernamePlaceholder');
+    this.connectUsernameInputEl.maxLength = 26;
+    this.connectUsernameInputEl.autocapitalize = 'none';
+    this.connectUsernameInputEl.autocomplete = 'off';
+    this.connectUsernameWrapEl.appendChild(this.connectUsernameInputEl);
+
+    this.connectUsernameHintEl = document.createElement('div');
+    this.connectUsernameHintEl.className = 'ttm-field-hint';
+    this.connectUsernameHintEl.textContent = t('connect.inviteUsernameHint');
+
+    this.connectPhoneWrapEl = document.createElement('div');
+    this.connectPhoneWrapEl.className = 'ttm-connect-mode-wrap';
+    this.connectPhoneWrapEl.style.display = 'none';
+
     this.connectTargetPreviewEl = document.createElement('div');
     this.connectTargetPreviewEl.className = 'ttm-field-hint';
+    this.connectTargetPreviewEl.style.display = 'none';
 
     this.connectTargetField = createPhoneInputField({
       variant: 'compact',
@@ -1762,6 +1970,7 @@ export class ChatUI {
       this.connectTargetPreviewEl,
       'connect'
     );
+    this.connectPhoneWrapEl.appendChild(this.connectTargetField.wrapper);
 
     this.connectInviteBtn = document.createElement('button');
     this.connectInviteBtn.type = 'submit';
@@ -1773,6 +1982,28 @@ export class ChatUI {
 
     inviteForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!this.events.onSendInvite) return;
+      if (this.inviteMode === 'username') {
+        const rawUser = this.connectUsernameInputEl.value.trim();
+        if (!rawUser || rawUser === '@') {
+          this.showConnectFeedback(t('connect.inviteEnterUsername'), true);
+          return;
+        }
+        this.connectInviteBtn.disabled = true;
+        this.connectInviteBtn.textContent = t('connect.invitingBtn');
+        this.showConnectFeedback('');
+        try {
+          await this.events.onSendInvite({ mode: 'username', value: rawUser });
+          this.connectUsernameInputEl.value = '';
+        } catch (err: any) {
+          this.showConnectFeedback(this.extractReadableError(err), true);
+        } finally {
+          this.connectInviteBtn.disabled = false;
+          this.connectInviteBtn.textContent = t('connect.inviteBtn');
+        }
+        return;
+      }
+
       const rawPhone = this.connectTargetField.getValue();
       if (!rawPhone) {
         this.showConnectFeedback(t('connect.inviteEnterPhone'), true);
@@ -1783,12 +2014,11 @@ export class ChatUI {
         this.showConnectFeedback(phoneCheck.error || t('onboarding.errPhoneInvalid'), true);
         return;
       }
-      if (!this.events.onSendInvite) return;
       this.connectInviteBtn.disabled = true;
       this.connectInviteBtn.textContent = t('connect.invitingBtn');
       this.showConnectFeedback('');
       try {
-        await this.events.onSendInvite(phoneCheck.e164);
+        await this.events.onSendInvite({ mode: 'phone', value: phoneCheck.e164 });
         this.connectTargetField.reset();
       } catch (err: any) {
         this.showConnectFeedback(this.extractReadableError(err), true);
@@ -1798,10 +2028,14 @@ export class ChatUI {
       }
     });
 
-    inviteForm.appendChild(this.connectTargetField.wrapper);
+    inviteForm.appendChild(this.connectUsernameWrapEl);
+    inviteForm.appendChild(this.connectPhoneWrapEl);
     inviteForm.appendChild(this.connectInviteBtn);
     inviteCard.appendChild(inviteTitle);
+    inviteCard.appendChild(this.pendingDirectInviteBannerEl);
+    inviteCard.appendChild(inviteModeTabs);
     inviteCard.appendChild(inviteForm);
+    inviteCard.appendChild(this.connectUsernameHintEl);
     inviteCard.appendChild(this.connectTargetPreviewEl);
     inviteCard.appendChild(this.connectFeedbackEl);
 
@@ -1913,11 +2147,202 @@ export class ChatUI {
     refActionsRow.appendChild(this.connectRefWhatsappLinkEl);
     refActionsRow.appendChild(this.connectRefCopyBtnEl);
 
+    this.directLinkBoxEl = document.createElement('div');
+    this.directLinkBoxEl.className = 'ttm-direct-link-box';
+    this.directLinkBoxEl.style.display = 'none';
+
+    this.directLinkLabelEl = document.createElement('div');
+    this.directLinkLabelEl.className = 'ttm-direct-link-label';
+    this.directLinkLabelEl.textContent = t('privacy.directLinkLabel');
+
+    this.directLinkUrlEl = document.createElement('div');
+    this.directLinkUrlEl.className = 'ttm-referral-url';
+    this.directLinkUrlEl.textContent = '—';
+
+    this.directLinkCopyBtnEl = document.createElement('button');
+    this.directLinkCopyBtnEl.type = 'button';
+    this.directLinkCopyBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.directLinkCopyBtnEl.textContent = t('privacy.copyDirectLinkBtn');
+    this.directLinkCopyBtnEl.addEventListener('click', async () => {
+      if (!this.directProfileUrl) return;
+      await navigator.clipboard?.writeText(this.directProfileUrl).catch(() => {});
+      this.showTemporaryNotice(t('privacy.directLinkCopied'));
+    });
+
+    this.directLinkBoxEl.appendChild(this.directLinkLabelEl);
+    this.directLinkBoxEl.appendChild(this.directLinkUrlEl);
+    this.directLinkBoxEl.appendChild(this.directLinkCopyBtnEl);
+
     refCard.appendChild(this.connectRefTitleEl);
     refCard.appendChild(this.connectRefDescEl);
     refCard.appendChild(this.connectRefUrlEl);
     refCard.appendChild(this.connectRefStatsEl);
     refCard.appendChild(refActionsRow);
+    refCard.appendChild(this.directLinkBoxEl);
+
+    // Cartão 1.7: Privacidade Configurável (3 níveis + consentimento explícito de campos)
+    this.privacyCardEl = document.createElement('div');
+    this.privacyCardEl.className = 'ttm-connect-card ttm-privacy-card';
+
+    this.privacyCardTitleEl = document.createElement('div');
+    this.privacyCardTitleEl.className = 'ttm-connect-section-title';
+    this.privacyCardTitleEl.textContent = t('privacy.cardTitle');
+
+    this.privacyCardDescEl = document.createElement('div');
+    this.privacyCardDescEl.className = 'ttm-field-hint';
+    this.privacyCardDescEl.textContent = t('privacy.cardDesc');
+
+    this.privacyLegacyHintEl = document.createElement('div');
+    this.privacyLegacyHintEl.className = 'ttm-field-hint ttm-privacy-legacy-hint';
+    this.privacyLegacyHintEl.textContent = t('privacy.legacyLockedHint');
+    this.privacyLegacyHintEl.style.display = 'none';
+
+    const privacyForm = document.createElement('form');
+    privacyForm.className = 'ttm-privacy-form';
+
+    const optionsWrap = document.createElement('div');
+    optionsWrap.className = 'ttm-privacy-options';
+
+    const levels = [
+      { level: 'public' as AccountVisibilityLevel, titleKey: 'privacy.levelPublicTitle', descKey: 'privacy.levelPublicDesc' },
+      {
+        level: 'username' as AccountVisibilityLevel,
+        titleKey: 'privacy.levelUsernameTitle',
+        descKey: 'privacy.levelUsernameDesc',
+      },
+      {
+        level: 'private' as AccountVisibilityLevel,
+        titleKey: 'privacy.levelPrivateTitle',
+        descKey: 'privacy.levelPrivateDesc',
+      },
+    ] as const;
+
+    for (const item of levels) {
+      const optLabel = document.createElement('label');
+      optLabel.className = 'ttm-privacy-option';
+
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'ttm-account-visibility';
+      radio.value = item.level;
+      radio.checked = item.level === 'public';
+      this.privacyVisibilityRadios[item.level] = radio;
+
+      const body = document.createElement('div');
+      body.className = 'ttm-privacy-option-body';
+
+      const optTitle = document.createElement('div');
+      optTitle.className = 'ttm-privacy-option-title';
+      optTitle.textContent = t(item.titleKey);
+      this.privacyOptionTitles[item.level] = optTitle;
+
+      const optDesc = document.createElement('div');
+      optDesc.className = 'ttm-privacy-option-desc';
+      optDesc.textContent = t(item.descKey);
+      this.privacyOptionDescs[item.level] = optDesc;
+
+      body.appendChild(optTitle);
+      body.appendChild(optDesc);
+      optLabel.appendChild(radio);
+      optLabel.appendChild(body);
+      optionsWrap.appendChild(optLabel);
+    }
+
+    this.privacyDisclosureTitleEl = document.createElement('div');
+    this.privacyDisclosureTitleEl.className = 'ttm-privacy-subhead';
+    this.privacyDisclosureTitleEl.textContent = t('privacy.disclosureTitle');
+
+    const disclosureChecks = document.createElement('div');
+    disclosureChecks.className = 'ttm-dating-checks';
+
+    const showUserRow = document.createElement('label');
+    showUserRow.className = 'ttm-dating-check-row';
+    this.privacyShowUsernameCheckEl = document.createElement('input');
+    this.privacyShowUsernameCheckEl.type = 'checkbox';
+    this.privacyShowUsernameCheckEl.checked = true;
+    this.privacyShowUsernameTextEl = document.createElement('span');
+    this.privacyShowUsernameTextEl.textContent = t('privacy.showUsernameLabel');
+    showUserRow.appendChild(this.privacyShowUsernameCheckEl);
+    showUserRow.appendChild(this.privacyShowUsernameTextEl);
+
+    const showPhotoRow = document.createElement('label');
+    showPhotoRow.className = 'ttm-dating-check-row';
+    this.privacyShowPhotoCheckEl = document.createElement('input');
+    this.privacyShowPhotoCheckEl.type = 'checkbox';
+    this.privacyShowPhotoCheckEl.checked = false;
+    this.privacyShowPhotoTextEl = document.createElement('span');
+    this.privacyShowPhotoTextEl.textContent = t('privacy.showPhotoLabel');
+    showPhotoRow.appendChild(this.privacyShowPhotoCheckEl);
+    showPhotoRow.appendChild(this.privacyShowPhotoTextEl);
+
+    disclosureChecks.appendChild(showUserRow);
+    disclosureChecks.appendChild(showPhotoRow);
+
+    const noteGroup = document.createElement('div');
+    noteGroup.className = 'ttm-dating-field';
+
+    this.privacyNoteLabelEl = document.createElement('label');
+    this.privacyNoteLabelEl.className = 'ttm-field-hint';
+    this.privacyNoteLabelEl.textContent = t('privacy.publicNoteLabel');
+
+    this.privacyNoteInputEl = document.createElement('input');
+    this.privacyNoteInputEl.type = 'text';
+    this.privacyNoteInputEl.className = 'ttm-connect-input ttm-privacy-note-input';
+    this.privacyNoteInputEl.maxLength = PUBLIC_NOTE_MAX_LENGTH;
+    this.privacyNoteInputEl.placeholder = t('privacy.publicNotePlaceholder');
+
+    noteGroup.appendChild(this.privacyNoteLabelEl);
+    noteGroup.appendChild(this.privacyNoteInputEl);
+
+    this.privacySaveBtnEl = document.createElement('button');
+    this.privacySaveBtnEl.type = 'submit';
+    this.privacySaveBtnEl.className = 'ttm-btn ttm-btn-primary';
+    this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
+
+    this.privacyFeedbackEl = document.createElement('div');
+    this.privacyFeedbackEl.className = 'ttm-connect-feedback';
+
+    privacyForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!this.events.onSaveAccountPrivacy) return;
+      const selectedVis: AccountVisibilityLevel = this.privacyVisibilityRadios.private.checked
+        ? 'private'
+        : this.privacyVisibilityRadios.username.checked
+          ? 'username'
+          : 'public';
+      this.privacyFeedbackEl.textContent = '';
+      this.privacyFeedbackEl.classList.remove('is-error');
+      this.privacySaveBtnEl.disabled = true;
+      this.privacySaveBtnEl.textContent = t('privacy.savingBtn');
+      try {
+        await this.events.onSaveAccountPrivacy({
+          visibility: selectedVis,
+          showUsername: this.privacyShowUsernameCheckEl.checked,
+          showPhoto: this.privacyShowPhotoCheckEl.checked,
+          publicNote: this.privacyNoteInputEl.value,
+        });
+        this.privacyFeedbackEl.textContent = t('privacy.savedNotice');
+        this.showTemporaryNotice(t('privacy.savedNotice'));
+      } catch (err: any) {
+        this.privacyFeedbackEl.textContent = this.extractReadableError(err);
+        this.privacyFeedbackEl.classList.add('is-error');
+      } finally {
+        this.privacySaveBtnEl.disabled = false;
+        this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
+      }
+    });
+
+    privacyForm.appendChild(optionsWrap);
+    privacyForm.appendChild(this.privacyDisclosureTitleEl);
+    privacyForm.appendChild(disclosureChecks);
+    privacyForm.appendChild(noteGroup);
+    privacyForm.appendChild(this.privacySaveBtnEl);
+    privacyForm.appendChild(this.privacyFeedbackEl);
+
+    this.privacyCardEl.appendChild(this.privacyCardTitleEl);
+    this.privacyCardEl.appendChild(this.privacyCardDescEl);
+    this.privacyCardEl.appendChild(this.privacyLegacyHintEl);
+    this.privacyCardEl.appendChild(privacyForm);
 
     // Cartão 1.8: Contas neste aparelho (troca rápida, adição e remoção local sem apagar da nuvem)
     const devicesCard = document.createElement('div');
@@ -1963,8 +2388,10 @@ export class ChatUI {
     devicesCard.appendChild(this.devicesHintEl);
 
     this.accountSectionEl.appendChild(selfCard);
+    this.accountSectionEl.appendChild(this.privacyCardEl);
     this.accountSectionEl.appendChild(refCard);
     this.accountSectionEl.appendChild(devicesCard);
+    this.conversasSectionEl.appendChild(exploreCard);
     this.conversasSectionEl.appendChild(inviteCard);
     this.conversasSectionEl.appendChild(incomingCard);
     this.conversasSectionEl.appendChild(outgoingCard);
@@ -2098,6 +2525,15 @@ export class ChatUI {
       this.datingPanel.setSubView(dest === 'matches' ? 'matches' : 'discover');
       if (this.currentSession?.talk2tmId) {
         void this.datingPanel.loadForSession(this.currentSession);
+      }
+    } else if (dest === 'account') {
+      const uid = this.currentSession?.userId || '';
+      if (uid && !isProtectedLegacyUid(uid) && this.events.onLoadAccountPrivacy) {
+        void this.events.onLoadAccountPrivacy().then((loaded) => {
+          if (this.currentSession?.userId === uid) {
+            this.updateAccountPrivacyState(loaded);
+          }
+        }).catch(() => {});
       }
     }
   }
@@ -3172,12 +3608,22 @@ export class ChatUI {
     this.closeAccountPickerModal();
     if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
     if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
+    this.closePublicProfileModal();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
     this.isEphemeralActive = false;
     this.outgoingTargetNameCache.clear();
     this.selfPhotoOverrideByUid.clear();
+    this.publicDirEntries = [];
+    this.publicDirHasMore = false;
+    this.publicDirNextCursor = undefined;
+    this.publicDirLoading = false;
+    this.currentPrivacyState = null;
+    this.directProfileUrl = null;
+    this.pendingDirectInviteUsername = null;
+    this.updateDirectProfileLink(null);
+    this.setPendingDirectInviteUsername(null);
     this.lastHubData = null;
     this.activeReportContext = null;
     this.currentChatPartnerUid = null;
@@ -3193,6 +3639,8 @@ export class ChatUI {
     this.currentRoom = null;
     this.clearMessages();
     if (this.roomInfoEl) this.roomInfoEl.innerHTML = '';
+    if (this.publicDirListEl) this.publicDirListEl.innerHTML = '';
+    if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
     if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
     if (this.outgoingInvitesListEl) this.outgoingInvitesListEl.innerHTML = '';
     if (this.conversationsListEl) this.conversationsListEl.innerHTML = '';
@@ -3402,11 +3850,19 @@ export class ChatUI {
   private updateReferralLandingLocale(): void {
     if (!this.landingViewEl) return;
     const inviterName = this.activeReferralInvite?.referrerDisplayName?.trim();
-    this.landingKickerEl.textContent = inviterName
-      ? t('landing.kickerNamed', { name: inviterName })
-      : t('landing.kickerGeneric');
+    const targetUsername = this.activeReferralInvite?.targetUsername?.trim();
+    if (targetUsername && !inviterName) {
+      this.landingKickerEl.textContent = t('landing.directUserKicker', { username: targetUsername });
+      this.landingSubtitleEl.textContent = t('landing.directUserSubtitle', {
+        username: targetUsername,
+      });
+    } else {
+      this.landingKickerEl.textContent = inviterName
+        ? t('landing.kickerNamed', { name: inviterName })
+        : t('landing.kickerGeneric');
+      this.landingSubtitleEl.textContent = t('landing.subtitle');
+    }
     this.landingTitleEl.textContent = t('landing.title');
-    this.landingSubtitleEl.textContent = t('landing.subtitle');
     this.landingBullet1El.textContent = t('landing.point1');
     this.landingBullet2El.textContent = t('landing.point2');
     this.landingBullet3El.textContent = t('landing.point3');
@@ -3414,7 +3870,11 @@ export class ChatUI {
     this.landingSecondaryBtnEl.textContent = t('landing.alreadyMemberBtn');
   }
 
-  public showReferralLandingView(invite: { code: string; referrerDisplayName?: string }): void {
+  public showReferralLandingView(invite: {
+    code?: string;
+    referrerDisplayName?: string;
+    targetUsername?: string;
+  }): void {
     this.activeReferralInvite = invite;
     this.hideAllPrimaryViews();
     this.updateReferralLandingLocale();
@@ -3453,6 +3913,7 @@ export class ChatUI {
     this.closeSettingsModal();
     this.closeReportModal();
     this.closeAccountPickerModal();
+    this.closePublicProfileModal();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
@@ -3924,6 +4385,581 @@ export class ChatUI {
         item.appendChild(actions);
         this.conversationsListEl.appendChild(item);
       });
+    }
+
+    this.renderPublicDirectoryList();
+    if (this.activePublicProfileEntry && this.publicProfileModalEl?.style.display === 'flex') {
+      this.syncPublicProfileModalActions(this.activePublicProfileEntry);
+    }
+  }
+
+  private setInviteSearchMode(mode: 'username' | 'phone'): void {
+    this.inviteMode = mode;
+    const isUsername = mode === 'username';
+    this.inviteModeUsernameBtnEl?.classList.toggle('is-active', isUsername);
+    this.inviteModePhoneBtnEl?.classList.toggle('is-active', !isUsername);
+    if (this.connectUsernameWrapEl) {
+      this.connectUsernameWrapEl.style.display = isUsername ? 'flex' : 'none';
+    }
+    if (this.connectUsernameHintEl) {
+      this.connectUsernameHintEl.style.display = isUsername ? 'block' : 'none';
+    }
+    if (this.connectPhoneWrapEl) {
+      this.connectPhoneWrapEl.style.display = isUsername ? 'none' : 'flex';
+    }
+    if (this.connectTargetPreviewEl) {
+      this.connectTargetPreviewEl.style.display = isUsername ? 'none' : 'block';
+    }
+  }
+
+  private async submitDirectUsernameInvite(username: string): Promise<void> {
+    if (!this.events.onSendInvite) return;
+    this.pendingDirectInviteBtnEl.disabled = true;
+    this.pendingDirectInviteBtnEl.textContent = t('connect.invitingBtn');
+    this.showConnectFeedback('');
+    try {
+      await this.events.onSendInvite({ mode: 'username', value: username });
+      this.setPendingDirectInviteUsername(null);
+    } catch (err: any) {
+      this.showConnectFeedback(this.extractReadableError(err), true);
+    } finally {
+      this.pendingDirectInviteBtnEl.disabled = false;
+      this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
+    }
+  }
+
+  public setPendingDirectInviteUsername(
+    username: string | null,
+    opts?: { switchToConnections?: boolean }
+  ): void {
+    const clean = (username || '').trim().replace(/^@+/, '');
+    this.pendingDirectInviteUsername = clean || null;
+    if (!this.pendingDirectInviteBannerEl) return;
+    if (!clean) {
+      this.pendingDirectInviteBannerEl.style.display = 'none';
+      this.pendingDirectInviteTextEl.textContent = '';
+      return;
+    }
+    this.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', { username: clean });
+    this.pendingDirectInviteBannerEl.style.display = 'flex';
+    this.setInviteSearchMode('username');
+    if (this.connectUsernameInputEl) {
+      this.connectUsernameInputEl.value = `@${clean}`;
+    }
+    if (opts?.switchToConnections) {
+      this.setHubDestination('connections');
+    }
+  }
+
+  public updateDirectProfileLink(url: string | null): void {
+    this.directProfileUrl = url && url.trim() ? url.trim() : null;
+    if (!this.directLinkBoxEl) return;
+    if (!this.directProfileUrl) {
+      this.directLinkBoxEl.style.display = 'none';
+      this.directLinkUrlEl.textContent = '—';
+      return;
+    }
+    this.directLinkUrlEl.textContent = this.directProfileUrl;
+    this.directLinkBoxEl.style.display = 'flex';
+  }
+
+  public updateAccountPrivacyState(privacy: UserPrivacySettings): void {
+    this.currentPrivacyState = privacy;
+    if (!this.privacyCardEl) return;
+    const isLegacy = isProtectedLegacyUid(this.currentSession?.userId || privacy.uid);
+
+    (['public', 'username', 'private'] as AccountVisibilityLevel[]).forEach((lvl) => {
+      const radio = this.privacyVisibilityRadios[lvl];
+      if (radio) {
+        radio.checked = privacy.visibility === lvl;
+        radio.disabled = isLegacy;
+      }
+    });
+    if (this.privacyShowUsernameCheckEl) {
+      this.privacyShowUsernameCheckEl.checked = privacy.showUsername;
+      this.privacyShowUsernameCheckEl.disabled = isLegacy;
+    }
+    if (this.privacyShowPhotoCheckEl) {
+      this.privacyShowPhotoCheckEl.checked = privacy.showPhoto;
+      this.privacyShowPhotoCheckEl.disabled = isLegacy;
+    }
+    if (this.privacyNoteInputEl) {
+      this.privacyNoteInputEl.value = privacy.publicNote || '';
+      this.privacyNoteInputEl.disabled = isLegacy;
+    }
+    if (this.privacySaveBtnEl) {
+      this.privacySaveBtnEl.disabled = isLegacy;
+      this.privacySaveBtnEl.style.display = isLegacy ? 'none' : '';
+    }
+    if (this.privacyLegacyHintEl) {
+      this.privacyLegacyHintEl.style.display = isLegacy ? 'block' : 'none';
+    }
+  }
+
+  public filterBlockedFromPublicDirectory(blockedUids: ReadonlySet<string>): void {
+    if (!blockedUids || blockedUids.size === 0) return;
+    const before = this.publicDirEntries.length;
+    this.publicDirEntries = this.publicDirEntries.filter((entry) => !blockedUids.has(entry.uid));
+    if (
+      this.activePublicProfileEntry &&
+      blockedUids.has(this.activePublicProfileEntry.uid)
+    ) {
+      this.closePublicProfileModal();
+    }
+    if (this.publicDirEntries.length !== before) {
+      this.renderPublicDirectoryList();
+    }
+  }
+
+  public async refreshPublicDirectory(): Promise<void> {
+    if (!this.events.onLoadPublicDirectory || this.publicDirLoading) return;
+    this.publicDirLoading = true;
+    if (this.exploreRefreshBtnEl) {
+      this.exploreRefreshBtnEl.disabled = true;
+      this.exploreRefreshBtnEl.classList.add('is-loading');
+    }
+    if (this.publicDirEntries.length === 0 && this.publicDirListEl) {
+      this.publicDirListEl.innerHTML = '';
+      const loadingEl = document.createElement('div');
+      loadingEl.className = 'ttm-connect-empty';
+      loadingEl.textContent = t('explore.loading');
+      this.publicDirListEl.appendChild(loadingEl);
+    }
+    try {
+      const res = await this.events.onLoadPublicDirectory(undefined);
+      this.publicDirEntries = res.entries || [];
+      this.publicDirHasMore = Boolean(res.hasMore);
+      this.publicDirNextCursor = res.nextCursorUpdatedAt;
+    } catch {
+      // Degradação silenciosa mantendo estado atual
+    } finally {
+      this.publicDirLoading = false;
+      if (this.exploreRefreshBtnEl) {
+        this.exploreRefreshBtnEl.disabled = false;
+        this.exploreRefreshBtnEl.classList.remove('is-loading');
+      }
+      this.renderPublicDirectoryList();
+    }
+  }
+
+  private async loadMorePublicDirectory(): Promise<void> {
+    if (!this.events.onLoadPublicDirectory || this.publicDirLoading || !this.publicDirNextCursor) {
+      return;
+    }
+    this.publicDirLoading = true;
+    this.publicDirLoadMoreBtnEl.disabled = true;
+    try {
+      const res = await this.events.onLoadPublicDirectory(this.publicDirNextCursor);
+      const existingUids = new Set(this.publicDirEntries.map((e) => e.uid));
+      const nextEntries = (res.entries || []).filter((e) => !existingUids.has(e.uid));
+      this.publicDirEntries = [...this.publicDirEntries, ...nextEntries];
+      this.publicDirHasMore = Boolean(res.hasMore);
+      this.publicDirNextCursor = res.nextCursorUpdatedAt;
+    } catch {
+      // Silencioso
+    } finally {
+      this.publicDirLoading = false;
+      this.publicDirLoadMoreBtnEl.disabled = false;
+      this.renderPublicDirectoryList();
+    }
+  }
+
+  private getDirectoryPeerRelation(targetUid: string): {
+    status: 'idle' | 'outgoing' | 'incoming' | 'connected';
+    incomingInvite?: ConversationInvite;
+    conversation?: Conversation;
+  } {
+    const conv = this.lastHubData?.conversations.find(
+      (c) => c.participantA === targetUid || c.participantB === targetUid
+    );
+    if (conv) {
+      return { status: 'connected', conversation: conv };
+    }
+    const incoming = this.lastHubData?.incoming.find((inv) => inv.fromUid === targetUid);
+    if (incoming) {
+      return { status: 'incoming', incomingInvite: incoming };
+    }
+    const outgoing = this.lastHubData?.outgoing.find(
+      (inv) => inv.toUid === targetUid && inv.status === 'pending'
+    );
+    if (outgoing) {
+      return { status: 'outgoing' };
+    }
+    return { status: 'idle' };
+  }
+
+  private renderPublicDirectoryList(): void {
+    if (!this.publicDirListEl) return;
+    this.publicDirListEl.innerHTML = '';
+
+    if (this.publicDirLoading && this.publicDirEntries.length === 0) {
+      const loading = document.createElement('div');
+      loading.className = 'ttm-connect-empty';
+      loading.textContent = t('explore.loading');
+      this.publicDirListEl.appendChild(loading);
+      if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
+      return;
+    }
+
+    if (this.publicDirEntries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ttm-connect-empty';
+      empty.textContent = t('explore.empty');
+      this.publicDirListEl.appendChild(empty);
+      if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
+      return;
+    }
+
+    for (const entry of this.publicDirEntries) {
+      const row = document.createElement('div');
+      row.className = 'ttm-explore-row';
+
+      const mainLine = document.createElement('div');
+      mainLine.className = 'ttm-explore-main';
+
+      // EXCLUSIVAMENTE a foto autorizada por entry.photoUrl (nunca cache interno de Dating)
+      const avatarEl = createMonogramAvatar(
+        entry.displayName,
+        entry.uid,
+        'md',
+        entry.photoUrl || undefined
+      );
+      avatarEl.classList.add('ttm-explore-avatar');
+      if (!entry.photoUrl) {
+        avatarEl.classList.add('is-neutral-monogram');
+      }
+
+      const info = document.createElement('div');
+      info.className = 'ttm-explore-info';
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'ttm-explore-name';
+      nameEl.textContent = entry.displayName;
+      info.appendChild(nameEl);
+
+      if (entry.username) {
+        const userEl = document.createElement('div');
+        userEl.className = 'ttm-explore-username';
+        userEl.textContent = `@${entry.username}`;
+        info.appendChild(userEl);
+      }
+
+      if (entry.publicNote) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'ttm-explore-note';
+        noteEl.textContent = entry.publicNote;
+        info.appendChild(noteEl);
+      }
+
+      const rel = this.getDirectoryPeerRelation(entry.uid);
+      const badge = document.createElement('span');
+      badge.className = 'ttm-explore-status-badge';
+      if (rel.status === 'idle') {
+        badge.classList.add('is-available');
+        badge.textContent = t('explore.availableBadge');
+      } else if (rel.status === 'outgoing') {
+        badge.classList.add('is-muted');
+        badge.textContent = t('explore.inviteSent');
+      } else if (rel.status === 'incoming') {
+        badge.classList.add('is-available');
+        badge.textContent = t('explore.availableBadge');
+      } else {
+        badge.classList.add('is-connected');
+        badge.textContent = t('connect.privateChatSub');
+      }
+
+      mainLine.appendChild(avatarEl);
+      mainLine.appendChild(info);
+      mainLine.appendChild(badge);
+
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'ttm-explore-actions';
+
+      if (rel.status === 'idle') {
+        const inviteLink = document.createElement('button');
+        inviteLink.type = 'button';
+        inviteLink.className = 'ttm-explore-text-link';
+        inviteLink.textContent = t('explore.inviteAction');
+        inviteLink.addEventListener('click', async () => {
+          if (!this.events.onInviteDirectoryPerson) return;
+          inviteLink.disabled = true;
+          inviteLink.textContent = t('connect.invitingBtn');
+          try {
+            await this.events.onInviteDirectoryPerson(entry);
+          } catch (err) {
+            this.showConnectFeedback(this.extractReadableError(err), true);
+            inviteLink.disabled = false;
+            inviteLink.textContent = t('explore.inviteAction');
+          }
+        });
+        actionsRow.appendChild(inviteLink);
+      } else if (rel.status === 'outgoing') {
+        const sentTag = document.createElement('span');
+        sentTag.className = 'ttm-explore-status-text';
+        sentTag.textContent = t('explore.inviteSent');
+        actionsRow.appendChild(sentTag);
+      } else if (rel.status === 'incoming' && rel.incomingInvite) {
+        const acceptLink = document.createElement('button');
+        acceptLink.type = 'button';
+        acceptLink.className = 'ttm-explore-text-link';
+        acceptLink.textContent = t('explore.acceptInvite');
+        acceptLink.addEventListener('click', async () => {
+          acceptLink.disabled = true;
+          try {
+            await this.events.onAcceptInvite?.(rel.incomingInvite!);
+          } catch (err) {
+            this.showConnectFeedback(this.extractReadableError(err), true);
+            acceptLink.disabled = false;
+          }
+        });
+        actionsRow.appendChild(acceptLink);
+      } else if (rel.status === 'connected' && rel.conversation) {
+        const openLink = document.createElement('button');
+        openLink.type = 'button';
+        openLink.className = 'ttm-explore-text-link';
+        openLink.textContent = t('explore.connected');
+        openLink.addEventListener('click', async () => {
+          openLink.disabled = true;
+          try {
+            await this.events.onOpenConversation?.(rel.conversation!.conversationId);
+          } catch (err) {
+            this.showConnectFeedback(this.extractReadableError(err), true);
+            openLink.disabled = false;
+          }
+        });
+        actionsRow.appendChild(openLink);
+      }
+
+      const sep = document.createElement('span');
+      sep.className = 'ttm-explore-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '·';
+
+      const viewLink = document.createElement('button');
+      viewLink.type = 'button';
+      viewLink.className = 'ttm-explore-text-link';
+      viewLink.textContent = t('explore.viewProfileAction');
+      viewLink.addEventListener('click', () => {
+        this.openPublicProfileModal(entry);
+      });
+
+      actionsRow.appendChild(sep);
+      actionsRow.appendChild(viewLink);
+
+      row.appendChild(mainLine);
+      row.appendChild(actionsRow);
+      this.publicDirListEl.appendChild(row);
+    }
+
+    if (this.publicDirLoadMoreBtnEl) {
+      this.publicDirLoadMoreBtnEl.style.display = this.publicDirHasMore ? 'inline-flex' : 'none';
+      this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
+    }
+  }
+
+  private buildPublicProfileModal(): void {
+    this.publicProfileModalEl = document.createElement('div');
+    this.publicProfileModalEl.id = 'ttm-public-profile-modal';
+    this.publicProfileModalEl.className = 'ttm-modal-backdrop';
+    this.publicProfileModalEl.style.display = 'none';
+    this.publicProfileModalEl.addEventListener('click', (e) => {
+      if (e.target === this.publicProfileModalEl) {
+        this.closePublicProfileModal();
+      }
+    });
+
+    const box = document.createElement('div');
+    box.className = 'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box';
+
+    this.publicProfileAvatarSlotEl = document.createElement('div');
+    this.publicProfileAvatarSlotEl.className = 'ttm-public-profile-avatar-slot';
+
+    this.publicProfileNameEl = document.createElement('div');
+    this.publicProfileNameEl.className = 'ttm-sheet-title';
+
+    this.publicProfileUsernameEl = document.createElement('div');
+    this.publicProfileUsernameEl.className = 'ttm-explore-username ttm-public-profile-username';
+
+    this.publicProfileNoteWrapEl = document.createElement('div');
+    this.publicProfileNoteWrapEl.className = 'ttm-public-profile-note-wrap';
+    this.publicProfileNoteLabelEl = document.createElement('div');
+    this.publicProfileNoteLabelEl.className = 'ttm-public-profile-note-label';
+    this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
+    this.publicProfileNoteEl = document.createElement('div');
+    this.publicProfileNoteEl.className = 'ttm-public-profile-note-text';
+    this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteLabelEl);
+    this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteEl);
+
+    this.publicProfileHintEl = document.createElement('div');
+    this.publicProfileHintEl.className = 'ttm-field-hint ttm-public-profile-hint';
+    this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
+
+    const actions = document.createElement('div');
+    actions.className = 'ttm-sheet-actions';
+
+    this.publicProfilePrimaryBtnEl = document.createElement('button');
+    this.publicProfilePrimaryBtnEl.type = 'button';
+    this.publicProfilePrimaryBtnEl.className = 'ttm-btn ttm-btn-primary';
+
+    const safetyRow = document.createElement('div');
+    safetyRow.className = 'ttm-public-profile-safety-row';
+
+    this.publicProfileReportBtnEl = document.createElement('button');
+    this.publicProfileReportBtnEl.type = 'button';
+    this.publicProfileReportBtnEl.className = 'ttm-btn-mini';
+    this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
+    this.publicProfileReportBtnEl.addEventListener('click', () => {
+      const entry = this.activePublicProfileEntry;
+      if (!entry) return;
+      this.closePublicProfileModal();
+      this.openReportModal({
+        targetUid: entry.uid,
+        targetTalk2tmId: entry.talk2tmId,
+        targetDisplayName: entry.displayName,
+        sourceType: 'connection',
+        itemRefId: entry.uid,
+        evidenceSnapshot: `${entry.displayName}${entry.username ? ` (@${entry.username})` : ''}${entry.publicNote ? `: ${entry.publicNote}` : ''}`,
+      });
+    });
+
+    this.publicProfileBlockBtnEl = document.createElement('button');
+    this.publicProfileBlockBtnEl.type = 'button';
+    this.publicProfileBlockBtnEl.className = 'ttm-btn-mini ttm-btn-mini-danger';
+    this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
+    this.publicProfileBlockBtnEl.addEventListener('click', async () => {
+      const entry = this.activePublicProfileEntry;
+      if (!entry || !this.events.onBlockUser) return;
+      this.publicProfileBlockBtnEl.disabled = true;
+      try {
+        await this.events.onBlockUser(entry.uid, entry.displayName);
+        this.closePublicProfileModal();
+        this.openBlockedDoneModal(entry.displayName);
+      } catch (err) {
+        this.showTemporaryNotice(this.extractReadableError(err));
+      } finally {
+        this.publicProfileBlockBtnEl.disabled = false;
+      }
+    });
+
+    safetyRow.appendChild(this.publicProfileReportBtnEl);
+    safetyRow.appendChild(this.publicProfileBlockBtnEl);
+
+    this.publicProfileCloseBtnEl = document.createElement('button');
+    this.publicProfileCloseBtnEl.type = 'button';
+    this.publicProfileCloseBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
+    this.publicProfileCloseBtnEl.addEventListener('click', () => {
+      this.closePublicProfileModal();
+    });
+
+    actions.appendChild(this.publicProfilePrimaryBtnEl);
+    actions.appendChild(safetyRow);
+    actions.appendChild(this.publicProfileCloseBtnEl);
+
+    box.appendChild(this.publicProfileAvatarSlotEl);
+    box.appendChild(this.publicProfileNameEl);
+    box.appendChild(this.publicProfileUsernameEl);
+    box.appendChild(this.publicProfileNoteWrapEl);
+    box.appendChild(this.publicProfileHintEl);
+    box.appendChild(actions);
+    this.publicProfileModalEl.appendChild(box);
+  }
+
+  private syncPublicProfileModalActions(entry: PublicDirectoryEntry): void {
+    const rel = this.getDirectoryPeerRelation(entry.uid);
+    const btn = this.publicProfilePrimaryBtnEl;
+    btn.disabled = false;
+    if (rel.status === 'outgoing') {
+      btn.textContent = t('explore.inviteSent');
+      btn.disabled = true;
+      btn.onclick = null;
+    } else if (rel.status === 'incoming' && rel.incomingInvite) {
+      btn.textContent = t('explore.acceptInvite');
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await this.events.onAcceptInvite?.(rel.incomingInvite!);
+          this.closePublicProfileModal();
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          btn.disabled = false;
+        }
+      };
+    } else if (rel.status === 'connected' && rel.conversation) {
+      btn.textContent = t('explore.connected');
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await this.events.onOpenConversation?.(rel.conversation!.conversationId);
+          this.closePublicProfileModal();
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          btn.disabled = false;
+        }
+      };
+    } else {
+      btn.textContent = t('explore.inviteAction');
+      btn.onclick = async () => {
+        if (!this.events.onInviteDirectoryPerson) return;
+        btn.disabled = true;
+        btn.textContent = t('connect.invitingBtn');
+        try {
+          await this.events.onInviteDirectoryPerson(entry);
+          this.syncPublicProfileModalActions(entry);
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          btn.disabled = false;
+          btn.textContent = t('explore.inviteAction');
+        }
+      };
+    }
+  }
+
+  public openPublicProfileModal(entry: PublicDirectoryEntry): void {
+    if (!this.publicProfileModalEl) return;
+    this.activePublicProfileEntry = entry;
+    this.publicProfileAvatarSlotEl.innerHTML = '';
+    const avatar = createMonogramAvatar(
+      entry.displayName,
+      entry.uid,
+      'xl',
+      entry.photoUrl || undefined
+    );
+    if (!entry.photoUrl) {
+      avatar.classList.add('is-neutral-monogram');
+    }
+    this.publicProfileAvatarSlotEl.appendChild(avatar);
+
+    this.publicProfileNameEl.textContent = entry.displayName;
+    if (entry.username) {
+      this.publicProfileUsernameEl.textContent = `@${entry.username}`;
+      this.publicProfileUsernameEl.style.display = 'block';
+    } else {
+      this.publicProfileUsernameEl.textContent = '';
+      this.publicProfileUsernameEl.style.display = 'none';
+    }
+
+    if (entry.publicNote) {
+      this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
+      this.publicProfileNoteEl.textContent = entry.publicNote;
+      this.publicProfileNoteWrapEl.style.display = 'flex';
+    } else {
+      this.publicProfileNoteEl.textContent = '';
+      this.publicProfileNoteWrapEl.style.display = 'none';
+    }
+
+    this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
+    this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
+    this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
+    this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
+    this.syncPublicProfileModalActions(entry);
+    this.publicProfileModalEl.style.display = 'flex';
+  }
+
+  public closePublicProfileModal(): void {
+    this.activePublicProfileEntry = null;
+    if (this.publicProfileModalEl) {
+      this.publicProfileModalEl.style.display = 'none';
     }
   }
 
@@ -4929,6 +5965,46 @@ export class ChatUI {
         rate: 0,
       });
     }
+    this.exploreTitleEl.textContent = t('explore.title');
+    this.exploreSubtitleEl.textContent = t('explore.subtitle');
+    this.exploreRefreshBtnEl.title = t('explore.refreshAria');
+    this.exploreRefreshBtnEl.setAttribute('aria-label', t('explore.refreshAria'));
+    this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
+    this.renderPublicDirectoryList();
+    if (this.activePublicProfileEntry && this.publicProfileModalEl?.style.display === 'flex') {
+      this.openPublicProfileModal(this.activePublicProfileEntry);
+    }
+
+    this.privacyCardTitleEl.textContent = t('privacy.cardTitle');
+    this.privacyCardDescEl.textContent = t('privacy.cardDesc');
+    this.privacyLegacyHintEl.textContent = t('privacy.legacyLockedHint');
+    this.privacyOptionTitles.public.textContent = t('privacy.levelPublicTitle');
+    this.privacyOptionDescs.public.textContent = t('privacy.levelPublicDesc');
+    this.privacyOptionTitles.username.textContent = t('privacy.levelUsernameTitle');
+    this.privacyOptionDescs.username.textContent = t('privacy.levelUsernameDesc');
+    this.privacyOptionTitles.private.textContent = t('privacy.levelPrivateTitle');
+    this.privacyOptionDescs.private.textContent = t('privacy.levelPrivateDesc');
+    this.privacyDisclosureTitleEl.textContent = t('privacy.disclosureTitle');
+    this.privacyShowUsernameTextEl.textContent = t('privacy.showUsernameLabel');
+    this.privacyShowPhotoTextEl.textContent = t('privacy.showPhotoLabel');
+    this.privacyNoteLabelEl.textContent = t('privacy.publicNoteLabel');
+    this.privacyNoteInputEl.placeholder = t('privacy.publicNotePlaceholder');
+    this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
+
+    this.directLinkLabelEl.textContent = t('privacy.directLinkLabel');
+    this.directLinkCopyBtnEl.textContent = t('privacy.copyDirectLinkBtn');
+
+    if (this.pendingDirectInviteUsername) {
+      this.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', {
+        username: this.pendingDirectInviteUsername,
+      });
+    }
+    this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
+    this.inviteModeUsernameBtnEl.textContent = t('connect.inviteModeUsername');
+    this.inviteModePhoneBtnEl.textContent = t('connect.inviteModePhone');
+    this.connectUsernameInputEl.placeholder = t('connect.inviteUsernamePlaceholder');
+    this.connectUsernameHintEl.textContent = t('connect.inviteUsernameHint');
+
     this.connectInviteTitleEl.textContent = t('connect.inviteTitle');
     this.connectTargetField.input.placeholder = t('connect.inviteTargetPlaceholder');
     this.connectTargetField.refreshLocale();
