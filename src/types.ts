@@ -223,6 +223,8 @@ export interface PendingPhotoUploadRecord {
   generation: number;
   createdAt: string;
   updatedAt: string;
+  bannerDismissedAt?: string | null;
+  lastCheckedAt?: string | null;
 }
 
 export interface DatingProfile {

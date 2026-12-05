@@ -1,0 +1,7 @@
+# Configuração Supabase Edge Functions — Talk2TM
+# Região recomendada ao criar o projecto: eu-west-2 (Londres) ou eu-central-1 (Frankfurt)
+
+[functions.dating-photo]
+# Desativamos apenas a validação HS256 do gateway Supabase porque esta Edge Function
+# valida criptograficamente os Firebase Auth ID Tokens (RS256) via JWKS oficial da Google.
+verify_jwt = false

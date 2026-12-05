@@ -1,4 +1,4 @@
-name: Deploy to Firebase (Hosting, Rules, Storage & Indexes)
+name: Deploy to Firebase (Hosting, Firestore Rules & Indexes)
 
 on:
   push:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   firebase_deploy:
-    name: Validate & Deploy (Hosting + Firestore & Storage Rules)
+    name: Validate & Deploy (Hosting + Firestore Rules & Indexes)
     runs-on: ubuntu-latest
     if: ${{ github.repository != '' }}
 
@@ -53,6 +53,7 @@ jobs:
           VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET || 'gen-lang-client-0618196986.firebasestorage.app' }}
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID || '511328922010' }}
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID || '1:511328922010:web:58c5982b1ab704d93f3223' }}
+          VITE_PHOTO_STORAGE_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
 
       - name: Deploy Firestore Rules & Indexes
@@ -72,24 +73,6 @@ jobs:
             --only firestore:rules,firestore:indexes \
             --project gen-lang-client-0618196986 \
             --non-interactive
-
-      - name: Deploy Storage Rules
-        continue-on-error: true
-        env:
-          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: |
-          SA_FILE="${{ runner.temp }}/firebase-sa-storage.json"
-          trap 'rm -f "$SA_FILE"' EXIT
-          printf '%s' "$FIREBASE_SA_JSON" > "$SA_FILE"
-          chmod 600 "$SA_FILE"
-          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
-          if ! npx -y firebase-tools@latest deploy \
-            --only storage \
-            --project gen-lang-client-0618196986 \
-            --non-interactive; then
-            echo "::warning::Deploy de storage.rules falhou (verifique se firebasestorage.googleapis.com está ativo e se a Service Account tem Service Usage Admin). Firestore Rules e Hosting continuam a ser publicados."
-            exit 1
-          fi
 
       - name: Deploy to Firebase Hosting (talk2tm.web.app)
         uses: FirebaseExtended/action-hosting-deploy@v0

@@ -218,13 +218,21 @@ import {
   DATING_PHOTO_MAX_RAW_BYTES,
   DATING_PHOTO_MIN_DIMENSION,
   DatingPhotoError,
+  STALE_FAILED_PHOTO_BANNER_MS,
+  type StorageAvailabilityResult,
   buildDatingPhotoStoragePath,
   chooseAdaptiveCompressionQuality,
+  classifyStorageErrorCategory,
+  clearStorageAvailabilityCacheForTests,
   compressImageToDatingWebP,
   computeTargetPhotoDimensions,
+  isStorageActivationErrorCode,
+  isStorageProvenUnavailable,
   isSupportedPhotoMimeType,
   normalizeStorageUploadError,
+  probeFirebaseStorageAvailability,
   readImageDimensionsFromHeaderBytes,
+  reconcilePendingPhotoOnSessionStart,
   uploadDatingPhotoWebP,
 } from '../src/media/photo';
 import {
@@ -4368,17 +4376,39 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(loadSavedDatingProfile(uid)?.photoUrl === null, 'Fotografia deve permanecer removida mesmo após upload antigo terminar');
   });
 
-  // 81. Garantias estruturais em fonte: storage.rules intacto, sem discovery no save e limites de retry
-  await checkAsync('Integridade Estrutural Foto/Perfil: regras Storage preservadas, save desacoplado de discovery e timeout ativo', async () => {
-    const storageRules = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+  // 81. Garantias estruturais em fonte: versão em regras, SQL 850MB, sem discovery no save e timeout ativo
+  await checkAsync('Integridade Estrutural Foto/Perfil: regras versionadas, SQL Supabase 850MB, save desacoplado e timeout ativo', async () => {
+    const firestoreRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const supabaseSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/migrations/20261204_photo_storage_quota.sql'), 'utf8');
     const photoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/media/photo.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
 
-    assert(storageRules.includes("fileName == 'avatar.webp'") && storageRules.includes('200 * 1024') && storageRules.includes("contentType == 'image/webp'"), 'storage.rules deve permanecer estrito e intacto');
-    assert(photoSrc.includes('maxUploadRetryTime') && photoSrc.includes('uploadBytesResumable'), 'media/photo.ts deve limitar retries do SDK e suportar cancelamento via uploadBytesResumable');
-    assert(appSrc.includes('upsertOwnDatingProfileWithSyncMeta') && !appSrc.slice(appSrc.indexOf('private async handleSaveDatingProfile'), appSrc.indexOf('private async handleSetDatingVisibility')).includes('discoverDatingProfiles'), 'handleSaveDatingProfile não pode aguardar discoverDatingProfiles');
-    assert(panelSrc.includes('this.refreshDiscoveryInBackground()') && panelSrc.includes('this.startBackgroundPhotoUpload('), 'DatingPanel deve fechar editor primeiro e disparar descoberta/upload de foto em segundo plano');
+    assert(
+      firestoreRules.includes("[a-zA-Z0-9_-]{6,64}\\\\.webp$") && firestoreRules.includes('photoUrl.size() <= 700'),
+      'firestore.rules deve aceitar caminho versionado datingPhotos/{uid}/{versionId}.webp e limitar photoUrl a 700 caracteres'
+    );
+    assert(
+      supabaseSql.includes('204800') && supabaseSql.includes('891289600') && supabaseSql.includes('image/webp'),
+      'Migração SQL Supabase deve impor limite de 200 KB, image/webp e guardião preventivo de 850 MB'
+    );
+    assert(
+      photoSrc.includes('DATING_PHOTO_UPLOAD_TIMEOUT_MS') &&
+        photoSrc.includes('AbortController') &&
+        photoSrc.includes('VITE_PHOTO_STORAGE_ENDPOINT'),
+      'media/photo.ts deve enviar via VITE_PHOTO_STORAGE_ENDPOINT com AbortController e timeout explícito'
+    );
+    assert(
+      appSrc.includes('upsertOwnDatingProfileWithSyncMeta') &&
+        !appSrc
+          .slice(appSrc.indexOf('private async handleSaveDatingProfile'), appSrc.indexOf('private async handleSetDatingVisibility'))
+          .includes('discoverDatingProfiles'),
+      'handleSaveDatingProfile não pode aguardar discoverDatingProfiles'
+    );
+    assert(
+      panelSrc.includes('this.refreshDiscoveryInBackground()') && panelSrc.includes('this.startBackgroundPhotoUpload('),
+      'DatingPanel deve fechar editor primeiro e disparar descoberta/upload de foto em segundo plano'
+    );
   });
 
   // 82. Login multi-dispositivo: deteção automática de telefone/utilizador/e-mail e lookupId SHA-256
@@ -4717,13 +4747,405 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     const ciSrc = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/firebase-deploy.yml'), 'utf8');
+    const keepaliveSrc = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/supabase-keepalive.yml'), 'utf8');
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
 
     assert(rulesSrc.includes("data.photoStatus in ['approved', 'pending']") && rulesSrc.includes('photoBlurDataUrl'), 'firestore.rules deve suportar publish-first e photoBlurDataUrl validado');
-    assert(ciSrc.includes('--only firestore:rules,firestore:indexes') && ciSrc.includes('--only storage'), 'CI de deploy Firebase deve separar firestore e storage para não bloquear Firestore/Hosting');
+    assert(
+      ciSrc.includes('--only firestore:rules,firestore:indexes') &&
+        ciSrc.includes('VITE_PHOTO_STORAGE_ENDPOINT') &&
+        !ciSrc.includes('--only storage'),
+      'CI de deploy Firebase deve publicar Firestore/Hosting com VITE_PHOTO_STORAGE_ENDPOINT e sem passo Blaze --only storage'
+    );
+    assert(
+      keepaliveSrc.includes("cron: '17 9 * * 1,4'") &&
+        keepaliveSrc.includes('x-keepalive-token') &&
+        keepaliveSrc.includes('action=keepalive'),
+      'Workflow supabase-keepalive.yml deve agendar ping 2x por semana para impedir pausa por inatividade'
+    );
     assert(panelSrc.includes('candidateHeroBlurEl') && panelSrc.includes('ttm-dating-hero-blur'), 'DatingPanel deve renderizar camada micro blur-up nos cartões');
     assert(domSrc.includes('refreshAccountAvatars') && domSrc.includes('resolveAccountAvatarPhoto'), 'dom.ts deve atualizar e propagar avatares em Conta, Dispositivos, Seletor e Conversas');
+  });
+
+  // 88. Classificação rigorosa de erros de Storage (normalizeStorageUploadError)
+  await checkAsync('Diagnóstico Storage: normalizeStorageUploadError distingue bucket inexistente, Spark, API desativada, autorização, rede e interrupção', async () => {
+    assert(classifyStorageErrorCategory('STORAGE_UNAVAILABLE') === 'bucket_not_found', 'Categoria STORAGE_UNAVAILABLE deve ser bucket_not_found');
+    // 1. Bucket inexistente
+    const errBucket404 = normalizeStorageUploadError({ code: 'storage/bucket-not-found', status: 404, message: 'Not found' });
+    const errNoDefault = normalizeStorageUploadError({ code: 'storage/no-default-bucket', message: 'No default bucket' });
+    const errRaw404 = normalizeStorageUploadError({ status: 404, serverResponse: '{"error":{"code":404,"message":"Not Found."}}' });
+    assert(
+      errBucket404.code === 'STORAGE_UNAVAILABLE' &&
+        errBucket404.category === 'bucket_not_found' &&
+        isStorageActivationErrorCode(errBucket404.code),
+      'storage/bucket-not-found deve classificar como bucket_not_found e requerer ativação'
+    );
+    assert(errNoDefault.code === 'STORAGE_UNAVAILABLE' && errRaw404.code === 'STORAGE_UNAVAILABLE', '404 e no-default-bucket devem mapear para STORAGE_UNAVAILABLE');
+
+    // 2. Plano Spark / Faturação / Quota
+    const errSpark402 = normalizeStorageUploadError({ status: 402, serverResponse: 'Payment Required: upgrade to Blaze' });
+    const errQuota = normalizeStorageUploadError({ code: 'storage/quota-exceeded', status: 412 });
+    assert(
+      errSpark402.code === 'STORAGE_SPARK_PLAN_REQUIRED' &&
+        errSpark402.category === 'spark_plan_required' &&
+        isStorageActivationErrorCode(errSpark402.code),
+      '402 / Spark / Blaze deve classificar como STORAGE_SPARK_PLAN_REQUIRED'
+    );
+    assert(errQuota.code === 'STORAGE_SPARK_PLAN_REQUIRED', 'storage/quota-exceeded / 412 deve mapear para STORAGE_SPARK_PLAN_REQUIRED');
+
+    // 3. API desativada
+    const errApi = normalizeStorageUploadError({
+      status: 403,
+      customData: { serverResponse: 'Cloud Storage for Firebase API has not been used in project or it is disabled. SERVICE_DISABLED' },
+    });
+    assert(
+      errApi.code === 'STORAGE_API_DISABLED' &&
+        errApi.category === 'api_disabled' &&
+        isStorageActivationErrorCode(errApi.code),
+      'SERVICE_DISABLED deve prevalecer sobre 403 e classificar como STORAGE_API_DISABLED'
+    );
+
+    // 4. Erro de autorização (regras / App Check / sessão)
+    const errAuth = normalizeStorageUploadError({ code: 'storage/unauthorized', status: 403, message: 'User does not have permission' });
+    assert(
+      errAuth.code === 'STORAGE_PERMISSION_DENIED' &&
+        errAuth.category === 'permission_denied' &&
+        !isStorageActivationErrorCode(errAuth.code),
+      'storage/unauthorized deve classificar como permission_denied sem exigir ativação'
+    );
+
+    // 5. Upload interrompido (cancelado ou timeout)
+    const errCanceled = normalizeStorageUploadError({ code: 'storage/canceled', message: 'User canceled upload' });
+    const errAborted = normalizeStorageUploadError(new Error('anything'), { aborted: true });
+    const errTimeout = normalizeStorageUploadError({ code: 'storage/retry-limit-exceeded' });
+    assert(errCanceled.code === 'STORAGE_UPLOAD_ABORTED' && errCanceled.category === 'upload_interrupted', 'Cancelamento deve classificar como upload_interrupted');
+    assert(errAborted.code === 'STORAGE_UPLOAD_ABORTED' && errTimeout.code === 'STORAGE_UPLOAD_TIMEOUT' && errTimeout.category === 'upload_interrupted', 'Abort/timeout devem classificar como upload_interrupted');
+
+    // 6. Serviço temporariamente indisponível (5xx)
+    const err503 = normalizeStorageUploadError({ status: 503, message: 'Service Unavailable' });
+    assert(err503.code === 'STORAGE_TEMPORARILY_UNAVAILABLE' && err503.category === 'temporarily_unavailable', '503 deve classificar como temporarily_unavailable');
+
+    // 7. Falha de rede + resolução CORS preflight (storage/unknown + status 0 com sonda)
+    const errNet = normalizeStorageUploadError(new Error('Failed to fetch'), { online: false });
+    assert(errNet.code === 'NETWORK_OFFLINE' && errNet.category === 'network_error', 'Offline / failed to fetch deve classificar como network_error');
+
+    const errCors404 = normalizeStorageUploadError(
+      { code: 'storage/unknown', status_: 0, serverResponse: '', message: 'Firebase Storage: An unknown error occurred' },
+      {
+        online: true,
+        probeResult: {
+          available: false,
+          state: 'needs_activation',
+          errorCode: 'STORAGE_UNAVAILABLE',
+          httpStatus: 404,
+          detail: 'bucket-not-found (404)',
+          checkedAt: new Date().toISOString(),
+        },
+      }
+    );
+    assert(
+      errCors404.code === 'STORAGE_UNAVAILABLE' && errCors404.category === 'bucket_not_found',
+      'storage/unknown com status 0 após preflight CORS falhado deve usar o diagnóstico exato da sonda HTTP'
+    );
+  });
+
+  // 89. Sonda HTTP direta ao Storage + reconciliação segura de registos failed antigos no IndexedDB
+  await checkAsync('Sonda Storage e Reconciliação IndexedDB: anti-retry, preservação de foto local e expiração de avisos antigos', async () => {
+    clearStorageAvailabilityCacheForTests();
+    const fakeApp = { options: { storageBucket: 'gen-test.firebasestorage.app' } } as any;
+
+    const probe404 = await probeFirebaseStorageAvailability({
+      appOverride: fakeApp,
+      forceRefresh: true,
+      isOnline: () => true,
+      fetchImpl: (async () => ({ status: 404, text: async () => '{"error":{"code":404,"message":"Not Found."}}' })) as any,
+    });
+    assert(!probe404.available && probe404.state === 'needs_activation' && probe404.errorCode === 'STORAGE_UNAVAILABLE' && isStorageProvenUnavailable(probe404), 'HTTP 404 na sonda deve marcar needs_activation');
+
+    const probeSpark = await probeFirebaseStorageAvailability({
+      appOverride: fakeApp,
+      forceRefresh: true,
+      isOnline: () => true,
+      fetchImpl: (async () => ({ status: 402, text: async () => 'Upgrade to Blaze billing' })) as any,
+    });
+    assert(!probeSpark.available && probeSpark.state === 'needs_activation' && probeSpark.errorCode === 'STORAGE_SPARK_PLAN_REQUIRED', 'HTTP 402 na sonda deve marcar STORAGE_SPARK_PLAN_REQUIRED');
+
+    const probeApiDisabled = await probeFirebaseStorageAvailability({
+      appOverride: fakeApp,
+      forceRefresh: true,
+      isOnline: () => true,
+      fetchImpl: (async () => ({ status: 403, text: async () => 'SERVICE_DISABLED: firebasestorage.googleapis.com' })) as any,
+    });
+    assert(!probeApiDisabled.available && probeApiDisabled.state === 'needs_activation' && probeApiDisabled.errorCode === 'STORAGE_API_DISABLED', '403 SERVICE_DISABLED deve marcar STORAGE_API_DISABLED');
+
+    const probeRulesOnly = await probeFirebaseStorageAvailability({
+      appOverride: fakeApp,
+      forceRefresh: true,
+      isOnline: () => true,
+      fetchImpl: (async () => ({ status: 403, text: async () => 'Permission denied' })) as any,
+    });
+    assert(probeRulesOnly.available && probeRulesOnly.state === 'available', '403 simples de regras significa bucket existente e ativo');
+
+    const probe503 = await probeFirebaseStorageAvailability({
+      appOverride: fakeApp,
+      forceRefresh: true,
+      isOnline: () => true,
+      fetchImpl: (async () => ({ status: 503, text: async () => 'Backend unavailable' })) as any,
+    });
+    assert(!probe503.available && probe503.state === 'temporarily_unavailable' && !isStorageProvenUnavailable(probe503), '503 deve distinguir indisponibilidade temporária de ativação necessária');
+
+    // Reconciliação de registo failed antigo (não apaga foto local válida, atualiza diagnóstico e suprime banner > 24h)
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+    const oldFailedLegacy: PendingPhotoUploadRecord = {
+      uid: 'uid_rec_1',
+      bytes: oldBytes,
+      mimeType: 'image/webp',
+      byteSize: 4,
+      width: 720,
+      height: 720,
+      generation: 1,
+      previewDataUrl: 'data:image/webp;base64,AAAA',
+      status: 'failed',
+      attemptCount: 2,
+      errorCode: 'STORAGE_UPLOAD_FAILED',
+      errorMessage: 'Mensagem antiga fixa',
+      createdAt: new Date(nowMs - STALE_FAILED_PHOTO_BANNER_MS - 3600_000).toISOString(),
+      updatedAt: new Date(nowMs - STALE_FAILED_PHOTO_BANNER_MS - 3600_000).toISOString(),
+    };
+
+    const recNeedsAct = reconcilePendingPhotoOnSessionStart({
+      record: oldFailedLegacy,
+      currentProfile: null,
+      storageHealth: probe404,
+      nowMs,
+    });
+    assert(recNeedsAct.action === 'update' && recNeedsAct.record !== null, 'Registo legado deve ser atualizado para novo diagnóstico sem apagar bytes locais');
+    assert(recNeedsAct.record!.errorCode === 'STORAGE_UNAVAILABLE' && recNeedsAct.record!.errorMessage === null && !recNeedsAct.shouldAutoRetry, 'Reconciliação deve limpar mensagem antiga e bloquear auto-retry');
+
+    // Segundo arranque já com errorCode atualizado e idade > 24h: não exibe banner antigo indefinidamente nem apaga foto
+    const recStaleAlreadyDiagnosed = reconcilePendingPhotoOnSessionStart({
+      record: {
+        ...oldFailedLegacy,
+        errorCode: 'STORAGE_UNAVAILABLE',
+        errorMessage: null,
+      },
+      currentProfile: null,
+      storageHealth: probe404,
+      nowMs,
+    });
+    assert(!recStaleAlreadyDiagnosed.showBannerInDiscover && recStaleAlreadyDiagnosed.record !== null && recStaleAlreadyDiagnosed.action !== 'clear_invalid', 'Aviso antigo > 24h não deve ficar preso no Discover e nunca deve apagar fotografia local válida');
+
+    // Se o Storage passar a estar ativo, registo antigo falhado volta para 'pending' (pronto a tentar sem perder a foto)
+    const availableHealth: StorageAvailabilityResult = {
+      available: true,
+      state: 'available',
+      httpStatus: 200,
+      checkedAt: new Date(nowMs).toISOString(),
+    };
+    const recRecovered = reconcilePendingPhotoOnSessionStart({
+      record: oldFailedLegacy,
+      currentProfile: null,
+      storageHealth: availableHealth,
+      nowMs,
+    });
+    assert(recRecovered.action === 'update' && recRecovered.record?.status === 'pending' && !recRecovered.shouldAutoRetry, 'Quando Storage fica disponível, falha antiga passa a pending para o utilizador decidir reenviar');
+
+    // Registo corrompido sem bytes é o único caso limpo automaticamente
+    const recCorrupt = reconcilePendingPhotoOnSessionStart({
+      record: { ...oldFailedLegacy, bytes: new ArrayBuffer(0), byteSize: 0 },
+      currentProfile: null,
+      storageHealth: availableHealth,
+      nowMs,
+    });
+    assert(recCorrupt.action === 'clear_invalid' && recCorrupt.record === null, 'Apenas registos corrompidos sem bytes podem ser limpos sem confirmação');
+  });
+
+  // 90. Garantias de interface e integridade: sem falso sucesso, confirmação para apagar e bloqueio anti-loop
+  await checkAsync('Integridade UI/Fluxo Fotos: sem falso sucesso global, confirmação dupla de descarte e bloqueio anti-loop', async () => {
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const photoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/media/photo.ts'), 'utf8');
+    const ptLocale = fs.readFileSync(path.resolve(process.cwd(), 'src/i18n/locales/pt.ts'), 'utf8');
+    const enLocale = fs.readFileSync(path.resolve(process.cwd(), 'src/i18n/locales/en.ts'), 'utf8');
+
+    // Sem envio falso / avatar global não usa rascunho não confirmado
+    assert(
+      panelSrc.includes('resolveSelfAvatarPhotoUrl') &&
+        !panelSrc.slice(panelSrc.indexOf('private resolveSelfAvatarPhotoUrl'), panelSrc.indexOf('public reset(): void')).includes('stagedPhotoRecord'),
+      'Avatar global nunca pode usar rascunho local pendente ou falhado como se tivesse sido publicado'
+    );
+    // Confirmação antes de apagar fotografia local ou remota
+    assert(
+      panelSrc.includes('pendingDiscardConfirm') && panelSrc.includes('pendingRemovePhotoConfirm') && panelSrc.includes('handleDismissPhotoBannerClick'),
+      'DatingPanel deve exigir confirmação antes de descartar/remover fotografia e permitir ocultar aviso sem apagar bytes'
+    );
+    // Bloqueio de uploads repetidos quando serviço requer ativação ou atingiu cota
+    assert(
+      photoSrc.includes('const preCheck = await probeFirebaseStorageAvailability') &&
+        photoSrc.includes('if (isStorageProvenUnavailable(preCheck)') &&
+        photoSrc.includes("preCheck.state === 'quota_exceeded'") &&
+        panelSrc.includes('isServiceProvenUnavailableForRecord'),
+      'Upload deve ser bloqueado antes de invocar o endpoint se o serviço estiver indisponível ou com cota cheia'
+    );
+    // Distinção clara entre ativação necessária vs indisponível temporariamente
+    assert(
+      ptLocale.includes('photoVerifyServiceBtn') &&
+        ptLocale.includes('photoErrSparkPlan') &&
+        ptLocale.includes('photoErrTempUnavailable') &&
+        enLocale.includes('photoVerifyServiceBtn') &&
+        enLocale.includes('photoErrTempUnavailable'),
+      'Traduções PT/EN devem distinguir claramente serviço por ativar vs indisponibilidade temporária'
+    );
+  });
+
+  // 91. Supabase Free Storage (Opção 1): Caminho Versionado, Edge Upload, Guardião 850 MB, Pausa 540, Hard Delete e Zero Secrets
+  await checkAsync('Supabase Free Storage: Opção 1 versionada, guarda 850 MB, pausa 540 graciosa, Hard Delete e zero service_role no frontend', async () => {
+    clearStorageAvailabilityCacheForTests();
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+
+    assert(
+      buildDatingPhotoStoragePath('uid_supa_1', 'v_m4x9a12b') === 'datingPhotos/uid_supa_1/v_m4x9a12b.webp',
+      'buildDatingPhotoStoragePath deve produzir caminho versionado Opção 1 quando versionId válido é fornecido'
+    );
+    assert(
+      buildDatingPhotoStoragePath('uid_supa_1') === 'datingPhotos/uid_supa_1/avatar.webp',
+      'buildDatingPhotoStoragePath deve manter fallback avatar.webp sem versionId'
+    );
+
+    const endpoint = 'https://demo-project.supabase.co/functions/v1/dating-photo';
+    const sampleBlob = new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])], {
+      type: 'image/webp',
+    });
+
+    // 1. Fluxo feliz: sonda GET 200 -> POST Bearer -> caminho versionado + URL HTTPS <= 700
+    const seenRequests: Array<{ url: string; method: string; auth?: string | null }> = [];
+    const uploaded = await uploadDatingPhotoWebP('uid_supa_1', sampleBlob, {
+      endpointOverride: endpoint,
+      idToken: 'firebase-id-token-demo',
+      fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+        const method = String(init?.method || 'GET').toUpperCase();
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        seenRequests.push({ url: String(url), method, auth: hdrs.Authorization || null });
+        if (method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                available: true,
+                state: 'available',
+                usedBytes: 1024,
+                maxBytes: 891289600,
+                region: 'eu-west-2',
+              }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              ok: true,
+              photoUrl: 'https://demo-project.supabase.co/storage/v1/object/public/talk2tm-media/datingPhotos/uid_supa_1/v_k91p2z.webp',
+              photoPath: 'datingPhotos/uid_supa_1/v_k91p2z.webp',
+            }),
+        } as Response;
+      }) as typeof fetch,
+    });
+    assert(
+      uploaded.photoPath === 'datingPhotos/uid_supa_1/v_k91p2z.webp' &&
+        uploaded.photoUrl.startsWith('https://') &&
+        seenRequests.length === 2 &&
+        seenRequests[0].method === 'GET' &&
+        seenRequests[1].method === 'POST' &&
+        seenRequests[1].auth === 'Bearer firebase-id-token-demo',
+      'Upload Edge Function deve enviar Firebase ID Token por Bearer e retornar caminho versionado'
+    );
+
+    // 2. Guardião preventivo de 850 MB (507): bloqueia POST antes de tentar upload
+    clearStorageAvailabilityCacheForTests();
+    let postAttemptedWhenFull = false;
+    let quotaErrCode = '';
+    try {
+      await uploadDatingPhotoWebP('uid_supa_1', sampleBlob, {
+        endpointOverride: endpoint,
+        idToken: 'firebase-id-token-demo',
+        fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const method = String(init?.method || 'GET').toUpperCase();
+          if (method === 'POST') postAttemptedWhenFull = true;
+          return {
+            ok: false,
+            status: 507,
+            text: async () =>
+              JSON.stringify({
+                ok: false,
+                available: false,
+                state: 'quota_exceeded',
+                errorCode: 'STORAGE_QUOTA_EXCEEDED',
+                usedBytes: 891289600,
+                maxBytes: 891289600,
+              }),
+          } as Response;
+        }) as typeof fetch,
+      });
+    } catch (err) {
+      quotaErrCode = err instanceof DatingPhotoError ? err.code : '';
+    }
+    assert(
+      quotaErrCode === 'STORAGE_QUOTA_EXCEEDED' && !postAttemptedWhenFull,
+      'Guardião 850 MB (507) deve bloquear preventivamente sem disparar POST'
+    );
+
+    // 3. Degradação graciosa: Supabase pausado (HTTP 540) ou sem endpoint configurado
+    clearStorageAvailabilityCacheForTests();
+    const pausedErr = normalizeStorageUploadError({ status: 540, message: 'Project is paused' });
+    assert(pausedErr.code === 'STORAGE_TEMPORARILY_UNAVAILABLE', 'HTTP 540 (Supabase pausado) deve degradar graciosamente para STORAGE_TEMPORARILY_UNAVAILABLE');
+    const unconfiguredProbe = await probeFirebaseStorageAvailability({
+      endpointOverride: '',
+      forceRefresh: true,
+      isOnline: () => true,
+    });
+    assert(!unconfiguredProbe.available && unconfiguredProbe.state === 'needs_activation', 'Endpoint não configurado deve retornar needs_activation imediatamente');
+
+    // 4. Ordem obrigatória do Hard Delete em src/identity.ts (remoção na Edge Function antes de user.delete)
+    const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    const fnStart = identitySrc.indexOf('export async function deleteOwnAccountCompletely');
+    assert(fnStart !== -1, 'deleteOwnAccountCompletely deve existir em src/identity.ts');
+    const deleteBlock = identitySrc.slice(fnStart);
+    const idxToken = deleteBlock.indexOf('const preDeletePhotoToken = await user.getIdToken()');
+    const idxEdgeDel = deleteBlock.indexOf('await deleteDatingPhotoFromStorage(uid, undefined, preDeletePhotoToken)');
+    const idxAuthDel = deleteBlock.indexOf('await user.delete()');
+    assert(
+      idxToken !== -1 && idxEdgeDel !== -1 && idxAuthDel !== -1 && idxToken < idxEdgeDel && idxEdgeDel < idxAuthDel,
+      'deleteOwnAccountCompletely deve capturar ID token e chamar deleteDatingPhotoFromStorage estritamente antes de user.delete()'
+    );
+
+    // 5. Segurança: zero service_role em qualquer ficheiro de src/ e zero segredos VITE_ no .env.example
+    const walkSrcFiles = (dir: string): string[] => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      return entries.flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        return entry.isDirectory() ? walkSrcFiles(full) : full.endsWith('.ts') ? [full] : [];
+      });
+    };
+    const srcFiles = walkSrcFiles(path.resolve(process.cwd(), 'src'));
+    for (const filePath of srcFiles) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      assert(
+        !content.includes('SUPABASE_SERVICE_ROLE_KEY') && !content.toLowerCase().includes('service_role'),
+        `Nenhum ficheiro em src/ pode conter service_role (${path.relative(process.cwd(), filePath)})`
+      );
+    }
+    const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+    const viteLines = envExample.split('\n').filter((line) => line.trim().startsWith('VITE_'));
+    assert(
+      viteLines.some((l) => l.startsWith('VITE_PHOTO_STORAGE_ENDPOINT=')) &&
+        viteLines.every((l) => !l.includes('SERVICE_ROLE') && !l.includes('KEEPALIVE_TOKEN')),
+      '.env.example deve expor apenas VITE_PHOTO_STORAGE_ENDPOINT no frontend sem segredos'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

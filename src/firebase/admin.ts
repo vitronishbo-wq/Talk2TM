@@ -616,7 +616,8 @@ export async function moderateAdminDatingPhoto(params: {
     updatedAt: nowIso,
   });
   await batch.commit();
-  await deleteDatingPhotoFromStorage(params.targetUid, adminApp);
+  const adminToken = await auth.currentUser.getIdToken().catch(() => null);
+  await deleteDatingPhotoFromStorage(params.targetUid, adminApp, adminToken);
 }
 
 /**

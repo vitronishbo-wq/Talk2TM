@@ -1,0 +1,45 @@
+name: Supabase Keepalive (Anti-Pause 2x/Week)
+
+on:
+  schedule:
+    # Executa 2 vezes por semana (Segundas e Quintas às 09:17 UTC) para impedir pausa por inatividade (7 dias)
+    - cron: '17 9 * * 1,4'
+  workflow_dispatch:
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    name: Ping Supabase Postgres (SELECT 1 / Keepalive)
+    runs-on: ubuntu-latest
+    if: ${{ github.repository != '' }}
+
+    steps:
+      - name: Execute Scheduled Postgres Keepalive
+        env:
+          PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
+          KEEPALIVE_TOKEN: ${{ secrets.SUPABASE_KEEPALIVE_TOKEN }}
+        run: |
+          if [ -z "$PHOTO_ENDPOINT" ] || [ -z "$KEEPALIVE_TOKEN" ]; then
+            echo "::notice::Secrets VITE_PHOTO_STORAGE_ENDPOINT ou SUPABASE_KEEPALIVE_TOKEN ainda não configurados. Keepalive aguardando ativação."
+            exit 0
+          fi
+
+          CLEAN_ENDPOINT="${PHOTO_ENDPOINT%/}"
+          RESP_FILE="$(mktemp)"
+          trap 'rm -f "$RESP_FILE"' EXIT
+
+          HTTP_CODE=$(curl -sS -m 15 -o "$RESP_FILE" -w "%{http_code}" \
+            -H "x-keepalive-token: $KEEPALIVE_TOKEN" \
+            "${CLEAN_ENDPOINT}?action=keepalive")
+
+          echo "Keepalive HTTP status: $HTTP_CODE"
+          cat "$RESP_FILE"
+          echo ""
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::Supabase keepalive falhou com HTTP $HTTP_CODE"
+            exit 1
+          fi

@@ -3240,6 +3240,7 @@ html, body {
   display: none;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
@@ -3253,9 +3254,10 @@ html, body {
 }
 
 .ttm-dating-photo-banner-text {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
   color: var(--text-main);
+  line-height: 1.4;
 }
 
 .ttm-dating-photo-banner.is-error .ttm-dating-photo-banner-text {
@@ -3265,6 +3267,7 @@ html, body {
 .ttm-dating-photo-banner-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
 }

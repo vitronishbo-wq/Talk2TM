@@ -17,6 +17,7 @@ import {
   Room,
   UserSession,
 } from '../types';
+import type { StorageAvailabilityResult } from '../media/photo';
 import {
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
@@ -106,6 +107,7 @@ export interface UIEvents {
     discovery: DatingDiscoveryResult | null;
     matches?: DatingMatch[];
     pendingPhotoUpload?: PendingPhotoUploadRecord | null;
+    storageHealth?: StorageAvailabilityResult | null;
   }>;
   onSaveDatingProfile?: (
     input: DatingProfileInput,

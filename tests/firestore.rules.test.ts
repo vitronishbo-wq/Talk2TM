@@ -2244,11 +2244,13 @@ async function runEmulatorRulesTests(): Promise<void> {
       await seedF4(f4DbA, f4UidA, f4TalkA, 'F4Ana', f4PhoneA, 'woman');
       await seedF4(f4DbB, f4UidB, f4TalkB, 'F4Bruno', f4PhoneB, 'man');
 
-      const validPhotoUrl = `https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0618196986.appspot.com/o/datingPhotos%2F${f4UidA}%2Favatar.webp?alt=media`;
+      const validPhotoUrl = `https://demo.supabase.co/storage/v1/object/public/talk2tm-media/datingPhotos/${f4UidA}/avatar.webp`;
       const validPhotoPath = `datingPhotos/${f4UidA}/avatar.webp`;
+      const versionedPhotoUrl = `https://demo.supabase.co/storage/v1/object/public/talk2tm-media/datingPhotos/${f4UidA}/v_m4x9a12b.webp`;
+      const versionedPhotoPath = `datingPhotos/${f4UidA}/v_m4x9a12b.webp`;
       const validBlurDataUrl = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
 
-      // 1. Dono não pode apontar photoPath de outro utilizador, usar HTTP, injetar nota, usar blur inválido nem marcar 'rejected'
+      // 1. Dono não pode apontar photoPath de outro utilizador, usar HTTP/Base64, ultrapassar 700 chars, injetar nota, usar blur inválido nem marcar 'rejected'
       await assertFails(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           photoUrl: validPhotoUrl,
@@ -2261,8 +2263,38 @@ async function runEmulatorRulesTests(): Promise<void> {
       );
       await assertFails(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: versionedPhotoUrl,
+          photoPath: `datingPhotos/${f4UidB}/v_m4x9a12b.webp`,
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           photoUrl: 'http://insecure.example.com/avatar.webp',
           photoPath: validPhotoPath,
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: validBlurDataUrl,
+          photoPath: versionedPhotoPath,
+          photoStatus: 'approved',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: `https://demo.supabase.co/storage/v1/object/public/talk2tm-media/${'a'.repeat(701)}`,
+          photoPath: versionedPhotoPath,
           photoStatus: 'approved',
           photoUpdatedAt: nowIso,
           photoModerationNote: null,
@@ -2300,11 +2332,11 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // Dono publica foto válida como 'approved' (publish-first) com micro blurDataUrl
+      // Dono publica foto válida com caminho versionado (Opção 1) e micro blurDataUrl
       await assertSucceeds(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
-          photoUrl: validPhotoUrl,
-          photoPath: validPhotoPath,
+          photoUrl: versionedPhotoUrl,
+          photoPath: versionedPhotoPath,
           photoBlurDataUrl: validBlurDataUrl,
           photoStatus: 'approved',
           photoUpdatedAt: nowIso,

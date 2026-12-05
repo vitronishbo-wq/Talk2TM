@@ -14,7 +14,15 @@ import {
   validateDatingFilters,
   validateDatingProfileInput,
 } from '../dating';
-import { compressImageToDatingWebP, DatingPhotoError } from '../media/photo';
+import {
+  compressImageToDatingWebP,
+  DatingPhotoError,
+  isStorageActivationErrorCode,
+  isStorageProvenUnavailable,
+  probeFirebaseStorageAvailability,
+  reconcilePendingPhotoOnSessionStart,
+  type StorageAvailabilityResult,
+} from '../media/photo';
 import {
   clearPendingPhotoUpload,
   getPendingPhotoUpload,
@@ -100,7 +108,9 @@ export interface DatingPanelCallbacks {
     discovery: DatingDiscoveryResult | null;
     matches?: DatingMatch[];
     pendingPhotoUpload?: PendingPhotoUploadRecord | null;
+    storageHealth?: StorageAvailabilityResult | null;
   }>;
+  onProbeStorage?: (opts?: { forceRefresh?: boolean }) => Promise<StorageAvailabilityResult | null>;
   onSaveProfile?: (
     input: DatingProfileInput,
     existingProfile?: DatingProfile | null
@@ -160,6 +170,13 @@ export class DatingPanel {
   private pendingBlockTimer: ReturnType<typeof setTimeout> | null = null;
   private autoCelebratedMatchIds: Set<string> = new Set();
   private stagedPhotoRecord: PendingPhotoUploadRecord | null = null;
+  private storageHealth: StorageAvailabilityResult | null = null;
+  private showPendingPhotoBannerInDiscover = true;
+  private isCheckingStorageService = false;
+  private pendingDiscardConfirm = false;
+  private pendingDiscardTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingRemovePhotoConfirm = false;
+  private pendingRemovePhotoTimer: ReturnType<typeof setTimeout> | null = null;
   private photoUploadProgressPct: number | null = null;
   private photoJustSentKb: number | null = null;
   private isPhotoProcessing = false;
@@ -177,6 +194,8 @@ export class DatingPanel {
   private discoveryPhotoBannerEl!: HTMLElement;
   private discoveryPhotoBannerTextEl!: HTMLElement;
   private discoveryPhotoRetryBtn!: HTMLButtonElement;
+  private discoveryPhotoDiscardBtn!: HTMLButtonElement;
+  private discoveryPhotoDismissBtn!: HTMLButtonElement;
 
   private matchBannerCardEl!: HTMLElement;
   private matchAvatarsEl!: HTMLElement;
@@ -255,6 +274,7 @@ export class DatingPanel {
   private photoFileInput!: HTMLInputElement;
   private photoChooseBtn!: HTMLButtonElement;
   private photoRetryBtn!: HTMLButtonElement;
+  private photoDiscardLocalBtn!: HTMLButtonElement;
   private photoRemoveBtn!: HTMLButtonElement;
   private photoStatusEl!: HTMLElement;
   private photoHintEl!: HTMLElement;
@@ -340,11 +360,28 @@ export class DatingPanel {
     this.discoveryPhotoRetryBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
     this.discoveryPhotoRetryBtn.style.display = 'none';
     this.discoveryPhotoRetryBtn.addEventListener('click', () => {
-      if (this.activeUid) {
-        void this.startBackgroundPhotoUpload(this.activeUid);
-      }
+      void this.handleVerifyOrRetryPhoto();
     });
+
+    this.discoveryPhotoDiscardBtn = document.createElement('button');
+    this.discoveryPhotoDiscardBtn.type = 'button';
+    this.discoveryPhotoDiscardBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
+    this.discoveryPhotoDiscardBtn.style.display = 'none';
+    this.discoveryPhotoDiscardBtn.addEventListener('click', () => {
+      void this.handleDiscardStagedPhotoClick();
+    });
+
+    this.discoveryPhotoDismissBtn = document.createElement('button');
+    this.discoveryPhotoDismissBtn.type = 'button';
+    this.discoveryPhotoDismissBtn.className = 'ttm-btn-mini';
+    this.discoveryPhotoDismissBtn.style.display = 'none';
+    this.discoveryPhotoDismissBtn.addEventListener('click', () => {
+      void this.handleDismissPhotoBannerClick();
+    });
+
     discoveryPhotoActions.appendChild(this.discoveryPhotoRetryBtn);
+    discoveryPhotoActions.appendChild(this.discoveryPhotoDiscardBtn);
+    discoveryPhotoActions.appendChild(this.discoveryPhotoDismissBtn);
     this.discoveryPhotoBannerEl.appendChild(this.discoveryPhotoBannerTextEl);
     this.discoveryPhotoBannerEl.appendChild(discoveryPhotoActions);
 
@@ -839,9 +876,15 @@ export class DatingPanel {
     this.photoRetryBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
     this.photoRetryBtn.style.display = 'none';
     this.photoRetryBtn.addEventListener('click', () => {
-      if (this.activeUid) {
-        void this.startBackgroundPhotoUpload(this.activeUid);
-      }
+      void this.handleVerifyOrRetryPhoto();
+    });
+
+    this.photoDiscardLocalBtn = document.createElement('button');
+    this.photoDiscardLocalBtn.type = 'button';
+    this.photoDiscardLocalBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
+    this.photoDiscardLocalBtn.style.display = 'none';
+    this.photoDiscardLocalBtn.addEventListener('click', () => {
+      void this.handleDiscardStagedPhotoClick();
     });
 
     this.photoRemoveBtn = document.createElement('button');
@@ -854,6 +897,7 @@ export class DatingPanel {
 
     photoActions.appendChild(this.photoChooseBtn);
     photoActions.appendChild(this.photoRetryBtn);
+    photoActions.appendChild(this.photoDiscardLocalBtn);
     photoActions.appendChild(this.photoRemoveBtn);
     photoMetaCol.appendChild(this.photoStatusEl);
     photoMetaCol.appendChild(photoActions);
@@ -1100,6 +1144,8 @@ export class DatingPanel {
     this.photoHintEl.textContent = t('dating.photoHint');
     this.photoRetryBtn.textContent = t('dating.photoRetryBtn');
     this.discoveryPhotoRetryBtn.textContent = t('dating.photoRetryBtn');
+    this.discoveryPhotoDismissBtn.textContent = t('dating.photoDismissBannerBtn');
+    this.discoveryPhotoDismissBtn.setAttribute('aria-label', t('dating.photoDismissBannerAria'));
     this.photoRemoveBtn.textContent = t('dating.photoRemoveBtn');
     this.discoverableLabelEl.textContent = t('dating.discoverableLabel');
     this.pausedLabelEl.textContent = t('dating.pausedLabel');
@@ -1152,8 +1198,23 @@ export class DatingPanel {
     if (key === 'STORAGE_UNAVAILABLE' || msg.startsWith('STORAGE_UNAVAILABLE')) {
       return t('dating.photoErrStorageUnavailable');
     }
+    if (key === 'STORAGE_QUOTA_EXCEEDED' || msg.startsWith('STORAGE_QUOTA_EXCEEDED')) {
+      return t('dating.photoErrQuotaExceeded');
+    }
+    if (key === 'STORAGE_SPARK_PLAN_REQUIRED' || msg.startsWith('STORAGE_SPARK_PLAN_REQUIRED')) {
+      return t('dating.photoErrSparkPlan');
+    }
+    if (key === 'STORAGE_API_DISABLED' || msg.startsWith('STORAGE_API_DISABLED')) {
+      return t('dating.photoErrApiDisabled');
+    }
+    if (key === 'STORAGE_TEMPORARILY_UNAVAILABLE' || msg.startsWith('STORAGE_TEMPORARILY_UNAVAILABLE')) {
+      return t('dating.photoErrTempUnavailable');
+    }
     if (key === 'STORAGE_UPLOAD_TIMEOUT' || msg.startsWith('STORAGE_UPLOAD_TIMEOUT')) {
       return t('dating.photoErrTimeout');
+    }
+    if (key === 'STORAGE_UPLOAD_ABORTED' || msg.startsWith('STORAGE_UPLOAD_ABORTED')) {
+      return t('dating.photoErrAborted');
     }
     if (key === 'NETWORK_OFFLINE' || msg.startsWith('NETWORK_OFFLINE')) {
       return t('dating.photoErrOffline');
@@ -1165,6 +1226,40 @@ export class DatingPanel {
       return t('dating.photoErrUploadFailed');
     }
     return msg || t('app.unexpectedError');
+  }
+
+  private isServiceProvenUnavailableForRecord(record?: PendingPhotoUploadRecord | null): boolean {
+    if (isStorageProvenUnavailable(this.storageHealth)) {
+      return true;
+    }
+    return (
+      isStorageActivationErrorCode(record?.errorCode) ||
+      record?.errorCode === 'STORAGE_QUOTA_EXCEEDED'
+    );
+  }
+
+  private resolvePhotoFailureReason(record: PendingPhotoUploadRecord): string {
+    if (record.errorCode) {
+      return this.mapPhotoError(record.errorCode);
+    }
+    if (this.storageHealth?.errorCode) {
+      return this.mapPhotoError(this.storageHealth.errorCode);
+    }
+    return record.errorMessage || t('dating.photoErrUploadFailed');
+  }
+
+  private async probeStorage(forceRefresh: boolean): Promise<StorageAvailabilityResult | null> {
+    try {
+      if (this.callbacks.onProbeStorage) {
+        return await this.callbacks.onProbeStorage({ forceRefresh });
+      }
+      if (!this.callbacks.onUploadPhoto) {
+        return null;
+      }
+      return await probeFirebaseStorageAvailability({ forceRefresh });
+    } catch {
+      return null;
+    }
   }
 
   private renderPhotoStatusEverywhere(): void {
@@ -1183,33 +1278,62 @@ export class DatingPanel {
       this.discoveryPhotoBannerEl.style.display = 'none';
       return;
     }
+    if (staged && !this.showPendingPhotoBannerInDiscover) {
+      this.discoveryPhotoBannerEl.style.display = 'none';
+      return;
+    }
 
     this.discoveryPhotoBannerEl.style.display = 'flex';
     this.discoveryPhotoBannerEl.classList.remove('is-error');
 
     if (staged) {
       const kb = Math.max(1, Math.round(staged.byteSize / 1024));
+      const needsActivation = this.isServiceProvenUnavailableForRecord(staged);
+      this.discoveryPhotoRetryBtn.disabled = this.isCheckingStorageService || this.isPhotoProcessing;
+      this.discoveryPhotoDiscardBtn.disabled = this.isCheckingStorageService || this.isPhotoProcessing;
+      this.discoveryPhotoDismissBtn.disabled = this.isCheckingStorageService;
+      this.discoveryPhotoDiscardBtn.textContent = this.pendingDiscardConfirm
+        ? t('dating.photoDiscardConfirmBtn')
+        : t('dating.photoDiscardBtn');
+      this.discoveryPhotoDiscardBtn.classList.toggle('is-confirming', this.pendingDiscardConfirm);
+
       if (staged.status === 'uploading') {
         this.discoveryPhotoBannerTextEl.textContent =
           this.photoUploadProgressPct !== null
             ? t('dating.photoUploadingPctState', { pct: this.photoUploadProgressPct })
             : t('dating.photoUploadingState', { kb });
         this.discoveryPhotoRetryBtn.style.display = 'none';
-      } else if (staged.status === 'failed') {
-        const reason = staged.errorMessage || t('dating.photoErrUploadFailed');
+        this.discoveryPhotoDiscardBtn.style.display = 'none';
+        this.discoveryPhotoDismissBtn.style.display = 'none';
+      } else if (staged.status === 'failed' || needsActivation) {
+        const effectiveRecord =
+          needsActivation && !staged.errorCode && this.storageHealth?.errorCode
+            ? { ...staged, errorCode: this.storageHealth.errorCode }
+            : staged;
+        const reason = this.resolvePhotoFailureReason(effectiveRecord);
         this.discoveryPhotoBannerEl.classList.add('is-error');
         this.discoveryPhotoBannerTextEl.textContent = this.currentProfile.photoUrl
           ? `${t('dating.photoFailedState', { reason })} ${t('dating.photoPreviousPreservedHint')}`
           : t('dating.photoFailedState', { reason });
+        this.discoveryPhotoRetryBtn.textContent = needsActivation
+          ? t('dating.photoVerifyServiceBtn')
+          : t('dating.photoRetryBtn');
         this.discoveryPhotoRetryBtn.style.display = 'inline-flex';
+        this.discoveryPhotoDiscardBtn.style.display = 'inline-flex';
+        this.discoveryPhotoDismissBtn.style.display = 'inline-flex';
       } else {
         this.discoveryPhotoBannerTextEl.textContent = t('dating.photoPendingState', { kb });
+        this.discoveryPhotoRetryBtn.textContent = t('dating.photoRetryBtn');
         this.discoveryPhotoRetryBtn.style.display = 'inline-flex';
+        this.discoveryPhotoDiscardBtn.style.display = 'inline-flex';
+        this.discoveryPhotoDismissBtn.style.display = 'inline-flex';
       }
       return;
     }
 
     this.discoveryPhotoRetryBtn.style.display = 'none';
+    this.discoveryPhotoDiscardBtn.style.display = 'none';
+    this.discoveryPhotoDismissBtn.style.display = 'none';
     this.discoveryPhotoBannerTextEl.textContent = t('dating.photoSentState', {
       kb: this.photoJustSentKb ?? 1,
     });
@@ -1230,18 +1354,32 @@ export class DatingPanel {
 
     const staged = this.stagedPhotoRecord;
     const isUploading = staged?.status === 'uploading';
-    const hasAnyPhoto = Boolean(staged || this.currentProfile?.photoUrl);
+    const hasPublishedPhoto = Boolean(this.currentProfile?.photoUrl);
+    const hasAnyPhoto = Boolean(staged || hasPublishedPhoto);
 
     this.photoChooseBtn.disabled = this.isPhotoProcessing || isUploading;
-    this.photoRemoveBtn.disabled = this.isPhotoProcessing;
-    this.photoRetryBtn.disabled = this.isPhotoProcessing || isUploading;
+    this.photoRemoveBtn.disabled = this.isPhotoProcessing || isUploading;
+    this.photoDiscardLocalBtn.disabled = this.isPhotoProcessing || isUploading;
+    this.photoRetryBtn.disabled = this.isPhotoProcessing || isUploading || this.isCheckingStorageService;
     this.photoChooseBtn.textContent = this.isPhotoProcessing
       ? t('dating.photoProcessing')
       : hasAnyPhoto
       ? t('dating.photoReplaceBtn')
       : t('dating.photoChooseBtn');
+
+    this.photoDiscardLocalBtn.textContent = this.pendingDiscardConfirm
+      ? t('dating.photoDiscardConfirmBtn')
+      : t('dating.photoDiscardBtn');
+    this.photoDiscardLocalBtn.classList.toggle('is-confirming', this.pendingDiscardConfirm);
+    this.photoDiscardLocalBtn.style.display =
+      staged && !isUploading && !this.isPhotoProcessing ? 'inline-flex' : 'none';
+
+    this.photoRemoveBtn.textContent = this.pendingRemovePhotoConfirm
+      ? t('dating.photoDiscardConfirmBtn')
+      : t('dating.photoRemoveBtn');
+    this.photoRemoveBtn.classList.toggle('is-confirming', this.pendingRemovePhotoConfirm);
     this.photoRemoveBtn.style.display =
-      hasAnyPhoto && !this.isPhotoProcessing ? 'inline-flex' : 'none';
+      hasPublishedPhoto && !this.isPhotoProcessing ? 'inline-flex' : 'none';
 
     this.photoStatusEl.classList.remove('is-error', 'is-pending');
 
@@ -1254,6 +1392,7 @@ export class DatingPanel {
 
     if (staged) {
       const kb = Math.max(1, Math.round(staged.byteSize / 1024));
+      const needsActivation = this.isServiceProvenUnavailableForRecord(staged);
       if (staged.status === 'uploading') {
         this.photoStatusEl.classList.add('is-pending');
         this.photoStatusEl.textContent =
@@ -1261,18 +1400,26 @@ export class DatingPanel {
             ? t('dating.photoUploadingPctState', { pct: this.photoUploadProgressPct })
             : t('dating.photoUploadingState', { kb });
         this.photoRetryBtn.style.display = 'none';
-      } else if (staged.status === 'failed') {
+      } else if (staged.status === 'failed' || needsActivation) {
         this.photoStatusEl.classList.add('is-error');
-        const reason = staged.errorMessage || t('dating.photoErrUploadFailed');
+        const effectiveRecord =
+          needsActivation && !staged.errorCode && this.storageHealth?.errorCode
+            ? { ...staged, errorCode: this.storageHealth.errorCode }
+            : staged;
+        const reason = this.resolvePhotoFailureReason(effectiveRecord);
         this.photoStatusEl.textContent = this.currentProfile?.photoUrl
           ? `${t('dating.photoFailedState', { reason })} ${t('dating.photoPreviousPreservedHint')}`
           : t('dating.photoFailedState', { reason });
+        this.photoRetryBtn.textContent = needsActivation
+          ? t('dating.photoVerifyServiceBtn')
+          : t('dating.photoRetryBtn');
         this.photoRetryBtn.style.display = this.currentProfile ? 'inline-flex' : 'none';
       } else {
         this.photoStatusEl.classList.add('is-pending');
         this.photoStatusEl.textContent = this.currentProfile
           ? t('dating.photoPendingState', { kb })
           : t('dating.photoStagedReady', { kb });
+        this.photoRetryBtn.textContent = t('dating.photoRetryBtn');
         this.photoRetryBtn.style.display = this.currentProfile ? 'inline-flex' : 'none';
       }
       return;
@@ -1297,8 +1444,11 @@ export class DatingPanel {
     const uid = this.activeUid;
     if (!uid) return;
     this.isPhotoProcessing = true;
+    this.pendingDiscardConfirm = false;
+    this.pendingRemovePhotoConfirm = false;
     this.photoJustSentKb = null;
     this.photoUploadProgressPct = null;
+    this.showPendingPhotoBannerInDiscover = true;
     this.profileFeedbackEl.textContent = '';
     this.profileFeedbackEl.classList.remove('is-error');
     this.renderPhotoStatusEverywhere();
@@ -1310,6 +1460,12 @@ export class DatingPanel {
       const bytes = await compressed.blob.arrayBuffer();
       const generation = bumpDatingPhotoGeneration(uid);
       const nowIso = new Date().toISOString();
+
+      if (!this.storageHealth) {
+        this.storageHealth = await this.probeStorage(false);
+      }
+      const provenUnavailable = isStorageProvenUnavailable(this.storageHealth);
+
       const record: PendingPhotoUploadRecord = {
         uid,
         mimeType: 'image/webp',
@@ -1319,17 +1475,25 @@ export class DatingPanel {
         height: compressed.height,
         previewDataUrl: compressed.previewDataUrl,
         blurDataUrl: compressed.blurDataUrl,
-        status: 'pending',
-        errorCode: null,
+        status: provenUnavailable ? 'failed' : 'pending',
+        errorCode: provenUnavailable ? (this.storageHealth?.errorCode || 'STORAGE_UNAVAILABLE') : null,
         errorMessage: null,
         attemptCount: 0,
         generation,
         createdAt: nowIso,
         updatedAt: nowIso,
+        bannerDismissedAt: null,
+        lastCheckedAt: this.storageHealth?.checkedAt || null,
       };
       this.stagedPhotoRecord = record;
       await savePendingPhotoUpload(record);
-      this.callbacks.onSelfPhotoChanged?.(uid, compressed.previewDataUrl);
+      // Nunca simula sucesso nem exibe foto local não confirmada nos avatares globais
+      this.callbacks.onSelfPhotoChanged?.(uid, this.resolveSelfAvatarPhotoUrl());
+
+      if (provenUnavailable) {
+        this.profileFeedbackEl.textContent = this.mapPhotoError(record.errorCode);
+        this.profileFeedbackEl.classList.add('is-error');
+      }
     } catch (err) {
       this.profileFeedbackEl.textContent = this.mapPhotoError(err);
       this.profileFeedbackEl.classList.add('is-error');
@@ -1338,10 +1502,128 @@ export class DatingPanel {
       this.renderPhotoStatusEverywhere();
     }
 
-    // Inicia envio independente em segundo plano (sem bloquear edição ou fecho do formulário)
-    if (this.activeUid === uid && this.currentProfile && this.stagedPhotoRecord) {
+    // Só inicia envio em segundo plano se o serviço não estiver comprovadamente por ativar
+    if (
+      this.activeUid === uid &&
+      this.currentProfile &&
+      this.stagedPhotoRecord &&
+      this.stagedPhotoRecord.status === 'pending' &&
+      !isStorageProvenUnavailable(this.storageHealth)
+    ) {
       void this.startBackgroundPhotoUpload(uid);
     }
+  }
+
+  private async handleVerifyOrRetryPhoto(): Promise<void> {
+    const uid = this.activeUid;
+    if (!uid || !this.stagedPhotoRecord || this.isCheckingStorageService) return;
+
+    if (this.isServiceProvenUnavailableForRecord(this.stagedPhotoRecord)) {
+      this.isCheckingStorageService = true;
+      this.renderPhotoStatusEverywhere();
+      try {
+        const health = await this.probeStorage(true);
+        if (this.activeUid !== uid) return;
+        this.storageHealth = health;
+        const nowIso = new Date().toISOString();
+
+        if (!health || !health.available) {
+          const code = health?.errorCode || this.stagedPhotoRecord.errorCode || 'STORAGE_UNAVAILABLE';
+          const updated: PendingPhotoUploadRecord = {
+            ...this.stagedPhotoRecord,
+            status: 'failed',
+            errorCode: code,
+            errorMessage: null,
+            lastCheckedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.stagedPhotoRecord = updated;
+          await savePendingPhotoUpload(updated);
+
+          const notice = isStorageActivationErrorCode(code)
+            ? t('dating.photoServiceStillNeedsActivation')
+            : this.mapPhotoError(code);
+          if (this.isEditingProfile) {
+            this.profileFeedbackEl.textContent = notice;
+            this.profileFeedbackEl.classList.add('is-error');
+          } else {
+            this.discoveryFeedbackEl.textContent = notice;
+            this.discoveryFeedbackEl.classList.add('is-error');
+          }
+          return;
+        }
+
+        // Serviço confirmado disponível: reabilita envio real
+        const readyRecord: PendingPhotoUploadRecord = {
+          ...this.stagedPhotoRecord,
+          status: 'pending',
+          errorCode: null,
+          errorMessage: null,
+          lastCheckedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        this.stagedPhotoRecord = readyRecord;
+        await savePendingPhotoUpload(readyRecord);
+      } finally {
+        this.isCheckingStorageService = false;
+        this.renderPhotoStatusEverywhere();
+      }
+    }
+
+    await this.startBackgroundPhotoUpload(uid);
+  }
+
+  private async handleDiscardStagedPhotoClick(): Promise<void> {
+    const uid = this.activeUid;
+    if (!uid || !this.stagedPhotoRecord || this.isPhotoProcessing) return;
+
+    if (!this.pendingDiscardConfirm) {
+      this.pendingDiscardConfirm = true;
+      if (this.pendingDiscardTimer) clearTimeout(this.pendingDiscardTimer);
+      this.pendingDiscardTimer = setTimeout(() => {
+        if (this.pendingDiscardConfirm) {
+          this.pendingDiscardConfirm = false;
+          this.renderPhotoStatusEverywhere();
+        }
+      }, 4000);
+      this.renderPhotoStatusEverywhere();
+      return;
+    }
+
+    if (this.pendingDiscardTimer) {
+      clearTimeout(this.pendingDiscardTimer);
+      this.pendingDiscardTimer = null;
+    }
+    this.pendingDiscardConfirm = false;
+    bumpDatingPhotoGeneration(uid);
+    this.stagedPhotoRecord = null;
+    this.photoUploadProgressPct = null;
+    this.photoJustSentKb = null;
+    this.showPendingPhotoBannerInDiscover = false;
+    await clearPendingPhotoUpload(uid).catch(() => {});
+    this.callbacks.onSelfPhotoChanged?.(uid, this.resolveSelfAvatarPhotoUrl());
+
+    if (this.isEditingProfile) {
+      this.profileFeedbackEl.textContent = t('dating.photoLocalDiscarded');
+      this.profileFeedbackEl.classList.remove('is-error');
+    } else {
+      this.discoveryFeedbackEl.textContent = t('dating.photoLocalDiscarded');
+      this.discoveryFeedbackEl.classList.remove('is-error');
+    }
+    this.renderPhotoStatusEverywhere();
+  }
+
+  private async handleDismissPhotoBannerClick(): Promise<void> {
+    if (!this.stagedPhotoRecord) return;
+    const nowIso = new Date().toISOString();
+    const updated: PendingPhotoUploadRecord = {
+      ...this.stagedPhotoRecord,
+      bannerDismissedAt: nowIso,
+    };
+    this.stagedPhotoRecord = updated;
+    this.showPendingPhotoBannerInDiscover = false;
+    await savePendingPhotoUpload(updated).catch(() => {});
+    this.renderDiscoveryPhotoBanner();
   }
 
   private async startBackgroundPhotoUpload(uid: string): Promise<void> {
@@ -1359,6 +1641,30 @@ export class DatingPanel {
       return;
     }
 
+    if (!this.storageHealth) {
+      this.storageHealth = await this.probeStorage(false);
+    }
+    if (
+      isStorageProvenUnavailable(this.storageHealth) ||
+      isStorageActivationErrorCode(staged.errorCode) ||
+      staged.errorCode === 'STORAGE_QUOTA_EXCEEDED'
+    ) {
+      const code = this.storageHealth?.errorCode || staged.errorCode || 'STORAGE_UNAVAILABLE';
+      const nowIso = new Date().toISOString();
+      const blockedRecord: PendingPhotoUploadRecord = {
+        ...staged,
+        status: 'failed',
+        errorCode: code,
+        errorMessage: null,
+        lastCheckedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.stagedPhotoRecord = blockedRecord;
+      await savePendingPhotoUpload(blockedRecord);
+      this.renderPhotoStatusEverywhere();
+      return;
+    }
+
     const expectedGen = staged.generation || getDatingPhotoGeneration(uid);
     const uploadingRecord: PendingPhotoUploadRecord = {
       ...staged,
@@ -1366,10 +1672,12 @@ export class DatingPanel {
       status: 'uploading',
       errorCode: null,
       errorMessage: null,
+      bannerDismissedAt: null,
       attemptCount: (staged.attemptCount || 0) + 1,
       updatedAt: new Date().toISOString(),
     };
     this.stagedPhotoRecord = uploadingRecord;
+    this.showPendingPhotoBannerInDiscover = true;
     this.photoUploadProgressPct = null;
     this.photoJustSentKb = null;
     this.renderPhotoStatusEverywhere();
@@ -1412,25 +1720,59 @@ export class DatingPanel {
       }
       const errCode = err instanceof DatingPhotoError ? err.code : 'STORAGE_UPLOAD_FAILED';
       if (errCode === 'STORAGE_UPLOAD_ABORTED') {
+        const pausedRecord: PendingPhotoUploadRecord = {
+          ...uploadingRecord,
+          status: 'failed',
+          errorCode: 'STORAGE_UPLOAD_ABORTED',
+          errorMessage: null,
+          updatedAt: new Date().toISOString(),
+        };
+        this.stagedPhotoRecord = pausedRecord;
+        this.photoUploadProgressPct = null;
+        this.showPendingPhotoBannerInDiscover = true;
+        await savePendingPhotoUpload(pausedRecord);
+        this.callbacks.onSelfPhotoChanged?.(uid, this.resolveSelfAvatarPhotoUrl());
         return;
+      }
+      if (errCode === 'STORAGE_QUOTA_EXCEEDED') {
+        this.storageHealth = {
+          available: false,
+          state: 'quota_exceeded',
+          errorCode: 'STORAGE_QUOTA_EXCEEDED',
+          checkedAt: new Date().toISOString(),
+        };
+      } else if (isStorageActivationErrorCode(errCode)) {
+        this.storageHealth = {
+          available: false,
+          state: 'needs_activation',
+          errorCode: errCode as DatingPhotoError['code'],
+          checkedAt: new Date().toISOString(),
+        };
       }
       const reason = this.mapPhotoError(err);
       const failedRecord: PendingPhotoUploadRecord = {
         ...uploadingRecord,
         status: 'failed',
         errorCode: errCode,
-        errorMessage: reason,
+        errorMessage: null,
         updatedAt: new Date().toISOString(),
       };
       this.stagedPhotoRecord = failedRecord;
       this.photoUploadProgressPct = null;
+      this.showPendingPhotoBannerInDiscover = true;
       await savePendingPhotoUpload(failedRecord);
+      this.callbacks.onSelfPhotoChanged?.(uid, this.resolveSelfAvatarPhotoUrl());
 
       if (this.isEditingProfile) {
         this.profileFeedbackEl.textContent = reason;
         this.profileFeedbackEl.classList.add('is-error');
       } else {
-        this.discoveryFeedbackEl.textContent = t('dating.profileSavedPhotoFailed');
+        this.discoveryFeedbackEl.textContent =
+          errCode === 'STORAGE_QUOTA_EXCEEDED'
+            ? reason
+            : isStorageActivationErrorCode(errCode)
+            ? t('dating.profileSavedPhotoNeedsActivation')
+            : t('dating.profileSavedPhotoFailed');
         this.discoveryFeedbackEl.classList.add('is-error');
       }
     } finally {
@@ -1441,7 +1783,27 @@ export class DatingPanel {
   }
 
   private async handleRemovePhotoClick(): Promise<void> {
-    if (this.isPhotoProcessing) return;
+    if (this.isPhotoProcessing || !this.currentProfile?.photoUrl) return;
+
+    if (!this.pendingRemovePhotoConfirm) {
+      this.pendingRemovePhotoConfirm = true;
+      if (this.pendingRemovePhotoTimer) clearTimeout(this.pendingRemovePhotoTimer);
+      this.pendingRemovePhotoTimer = setTimeout(() => {
+        if (this.pendingRemovePhotoConfirm) {
+          this.pendingRemovePhotoConfirm = false;
+          this.renderPhotoStatusEverywhere();
+        }
+      }, 4000);
+      this.renderPhotoStatusEverywhere();
+      return;
+    }
+
+    if (this.pendingRemovePhotoTimer) {
+      clearTimeout(this.pendingRemovePhotoTimer);
+      this.pendingRemovePhotoTimer = null;
+    }
+    this.pendingRemovePhotoConfirm = false;
+
     const uid = this.activeUid;
     if (uid) {
       bumpDatingPhotoGeneration(uid);
@@ -1451,7 +1813,7 @@ export class DatingPanel {
     this.photoUploadProgressPct = null;
     this.photoJustSentKb = null;
 
-    if (!this.currentProfile || !this.callbacks.onRemovePhoto) {
+    if (!this.callbacks.onRemovePhoto) {
       if (uid) {
         this.callbacks.onSelfPhotoChanged?.(uid, null);
       }
@@ -1480,21 +1842,12 @@ export class DatingPanel {
   }
 
   private resolveSelfAvatarPhotoUrl(): string | null {
-    if (this.stagedPhotoRecord?.previewDataUrl) {
-      return this.stagedPhotoRecord.previewDataUrl;
-    }
     const p = this.currentProfile;
     if (!p || p.photoStatus === 'rejected' || p.photoStatus === 'none') {
       return null;
     }
     if (typeof p.photoUrl === 'string' && p.photoUrl.startsWith('https://')) {
       return p.photoUrl;
-    }
-    if (
-      typeof p.photoBlurDataUrl === 'string' &&
-      /^data:image\/(webp|png|jpeg);base64,/i.test(p.photoBlurDataUrl)
-    ) {
-      return p.photoBlurDataUrl;
     }
     return null;
   }
@@ -1526,8 +1879,21 @@ export class DatingPanel {
       clearTimeout(this.pendingBlockTimer);
       this.pendingBlockTimer = null;
     }
+    this.pendingDiscardConfirm = false;
+    if (this.pendingDiscardTimer) {
+      clearTimeout(this.pendingDiscardTimer);
+      this.pendingDiscardTimer = null;
+    }
+    this.pendingRemovePhotoConfirm = false;
+    if (this.pendingRemovePhotoTimer) {
+      clearTimeout(this.pendingRemovePhotoTimer);
+      this.pendingRemovePhotoTimer = null;
+    }
     this.autoCelebratedMatchIds.clear();
     this.stagedPhotoRecord = null;
+    this.storageHealth = null;
+    this.showPendingPhotoBannerInDiscover = true;
+    this.isCheckingStorageService = false;
     this.photoUploadProgressPct = null;
     this.photoJustSentKb = null;
     this.isPhotoProcessing = false;
@@ -1607,21 +1973,26 @@ export class DatingPanel {
         workspace.pendingPhotoUpload !== undefined
           ? workspace.pendingPhotoUpload
           : await getPendingPhotoUpload(targetUid).catch(() => null);
-      if (persistedUpload && persistedUpload.uid === targetUid) {
-        const wasInterrupted = persistedUpload.status === 'uploading';
-        const restored: PendingPhotoUploadRecord = wasInterrupted
-          ? {
-              ...persistedUpload,
-              status: 'pending',
-              updatedAt: new Date().toISOString(),
-            }
-          : persistedUpload;
-        this.stagedPhotoRecord = restored;
-        if (wasInterrupted) {
-          void savePendingPhotoUpload(restored);
-        }
-      } else {
-        this.stagedPhotoRecord = null;
+
+      this.storageHealth =
+        workspace.storageHealth !== undefined
+          ? workspace.storageHealth
+          : await this.probeStorage(true);
+      if (this.activeUid !== targetUid) return;
+
+      const reconciled = reconcilePendingPhotoOnSessionStart({
+        record: persistedUpload && persistedUpload.uid === targetUid ? persistedUpload : null,
+        currentProfile: this.currentProfile,
+        storageHealth: this.storageHealth,
+      });
+
+      this.stagedPhotoRecord = reconciled.record;
+      this.showPendingPhotoBannerInDiscover = reconciled.showBannerInDiscover;
+
+      if (reconciled.action === 'clear_invalid') {
+        await clearPendingPhotoUpload(targetUid).catch(() => {});
+      } else if (reconciled.action === 'update' && reconciled.record) {
+        await savePendingPhotoUpload(reconciled.record).catch(() => {});
       }
 
       if (!this.currentProfile) {
@@ -1644,8 +2015,9 @@ export class DatingPanel {
         }
       }
 
-      // Retoma automaticamente upload interrompido após recarregamento da app
+      // Retoma automaticamente apenas se Storage estiver disponível e não excedido limite de tentativas
       if (
+        reconciled.shouldAutoRetry &&
         this.currentProfile &&
         this.stagedPhotoRecord &&
         this.stagedPhotoRecord.status === 'pending' &&
@@ -1777,7 +2149,15 @@ export class DatingPanel {
 
       // Fecha o editor imediatamente assim que os dados essenciais são confirmados
       this.isEditingProfile = false;
-      if (this.stagedPhotoRecord) {
+      const photoBlockedByActivation =
+        this.stagedPhotoRecord && this.isServiceProvenUnavailableForRecord(this.stagedPhotoRecord);
+      if (photoBlockedByActivation) {
+        this.discoveryFeedbackEl.textContent =
+          this.stagedPhotoRecord?.errorCode === 'STORAGE_QUOTA_EXCEEDED' ||
+          this.storageHealth?.state === 'quota_exceeded'
+            ? t('dating.photoErrQuotaExceeded')
+            : t('dating.profileSavedPhotoNeedsActivation');
+      } else if (this.stagedPhotoRecord && this.stagedPhotoRecord.status !== 'failed') {
         this.discoveryFeedbackEl.textContent = t('dating.profileSavedPhotoPending');
       } else if (res.pendingOfflineSync) {
         this.discoveryFeedbackEl.textContent = t('dating.profileSavedOffline');
@@ -1799,7 +2179,12 @@ export class DatingPanel {
         this.render();
       }
 
-      if (this.stagedPhotoRecord && this.callbacks.onUploadPhoto) {
+      if (
+        this.stagedPhotoRecord &&
+        this.stagedPhotoRecord.status === 'pending' &&
+        !photoBlockedByActivation &&
+        this.callbacks.onUploadPhoto
+      ) {
         void this.startBackgroundPhotoUpload(targetUid);
       }
     } catch (err: any) {

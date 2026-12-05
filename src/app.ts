@@ -70,7 +70,7 @@ import {
   upsertOwnDatingProfileWithSyncMeta,
   validateDatingFilters,
 } from './dating';
-import { DatingPhotoError } from './media/photo';
+import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
 import { dispatchDiscreetNotification } from './notifications';
 import { recordUserWeeklyActivityIfNeeded } from './growth';
 import {
@@ -3199,11 +3199,13 @@ export class Talk2TMApp {
     discovery: DatingDiscoveryResult | null;
     matches: DatingMatch[];
     pendingPhotoUpload: PendingPhotoUploadRecord | null;
+    storageHealth: StorageAvailabilityResult | null;
   }> {
     const uid = await this.ensureActiveNonAnonUid();
-    const [profile, pendingPhotoUpload] = await Promise.all([
+    const [profile, pendingPhotoUpload, storageHealth] = await Promise.all([
       getOwnDatingProfile(uid),
       getPendingPhotoUpload(uid).catch(() => null),
+      probeFirebaseStorageAvailability({ forceRefresh: true }).catch(() => null),
     ]);
     if (profile) {
       this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? null);
@@ -3228,7 +3230,7 @@ export class Talk2TMApp {
     }
     const rawMatches = this.hubDatingMatches.length > 0 ? this.hubDatingMatches : loadLocalDatingMatches(uid);
     const matches = this.filterUnblockedDatingMatches(rawMatches, uid);
-    return { profile, filters, discovery, matches, pendingPhotoUpload };
+    return { profile, filters, discovery, matches, pendingPhotoUpload, storageHealth };
   }
 
   private async handleSaveDatingProfile(

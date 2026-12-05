@@ -2394,13 +2394,16 @@ export async function deleteOwnAccountCompletely(params: {
       finalBatch.delete(optionalRefs[idx]);
     }
   });
+  // Captura ID Token ainda válido antes da eliminação da conta para autorizar remoção na Edge Function
+  const preDeletePhotoToken = await user.getIdToken().catch(() => null);
+
   if (userSnap.exists()) {
     finalBatch.delete(userRef);
   }
   await finalBatch.commit();
 
-  // 7b. Remove eventual fotografia Dating no Firebase Storage (antes de apagar o utilizador no Auth)
-  await deleteDatingPhotoFromStorage(uid);
+  // 7b. Remove eventual fotografia Dating na Edge Function (estritamente antes de apagar o utilizador no Auth)
+  await deleteDatingPhotoFromStorage(uid, undefined, preDeletePhotoToken);
 
   // 8. Elimina o registo no Firebase Auth
   await user.delete();

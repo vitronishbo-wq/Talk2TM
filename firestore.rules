@@ -962,7 +962,7 @@ service cloud.firestore {
              )) &&
              (!('photoPath' in data) || data.photoPath == null || (
                data.photoPath is string &&
-               data.photoPath == 'datingPhotos/' + profileUid + '/avatar.webp'
+               data.photoPath.matches('^datingPhotos/' + profileUid + '/[a-zA-Z0-9_-]{6,64}\\.webp$')
              )) &&
              (!('photoBlurDataUrl' in data) || data.photoBlurDataUrl == null || (
                data.photoBlurDataUrl is string &&
@@ -993,7 +993,7 @@ service cloud.firestore {
              (
                data.photoStatus in ['approved', 'pending'] &&
                ('photoUrl' in data) && data.photoUrl is string && data.photoUrl.matches('^https://.*') &&
-               ('photoPath' in data) && data.photoPath == 'datingPhotos/' + profileUid + '/avatar.webp' &&
+               ('photoPath' in data) && data.photoPath.matches('^datingPhotos/' + profileUid + '/[a-zA-Z0-9_-]{6,64}\\.webp$') &&
                (!('photoModerationNote' in data) || data.photoModerationNote == null)
              );
     }

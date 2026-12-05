@@ -1,12 +1,7 @@
 import { FirebaseApp } from 'firebase/app';
-import {
-  deleteObject,
-  getDownloadURL,
-  getStorage,
-  ref,
-  uploadBytesResumable,
-} from 'firebase/storage';
-import { getFirebaseApp, initFirebase } from '../firebase/firestore';
+import { getAuth } from 'firebase/auth';
+import { getFirebaseApp, getFirebaseAuth, initFirebase } from '../firebase/firestore';
+import type { DatingProfile, PendingPhotoUploadRecord } from '../types';
 
 export const DATING_PHOTO_MAX_DIMENSION = 720;
 export const DATING_PHOTO_MIN_DIMENSION = 300;
@@ -15,6 +10,8 @@ export const DATING_PHOTO_MAX_RAW_BYTES = 25 * 1024 * 1024;
 export const DATING_PHOTO_BLUR_MAX_LEN = 700;
 export const DATING_PHOTO_UPLOAD_TIMEOUT_MS = 15_000;
 export const DATING_PHOTO_ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const STORAGE_PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+export const STALE_FAILED_PHOTO_BANNER_MS = 24 * 60 * 60 * 1000;
 
 export type DatingPhotoErrorCode =
   | 'PHOTO_UNSUPPORTED_TYPE'
@@ -29,19 +26,68 @@ export type DatingPhotoErrorCode =
   | 'AUTH_REQUIRED'
   | 'FIREBASE_NOT_INITIALIZED'
   | 'STORAGE_UNAVAILABLE'
+  | 'STORAGE_SPARK_PLAN_REQUIRED'
+  | 'STORAGE_API_DISABLED'
+  | 'STORAGE_QUOTA_EXCEEDED'
+  | 'STORAGE_TEMPORARILY_UNAVAILABLE'
   | 'STORAGE_UPLOAD_TIMEOUT'
   | 'STORAGE_UPLOAD_ABORTED'
   | 'STORAGE_PERMISSION_DENIED'
   | 'NETWORK_OFFLINE'
   | 'STORAGE_UPLOAD_FAILED';
 
+export type StorageErrorCategory =
+  | 'bucket_not_found'
+  | 'spark_plan_required'
+  | 'api_disabled'
+  | 'quota_exceeded'
+  | 'permission_denied'
+  | 'network_error'
+  | 'upload_interrupted'
+  | 'temporarily_unavailable'
+  | 'unknown';
+
+export function classifyStorageErrorCategory(code?: string | null): StorageErrorCategory {
+  switch (code) {
+    case 'STORAGE_UNAVAILABLE':
+      return 'bucket_not_found';
+    case 'STORAGE_SPARK_PLAN_REQUIRED':
+      return 'spark_plan_required';
+    case 'STORAGE_API_DISABLED':
+      return 'api_disabled';
+    case 'STORAGE_QUOTA_EXCEEDED':
+      return 'quota_exceeded';
+    case 'STORAGE_PERMISSION_DENIED':
+      return 'permission_denied';
+    case 'NETWORK_OFFLINE':
+      return 'network_error';
+    case 'STORAGE_UPLOAD_ABORTED':
+    case 'STORAGE_UPLOAD_TIMEOUT':
+      return 'upload_interrupted';
+    case 'STORAGE_TEMPORARILY_UNAVAILABLE':
+      return 'temporarily_unavailable';
+    default:
+      return 'unknown';
+  }
+}
+
+export function isStorageActivationErrorCode(code?: string | null): boolean {
+  return (
+    code === 'STORAGE_UNAVAILABLE' ||
+    code === 'STORAGE_SPARK_PLAN_REQUIRED' ||
+    code === 'STORAGE_API_DISABLED'
+  );
+}
+
 export class DatingPhotoError extends Error {
   public readonly code: DatingPhotoErrorCode;
+  public readonly category: StorageErrorCategory;
 
   constructor(code: DatingPhotoErrorCode, detail?: string) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = 'DatingPhotoError';
     this.code = code;
+    this.category = classifyStorageErrorCategory(code);
   }
 }
 
@@ -64,6 +110,9 @@ export interface UploadDatingPhotoOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
+  idToken?: string | null;
+  endpointOverride?: string | null;
+  fetchImpl?: typeof fetch;
 }
 
 export function isSupportedPhotoMimeType(mime: string | null | undefined): boolean {
@@ -95,8 +144,37 @@ export function computeTargetPhotoDimensions(
   };
 }
 
-export function buildDatingPhotoStoragePath(uid: string): string {
-  return `datingPhotos/${String(uid || '').trim()}/avatar.webp`;
+export function buildDatingPhotoStoragePath(uid: string, versionId?: string): string {
+  const cleanUid = String(uid || '').trim();
+  const cleanVer =
+    typeof versionId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(versionId.trim())
+      ? versionId.trim()
+      : 'avatar';
+  return `datingPhotos/${cleanUid}/${cleanVer}.webp`;
+}
+
+export function getPhotoStorageEndpoint(override?: string | null): string {
+  let raw = typeof override === 'string' ? override.trim() : '';
+  if (!raw && typeof import.meta !== 'undefined' && (import.meta as any).env) {
+    raw = String((import.meta as any).env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
+  }
+  if (!raw && typeof process !== 'undefined' && process.env) {
+    raw = String(process.env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
+  }
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1'
+    ) {
+      return parsed.toString().replace(/\/+$/, '');
+    }
+  } catch {
+    return '';
+  }
+  return '';
 }
 
 /**
@@ -518,62 +596,815 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
   }
 }
 
+export type StorageServiceState =
+  | 'available'
+  | 'needs_activation'
+  | 'quota_exceeded'
+  | 'temporarily_unavailable'
+  | 'offline'
+  | 'unconfigured';
+
+export interface StorageAvailabilityResult {
+  available: boolean;
+  state: StorageServiceState;
+  errorCode?: DatingPhotoErrorCode;
+  httpStatus?: number;
+  detail?: string;
+  checkedAt: string;
+  bucket?: string;
+  usedBytes?: number;
+  maxBytes?: number;
+  region?: string;
+}
+
+export interface ProbeStorageOptions {
+  appOverride?: FirebaseApp | null;
+  endpointOverride?: string | null;
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  isOnline?: () => boolean;
+}
+
+let cachedStorageAvailability: StorageAvailabilityResult | null = null;
+let cachedStorageAvailabilityKey: string | null = null;
+let ongoingStorageProbe: Promise<StorageAvailabilityResult> | null = null;
+
+export function getCachedStorageAvailability(): StorageAvailabilityResult | null {
+  return cachedStorageAvailability;
+}
+
+export function clearStorageAvailabilityCacheForTests(): void {
+  cachedStorageAvailability = null;
+  cachedStorageAvailabilityKey = null;
+  ongoingStorageProbe = null;
+}
+
+export function isStorageProvenUnavailable(res?: StorageAvailabilityResult | null): boolean {
+  return Boolean(
+    res &&
+      !res.available &&
+      (res.state === 'needs_activation' || res.state === 'quota_exceeded')
+  );
+}
+
+function extractRawStorageErrorFields(err: unknown): {
+  code: string;
+  status: number | null;
+  serverResponse: string;
+  message: string;
+  combinedLower: string;
+  detail: string;
+} {
+  const anyErr = (err && typeof err === 'object' ? err : {}) as {
+    code?: unknown;
+    status?: unknown;
+    status_?: unknown;
+    httpStatus?: unknown;
+    serverResponse?: unknown;
+    customData?: { serverResponse?: unknown; httpStatus?: unknown } | null;
+    message?: unknown;
+  };
+
+  const code = typeof anyErr.code === 'string' ? anyErr.code.trim().toLowerCase() : '';
+  const rawStatus =
+    anyErr.status ?? anyErr.status_ ?? anyErr.httpStatus ?? anyErr.customData?.httpStatus;
+  const parsedStatus =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : typeof rawStatus === 'string' && /^\d{3}$/.test(rawStatus.trim())
+      ? Number(rawStatus.trim())
+      : null;
+
+  const rawServerResponse =
+    anyErr.serverResponse ?? anyErr.customData?.serverResponse ?? '';
+  const serverResponse =
+    typeof rawServerResponse === 'string'
+      ? rawServerResponse
+      : rawServerResponse
+      ? JSON.stringify(rawServerResponse)
+      : '';
+
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof anyErr.message === 'string'
+      ? anyErr.message
+      : String(err || '');
+
+  const detailParts = [message, serverResponse].filter(
+    (part) => typeof part === 'string' && part.trim().length > 0
+  );
+  const detail = detailParts.join(' | ');
+  const combinedLower = [code, message, serverResponse].join(' ').toLowerCase();
+
+  return {
+    code,
+    status: parsedStatus,
+    serverResponse,
+    message,
+    combinedLower,
+    detail,
+  };
+}
+
 export function normalizeStorageUploadError(
   err: unknown,
-  context?: { timedOut?: boolean; aborted?: boolean }
+  context?: {
+    timedOut?: boolean;
+    aborted?: boolean;
+    online?: boolean;
+    probeResult?: StorageAvailabilityResult | null;
+  }
 ): DatingPhotoError {
   if (err instanceof DatingPhotoError) {
     return err;
   }
-  if (context?.aborted) {
-    return new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
+
+  const { code, status, serverResponse, combinedLower, detail } = extractRawStorageErrorFields(err);
+
+  // 1. Upload interrompido (cancelamento explícito, abort ou timeout)
+  if (
+    context?.aborted ||
+    code === 'storage/canceled' ||
+    code === 'storage/app-deleted' ||
+    combinedLower.includes('upload canceled') ||
+    combinedLower.includes('user canceled') ||
+    combinedLower.includes('aborted') ||
+    combinedLower.includes('interrupted')
+  ) {
+    return new DatingPhotoError('STORAGE_UPLOAD_ABORTED', detail);
   }
-  if (context?.timedOut) {
-    return new DatingPhotoError('STORAGE_UPLOAD_TIMEOUT');
+  if (
+    context?.timedOut ||
+    code === 'storage/retry-limit-exceeded' ||
+    combinedLower.includes('retry-limit-exceeded') ||
+    combinedLower.includes('timed out') ||
+    combinedLower.includes('timeout') ||
+    status === 408
+  ) {
+    return new DatingPhotoError('STORAGE_UPLOAD_TIMEOUT', detail);
   }
 
-  const code = String((err as { code?: string })?.code || '').toLowerCase();
-  const message = err instanceof Error ? err.message : String(err || '');
-  const lowerMsg = message.toLowerCase();
+  // 2. API desactivada (SERVICE_DISABLED / AccessNotConfigured)
+  if (
+    combinedLower.includes('service_disabled') ||
+    combinedLower.includes('accessnotconfigured') ||
+    combinedLower.includes('api has not been used') ||
+    combinedLower.includes('has not been used in project') ||
+    combinedLower.includes('api disabled') ||
+    combinedLower.includes('api is disabled') ||
+    combinedLower.includes('api not enabled') ||
+    (combinedLower.includes('firebasestorage.googleapis.com') &&
+      (combinedLower.includes('disabled') || combinedLower.includes('not enabled')))
+  ) {
+    return new DatingPhotoError('STORAGE_API_DISABLED', detail);
+  }
 
+  // 2b. Guardião preventivo de cota gratuita (Supabase 850 MB / HTTP 507)
+  if (
+    status === 507 ||
+    combinedLower.includes('storage_quota_exceeded') ||
+    combinedLower.includes('storage_quota_guard_reached') ||
+    combinedLower.includes('quota_guard')
+  ) {
+    return new DatingPhotoError('STORAGE_QUOTA_EXCEEDED', detail);
+  }
+
+  // 3. Plano Spark sem acesso / faturação ou cota exigida (402 / quota-exceeded / Spark / Blaze / 412)
+  if (
+    status === 402 ||
+    code === 'storage/quota-exceeded' ||
+    combinedLower.includes('spark') ||
+    combinedLower.includes('blaze') ||
+    combinedLower.includes('billing') ||
+    combinedLower.includes('payment required') ||
+    combinedLower.includes('upgrade') ||
+    combinedLower.includes('has not been set up') ||
+    combinedLower.includes('service not provisioned') ||
+    status === 412
+  ) {
+    return new DatingPhotoError('STORAGE_SPARK_PLAN_REQUIRED', detail);
+  }
+
+  // 4. Bucket / serviço inexistente ou endpoint não configurado (404 / bucket-not-found / no-default-bucket)
   if (
     code === 'storage/bucket-not-found' ||
     code === 'storage/project-not-found' ||
-    lowerMsg.includes('404') ||
-    lowerMsg.includes('not found') ||
-    lowerMsg.includes('bucket')
+    code === 'storage/no-default-bucket' ||
+    code === 'storage/invalid-default-bucket' ||
+    status === 404 ||
+    combinedLower.includes('404') ||
+    combinedLower.includes('not found') ||
+    combinedLower.includes('no default bucket') ||
+    combinedLower.includes('bucket') ||
+    combinedLower.includes('photo-endpoint-unconfigured')
   ) {
-    return new DatingPhotoError('STORAGE_UNAVAILABLE', message);
+    return new DatingPhotoError('STORAGE_UNAVAILABLE', detail);
   }
+
+  // 5. Erro de autorização (regras, token Firebase inválido, App Check)
   if (
     code === 'storage/unauthorized' ||
     code === 'storage/unauthenticated' ||
-    lowerMsg.includes('permission') ||
-    lowerMsg.includes('unauthorized') ||
-    lowerMsg.includes('403')
+    code === 'storage/unauthorized-app' ||
+    status === 401 ||
+    status === 403 ||
+    combinedLower.includes('permission') ||
+    combinedLower.includes('unauthorized') ||
+    combinedLower.includes('unauthenticated') ||
+    combinedLower.includes('app check') ||
+    combinedLower.includes('401') ||
+    combinedLower.includes('403')
   ) {
-    return new DatingPhotoError('STORAGE_PERMISSION_DENIED', message);
+    return new DatingPhotoError('STORAGE_PERMISSION_DENIED', detail);
   }
-  if (code === 'storage/retry-limit-exceeded' || lowerMsg.includes('timeout')) {
-    return new DatingPhotoError('STORAGE_UPLOAD_TIMEOUT', message);
-  }
-  if (code === 'storage/canceled') {
-    return new DatingPhotoError('STORAGE_UPLOAD_ABORTED', message);
-  }
+
+  // 6. Indisponibilidade temporária do servidor (5xx ou projecto Supabase pausado 540)
   if (
-    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-    lowerMsg.includes('offline') ||
-    lowerMsg.includes('network') ||
-    lowerMsg.includes('failed to fetch')
+    status === 540 ||
+    (status !== null && status >= 500 && status < 600) ||
+    combinedLower.includes('project is paused') ||
+    combinedLower.includes('temporarily unavailable') ||
+    combinedLower.includes('service unavailable') ||
+    combinedLower.includes('storage_temporarily_unavailable') ||
+    combinedLower.includes('502') ||
+    combinedLower.includes('503')
   ) {
-    return new DatingPhotoError('NETWORK_OFFLINE', message);
+    return new DatingPhotoError('STORAGE_TEMPORARILY_UNAVAILABLE', detail);
   }
-  return new DatingPhotoError('STORAGE_UPLOAD_FAILED', message);
+
+  // 7. Se o SDK/fetch reportou CORS/status 0 e já temos sonda HTTP direta:
+  if (context?.probeResult && !context.probeResult.available && context.probeResult.errorCode) {
+    return new DatingPhotoError(
+      context.probeResult.errorCode,
+      context.probeResult.detail || detail
+    );
+  }
+
+  // 8. Falha de rede
+  const isOffline =
+    context?.online !== undefined
+      ? !context.online
+      : typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (
+    isOffline ||
+    combinedLower.includes('offline') ||
+    combinedLower.includes('network') ||
+    combinedLower.includes('failed to fetch') ||
+    combinedLower.includes('net::err_') ||
+    combinedLower.includes('econn') ||
+    combinedLower.includes('dns') ||
+    (code === 'storage/unknown' && status === 0 && !serverResponse)
+  ) {
+    return new DatingPhotoError('NETWORK_OFFLINE', detail);
+  }
+
+  return new DatingPhotoError('STORAGE_UPLOAD_FAILED', detail);
 }
 
 /**
- * Envia a fotografia WebP para o caminho determinístico `datingPhotos/{uid}/avatar.webp`
- * com limite rígido de retry e timeout explícito, evitando bloqueios de 10 minutos do SDK.
+ * Sonda leve de disponibilidade do serviço de armazenamento de fotografias:
+ * - Quando VITE_PHOTO_STORAGE_ENDPOINT está configurado (Supabase Edge Function),
+ *   consulta GET /health (lendo Postgres + estado do bucket e teto de 850 MB).
+ * - Quando um teste injeta appOverride explicitamente, sonda o bucket legado fornecido.
+ * - Caso o endpoint externo ainda não esteja configurado, devolve needs_activation de imediato
+ *   sem bloquear o restante da aplicação (login, descoberta e chat continuam normais).
+ */
+export async function probeFirebaseStorageAvailability(
+  options: ProbeStorageOptions = {}
+): Promise<StorageAvailabilityResult> {
+  const isOnline = options.isOnline
+    ? options.isOnline()
+    : typeof navigator === 'undefined' || navigator.onLine !== false;
+  const nowIso = new Date().toISOString();
+
+  if (!isOnline) {
+    const offlineResult: StorageAvailabilityResult = {
+      available: false,
+      state: 'offline',
+      errorCode: 'NETWORK_OFFLINE',
+      checkedAt: nowIso,
+    };
+    cachedStorageAvailability = offlineResult;
+    return offlineResult;
+  }
+
+  const endpoint = getPhotoStorageEndpoint(options.endpointOverride);
+  const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+
+  // Modo 1: Endpoint Supabase Edge Function configurado
+  if (endpoint) {
+    if (
+      !options.forceRefresh &&
+      cachedStorageAvailability &&
+      cachedStorageAvailabilityKey === endpoint &&
+      Date.now() - Date.parse(cachedStorageAvailability.checkedAt) < STORAGE_PROBE_CACHE_TTL_MS &&
+      cachedStorageAvailability.state !== 'offline'
+    ) {
+      return cachedStorageAvailability;
+    }
+
+    if (!fetchFn) {
+      return {
+        available: true,
+        state: 'available',
+        checkedAt: nowIso,
+        bucket: 'supabase',
+      };
+    }
+
+    if (ongoingStorageProbe && !options.forceRefresh) {
+      return await ongoingStorageProbe;
+    }
+
+    const probePromise = (async (): Promise<StorageAvailabilityResult> => {
+      const checkedAt = new Date().toISOString();
+      const timeoutMs = Math.max(1000, options.timeoutMs ?? 4500);
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+
+      try {
+        const res = await fetchFn(endpoint, {
+          method: 'GET',
+          signal: controller?.signal,
+        });
+        const bodyText = await res.text().catch(() => '');
+        let parsed: any = null;
+        try {
+          parsed = bodyText ? JSON.parse(bodyText) : null;
+        } catch {
+          parsed = null;
+        }
+
+        if (res.status === 200 && parsed?.available !== false) {
+          const okRes: StorageAvailabilityResult = {
+            available: true,
+            state: 'available',
+            httpStatus: 200,
+            usedBytes: typeof parsed?.usedBytes === 'number' ? parsed.usedBytes : undefined,
+            maxBytes: typeof parsed?.maxBytes === 'number' ? parsed.maxBytes : undefined,
+            region: typeof parsed?.region === 'string' ? parsed.region : undefined,
+            checkedAt,
+            bucket: 'supabase',
+          };
+          cachedStorageAvailability = okRes;
+          cachedStorageAvailabilityKey = endpoint;
+          return okRes;
+        }
+
+        if (res.status === 507 || parsed?.errorCode === 'STORAGE_QUOTA_EXCEEDED') {
+          const quotaRes: StorageAvailabilityResult = {
+            available: false,
+            state: 'quota_exceeded',
+            errorCode: 'STORAGE_QUOTA_EXCEEDED',
+            httpStatus: res.status || 507,
+            usedBytes: typeof parsed?.usedBytes === 'number' ? parsed.usedBytes : undefined,
+            maxBytes: typeof parsed?.maxBytes === 'number' ? parsed.maxBytes : undefined,
+            detail: bodyText || 'STORAGE_QUOTA_GUARD_REACHED',
+            checkedAt,
+            bucket: 'supabase',
+          };
+          cachedStorageAvailability = quotaRes;
+          cachedStorageAvailabilityKey = endpoint;
+          return quotaRes;
+        }
+
+        if (res.status === 404 || parsed?.state === 'needs_activation') {
+          const unavailRes: StorageAvailabilityResult = {
+            available: false,
+            state: 'needs_activation',
+            errorCode: 'STORAGE_UNAVAILABLE',
+            httpStatus: res.status || 404,
+            detail: bodyText || 'storage-endpoint-not-found',
+            checkedAt,
+            bucket: 'supabase',
+          };
+          cachedStorageAvailability = unavailRes;
+          cachedStorageAvailabilityKey = endpoint;
+          return unavailRes;
+        }
+
+        const tempRes: StorageAvailabilityResult = {
+          available: false,
+          state: 'temporarily_unavailable',
+          errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE',
+          httpStatus: res.status,
+          detail: bodyText,
+          checkedAt,
+          bucket: 'supabase',
+        };
+        cachedStorageAvailability = tempRes;
+        cachedStorageAvailabilityKey = endpoint;
+        return tempRes;
+      } catch (err: any) {
+        const stillOnline = options.isOnline
+          ? options.isOnline()
+          : typeof navigator === 'undefined' || navigator.onLine !== false;
+        const netRes: StorageAvailabilityResult = {
+          available: false,
+          state: stillOnline ? 'temporarily_unavailable' : 'offline',
+          errorCode: stillOnline ? 'STORAGE_TEMPORARILY_UNAVAILABLE' : 'NETWORK_OFFLINE',
+          detail: err instanceof Error ? err.message : String(err || ''),
+          checkedAt,
+          bucket: 'supabase',
+        };
+        cachedStorageAvailability = netRes;
+        cachedStorageAvailabilityKey = endpoint;
+        return netRes;
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (ongoingStorageProbe === probePromise) {
+          ongoingStorageProbe = null;
+        }
+      }
+    })();
+
+    ongoingStorageProbe = probePromise;
+    return await probePromise;
+  }
+
+  // Modo 2: Testes unitários com appOverride explícito (compatibilidade retroativa)
+  const app = options.appOverride;
+  if (!app) {
+    const unconfiguredRes: StorageAvailabilityResult = {
+      available: false,
+      state: 'needs_activation',
+      errorCode: 'STORAGE_UNAVAILABLE',
+      detail: 'photo-endpoint-unconfigured',
+      checkedAt: nowIso,
+      bucket: '',
+    };
+    cachedStorageAvailability = unconfiguredRes;
+    cachedStorageAvailabilityKey = '';
+    return unconfiguredRes;
+  }
+
+  const bucket = String(app.options?.storageBucket || '').trim();
+  if (!bucket) {
+    const noBucket: StorageAvailabilityResult = {
+      available: false,
+      state: 'needs_activation',
+      errorCode: 'STORAGE_UNAVAILABLE',
+      detail: 'no-default-bucket',
+      checkedAt: nowIso,
+      bucket: '',
+    };
+    cachedStorageAvailability = noBucket;
+    cachedStorageAvailabilityKey = '';
+    return noBucket;
+  }
+
+  if (
+    !options.forceRefresh &&
+    cachedStorageAvailability &&
+    cachedStorageAvailabilityKey === bucket &&
+    Date.now() - Date.parse(cachedStorageAvailability.checkedAt) < STORAGE_PROBE_CACHE_TTL_MS &&
+    cachedStorageAvailability.state !== 'offline'
+  ) {
+    return cachedStorageAvailability;
+  }
+
+  if (!fetchFn) {
+    return {
+      available: true,
+      state: 'available',
+      checkedAt: nowIso,
+      bucket,
+    };
+  }
+
+  const legacyTimeoutMs = Math.max(1000, options.timeoutMs ?? 4500);
+  const legacyController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const legacyTimer = legacyController
+    ? setTimeout(() => legacyController.abort(), legacyTimeoutMs)
+    : undefined;
+
+  try {
+    const legacyUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+      bucket
+    )}/o?maxResults=1`;
+    const res = await fetchFn(legacyUrl, { method: 'GET', signal: legacyController?.signal });
+    const bodyText = await res.text().catch(() => '');
+    const lowerBody = bodyText.toLowerCase();
+
+    if (res.status === 200 || res.status === 401) {
+      return { available: true, state: 'available', httpStatus: res.status, checkedAt: nowIso, bucket };
+    }
+    if (res.status === 403) {
+      if (lowerBody.includes('service_disabled') || lowerBody.includes('accessnotconfigured') || lowerBody.includes('is disabled')) {
+        return {
+          available: false,
+          state: 'needs_activation',
+          errorCode: 'STORAGE_API_DISABLED',
+          httpStatus: 403,
+          detail: bodyText,
+          checkedAt: nowIso,
+          bucket,
+        };
+      }
+      if (lowerBody.includes('billing') || lowerBody.includes('spark') || lowerBody.includes('blaze') || lowerBody.includes('upgrade')) {
+        return {
+          available: false,
+          state: 'needs_activation',
+          errorCode: 'STORAGE_SPARK_PLAN_REQUIRED',
+          httpStatus: 403,
+          detail: bodyText,
+          checkedAt: nowIso,
+          bucket,
+        };
+      }
+      return { available: true, state: 'available', httpStatus: 403, checkedAt: nowIso, bucket };
+    }
+    if (res.status === 402 || res.status === 412) {
+      return {
+        available: false,
+        state: 'needs_activation',
+        errorCode: 'STORAGE_SPARK_PLAN_REQUIRED',
+        httpStatus: res.status,
+        detail: bodyText,
+        checkedAt: nowIso,
+        bucket,
+      };
+    }
+    if (res.status === 404) {
+      return {
+        available: false,
+        state: 'needs_activation',
+        errorCode: 'STORAGE_UNAVAILABLE',
+        httpStatus: 404,
+        detail: bodyText || 'bucket-not-found (404)',
+        checkedAt: nowIso,
+        bucket,
+      };
+    }
+    if (res.status >= 500) {
+      return {
+        available: false,
+        state: 'temporarily_unavailable',
+        errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE',
+        httpStatus: res.status,
+        detail: bodyText,
+        checkedAt: nowIso,
+        bucket,
+      };
+    }
+    return { available: true, state: 'available', httpStatus: res.status, checkedAt: nowIso, bucket };
+  } catch (err: any) {
+    return {
+      available: false,
+      state: 'temporarily_unavailable',
+      errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE',
+      detail: err instanceof Error ? err.message : String(err || ''),
+      checkedAt: nowIso,
+      bucket,
+    };
+  } finally {
+    if (legacyTimer) clearTimeout(legacyTimer);
+  }
+}
+
+export interface PendingPhotoReconciliationResult {
+  action: 'none' | 'keep' | 'update' | 'clear_invalid';
+  record: PendingPhotoUploadRecord | null;
+  showBannerInDiscover: boolean;
+  shouldAutoRetry: boolean;
+}
+
+/**
+ * Reconcilia registos locais pendentes/failed no IndexedDB ao iniciar uma sessão:
+ * - Nunca apaga fotografias locais válidas sem confirmação;
+ * - Reavalia o estado real do Storage e atualiza mensagens antigas/genéricas;
+ * - Impede novas tentativas automáticas quando o serviço necessita de ativação ou falhou repetidamente;
+ * - Evita exibir avisos antigos indefinidamente na tela de descoberta.
+ */
+export function reconcilePendingPhotoOnSessionStart(params: {
+  record: PendingPhotoUploadRecord | null;
+  currentProfile: Pick<DatingProfile, 'photoUrl' | 'photoStatus' | 'photoUpdatedAt'> | null;
+  storageHealth: StorageAvailabilityResult | null;
+  nowMs?: number;
+}): PendingPhotoReconciliationResult {
+  const { record, storageHealth } = params;
+  if (!record) {
+    return {
+      action: 'none',
+      record: null,
+      showBannerInDiscover: false,
+      shouldAutoRetry: false,
+    };
+  }
+
+  const hasValidBytes =
+    Boolean(record.bytes) &&
+    record.byteSize > 0 &&
+    (record.bytes instanceof ArrayBuffer
+      ? record.bytes.byteLength > 0
+      : ArrayBuffer.isView(record.bytes as unknown) &&
+        (record.bytes as unknown as ArrayBufferView).byteLength > 0);
+
+  if (!hasValidBytes) {
+    return {
+      action: 'clear_invalid',
+      record: null,
+      showBannerInDiscover: false,
+      shouldAutoRetry: false,
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const prevRefTimeMs = Date.parse(record.updatedAt || record.createdAt || nowIso);
+  const ageMs = Number.isFinite(prevRefTimeMs) ? Math.max(0, nowMs - prevRefTimeMs) : 0;
+  const isStaleNotice = ageMs > STALE_FAILED_PHOTO_BANNER_MS;
+  const provenNeedsActivation = isStorageProvenUnavailable(storageHealth);
+
+  // 1. Upload que ficou interrompido em 'uploading' após recarregamento
+  if (record.status === 'uploading') {
+    if (provenNeedsActivation) {
+      const updated: PendingPhotoUploadRecord = {
+        ...record,
+        status: 'failed',
+        errorCode: storageHealth!.errorCode || 'STORAGE_UNAVAILABLE',
+        errorMessage: null,
+        bannerDismissedAt: null,
+        lastCheckedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      return {
+        action: 'update',
+        record: updated,
+        showBannerInDiscover: true,
+        shouldAutoRetry: false,
+      };
+    }
+
+    if (
+      storageHealth &&
+      (storageHealth.state === 'offline' ||
+        storageHealth.state === 'temporarily_unavailable' ||
+        storageHealth.state === 'quota_exceeded')
+    ) {
+      const updated: PendingPhotoUploadRecord = {
+        ...record,
+        status: 'failed',
+        errorCode: storageHealth.errorCode || 'NETWORK_OFFLINE',
+        errorMessage: null,
+        lastCheckedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      return {
+        action: 'update',
+        record: updated,
+        showBannerInDiscover: !record.bannerDismissedAt,
+        shouldAutoRetry: false,
+      };
+    }
+
+    const updated: PendingPhotoUploadRecord = {
+      ...record,
+      status: 'pending',
+      errorCode: null,
+      errorMessage: null,
+      lastCheckedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    return {
+      action: 'update',
+      record: updated,
+      showBannerInDiscover: !record.bannerDismissedAt,
+      shouldAutoRetry: true,
+    };
+  }
+
+  // 2. Registo em estado 'pending'
+  if (record.status === 'pending') {
+    if (provenNeedsActivation || storageHealth?.state === 'quota_exceeded') {
+      const updated: PendingPhotoUploadRecord = {
+        ...record,
+        status: 'failed',
+        errorCode: storageHealth!.errorCode || 'STORAGE_UNAVAILABLE',
+        errorMessage: null,
+        bannerDismissedAt: null,
+        lastCheckedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      return {
+        action: 'update',
+        record: updated,
+        showBannerInDiscover: true,
+        shouldAutoRetry: false,
+      };
+    }
+
+    if (
+      storageHealth &&
+      (storageHealth.state === 'offline' || storageHealth.state === 'temporarily_unavailable')
+    ) {
+      return {
+        action: 'keep',
+        record,
+        showBannerInDiscover: !record.bannerDismissedAt,
+        shouldAutoRetry: false,
+      };
+    }
+
+    return {
+      action: 'keep',
+      record,
+      showBannerInDiscover: !record.bannerDismissedAt,
+      shouldAutoRetry: (record.attemptCount || 0) < 3,
+    };
+  }
+
+  // 3. Registo antigo em estado 'failed'
+  if (provenNeedsActivation || storageHealth?.state === 'quota_exceeded') {
+    const nextCode = storageHealth!.errorCode || 'STORAGE_UNAVAILABLE';
+    const codeUpgraded = record.errorCode !== nextCode || Boolean(record.errorMessage);
+    const updated: PendingPhotoUploadRecord = {
+      ...record,
+      status: 'failed',
+      errorCode: nextCode,
+      errorMessage: null,
+      bannerDismissedAt: record.errorCode !== nextCode ? null : record.bannerDismissedAt ?? null,
+      lastCheckedAt: nowIso,
+      updatedAt: record.errorCode !== nextCode ? nowIso : record.updatedAt,
+    };
+    const showBanner =
+      record.errorCode !== nextCode ? true : !record.bannerDismissedAt && !isStaleNotice;
+    return {
+      action: codeUpgraded ? 'update' : 'keep',
+      record: updated,
+      showBannerInDiscover: showBanner,
+      shouldAutoRetry: false,
+    };
+  }
+
+  // Storage agora está acessível: limpa falhas transitórias/antigas obsoletas para permitir nova tentativa limpa sem apagar a foto
+  if (storageHealth?.available) {
+    const wasTransientOrLegacy =
+      !record.errorCode ||
+      record.errorCode === 'STORAGE_UPLOAD_FAILED' ||
+      record.errorCode === 'STORAGE_UNAVAILABLE' ||
+      record.errorCode === 'STORAGE_SPARK_PLAN_REQUIRED' ||
+      record.errorCode === 'STORAGE_API_DISABLED' ||
+      record.errorCode === 'STORAGE_QUOTA_EXCEEDED' ||
+      record.errorCode === 'STORAGE_TEMPORARILY_UNAVAILABLE' ||
+      record.errorCode === 'NETWORK_OFFLINE' ||
+      record.errorCode === 'STORAGE_UPLOAD_TIMEOUT' ||
+      record.errorCode === 'STORAGE_UPLOAD_ABORTED';
+
+    if (wasTransientOrLegacy) {
+      const updated: PendingPhotoUploadRecord = {
+        ...record,
+        status: 'pending',
+        errorCode: null,
+        errorMessage: null,
+        lastCheckedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      return {
+        action: 'update',
+        record: updated,
+        showBannerInDiscover: !record.bannerDismissedAt && !isStaleNotice,
+        shouldAutoRetry: false,
+      };
+    }
+  }
+
+  if (
+    storageHealth &&
+    (storageHealth.state === 'offline' || storageHealth.state === 'temporarily_unavailable')
+  ) {
+    const nextCode = storageHealth.errorCode || 'NETWORK_OFFLINE';
+    const updated: PendingPhotoUploadRecord = {
+      ...record,
+      errorCode: nextCode,
+      errorMessage: null,
+      lastCheckedAt: nowIso,
+    };
+    return {
+      action: record.errorCode !== nextCode || Boolean(record.errorMessage) ? 'update' : 'keep',
+      record: updated,
+      showBannerInDiscover: !record.bannerDismissedAt && !isStaleNotice,
+      shouldAutoRetry: false,
+    };
+  }
+
+  const sanitized: PendingPhotoUploadRecord = record.errorMessage
+    ? { ...record, errorMessage: null }
+    : record;
+  return {
+    action: record.errorMessage ? 'update' : 'keep',
+    record: sanitized,
+    showBannerInDiscover: !record.bannerDismissedAt && !isStaleNotice,
+    shouldAutoRetry: false,
+  };
+}
+
+/**
+ * Envia a fotografia WebP para a Supabase Edge Function autenticada com Firebase ID Token,
+ * gerando caminho versionado `datingPhotos/{uid}/{versionId}.webp` e aplicando bloqueio
+ * preventivo aos 850 MB, timeout explícito e zero perda da foto anterior em falha.
  */
 export async function uploadDatingPhotoWebP(
   uid: string,
@@ -592,145 +1423,165 @@ export async function uploadDatingPhotoWebP(
     throw new DatingPhotoError('NETWORK_OFFLINE');
   }
 
-  if (!getFirebaseApp()) {
-    await initFirebase();
+  const endpoint = getPhotoStorageEndpoint(options.endpointOverride);
+  if (!endpoint) {
+    throw new DatingPhotoError('STORAGE_UNAVAILABLE', 'photo-endpoint-unconfigured');
   }
-  const app = getFirebaseApp();
-  if (!app) throw new DatingPhotoError('FIREBASE_NOT_INITIALIZED');
+
+  // Sonda prévia anti-loop e guardião de quota (850 MB)
+  const preCheck = await probeFirebaseStorageAvailability({
+    endpointOverride: endpoint,
+    fetchImpl: options.fetchImpl,
+  });
+  if (preCheck.state === 'offline') {
+    throw new DatingPhotoError('NETWORK_OFFLINE', preCheck.detail);
+  }
+  if (preCheck.state === 'quota_exceeded' || preCheck.errorCode === 'STORAGE_QUOTA_EXCEEDED') {
+    throw new DatingPhotoError('STORAGE_QUOTA_EXCEEDED', preCheck.detail);
+  }
+  if (isStorageProvenUnavailable(preCheck) || preCheck.state === 'temporarily_unavailable') {
+    throw new DatingPhotoError(preCheck.errorCode || 'STORAGE_UNAVAILABLE', preCheck.detail);
+  }
+
+  let idToken = options.idToken || null;
+  if (!idToken) {
+    if (!getFirebaseApp()) {
+      await initFirebase().catch(() => {});
+    }
+    const auth = getFirebaseAuth();
+    idToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+  }
+  if (!idToken) {
+    throw new DatingPhotoError('AUTH_REQUIRED');
+  }
+
+  const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchFn) {
+    throw new DatingPhotoError('STORAGE_UNAVAILABLE', 'fetch-unavailable');
+  }
 
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? DATING_PHOTO_UPLOAD_TIMEOUT_MS);
-  const startedAt = Date.now();
-  const photoPath = buildDatingPhotoStoragePath(uid);
-  const storage = getStorage(app);
-  // Evita retries internos de 10 minutos do SDK padrão do Firebase Storage
-  storage.maxUploadRetryTime = Math.min(timeoutMs, 10_000);
-  storage.maxOperationRetryTime = Math.min(timeoutMs, 10_000);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  let aborted = false;
 
-  const storageRef = ref(storage, photoPath);
-  const task = uploadBytesResumable(storageRef, blob, {
-    contentType: 'image/webp',
-    cacheControl: 'public, max-age=3600',
-  });
+  const onExternalAbort = () => {
+    aborted = true;
+    controller?.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
+    }
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller?.abort();
+  }, timeoutMs);
 
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
+  try {
+    options.onProgress?.(20);
+    const form = new FormData();
+    form.append('uid', uid);
+    form.append('file', blob, 'avatar.webp');
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      options.signal?.removeEventListener('abort', onAbort);
-    };
+    const res = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: form,
+      signal: controller?.signal,
+    });
 
-    const onAbort = () => {
-      if (settled) return;
-      aborted = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignora
-      }
-      settled = true;
-      cleanup();
-      reject(new DatingPhotoError('STORAGE_UPLOAD_ABORTED'));
-    };
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        onAbort();
-        return;
-      }
-      options.signal.addEventListener('abort', onAbort, { once: true });
+    options.onProgress?.(85);
+    const rawText = await res.text().catch(() => '');
+    let payload: any = null;
+    try {
+      payload = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      payload = null;
     }
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignora
-      }
-      settled = true;
-      cleanup();
-      reject(new DatingPhotoError('STORAGE_UPLOAD_TIMEOUT'));
-    }, timeoutMs);
+    if (!res.ok || !payload?.ok) {
+      throw normalizeStorageUploadError(
+        {
+          code: payload?.errorCode,
+          status: res.status,
+          serverResponse: rawText,
+          message: payload?.detail || payload?.error || `HTTP ${res.status}`,
+        },
+        { timedOut, aborted }
+      );
+    }
 
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (settled || !options.onProgress || !snap.totalBytes) return;
-        const pct = Math.min(99, Math.max(1, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
-        options.onProgress(pct);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(normalizeStorageUploadError(err, { timedOut, aborted }));
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      }
-    );
-  });
+    const photoUrl = typeof payload.photoUrl === 'string' ? payload.photoUrl.trim() : '';
+    const photoPath = typeof payload.photoPath === 'string' ? payload.photoPath.trim() : '';
+    const expectedPathRegex = new RegExp(`^datingPhotos/${uid.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}/[a-zA-Z0-9_-]{6,64}\\.webp$`);
+    if (!photoUrl.startsWith('https://') || !expectedPathRegex.test(photoPath)) {
+      throw new DatingPhotoError('STORAGE_UPLOAD_FAILED', 'Invalid photo response from server');
+    }
 
-  if (options.signal?.aborted) {
-    throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
-  }
-
-  const remainingMs = Math.max(1_500, timeoutMs - (Date.now() - startedAt));
-  let urlTimer: ReturnType<typeof setTimeout> | undefined;
-  let onUrlAbort: (() => void) | undefined;
-  try {
-    const photoUrl = await Promise.race([
-      getDownloadURL(storageRef),
-      new Promise<never>((_, reject) => {
-        urlTimer = setTimeout(() => reject(new DatingPhotoError('STORAGE_UPLOAD_TIMEOUT')), remainingMs);
-        if (options.signal) {
-          onUrlAbort = () => reject(new DatingPhotoError('STORAGE_UPLOAD_ABORTED'));
-          if (options.signal.aborted) {
-            onUrlAbort();
-          } else {
-            options.signal.addEventListener('abort', onUrlAbort, { once: true });
-          }
-        }
-      }),
-    ]);
     options.onProgress?.(100);
     return { photoUrl, photoPath };
   } catch (err) {
-    throw normalizeStorageUploadError(err, { aborted: options.signal?.aborted });
+    throw normalizeStorageUploadError(err, { timedOut, aborted });
   } finally {
-    if (urlTimer) clearTimeout(urlTimer);
-    if (onUrlAbort && options.signal) {
-      options.signal.removeEventListener('abort', onUrlAbort);
+    clearTimeout(timer);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
     }
   }
 }
 
 export async function deleteDatingPhotoFromStorage(
   uid: string,
-  appOverride?: FirebaseApp | null
+  appOverride?: FirebaseApp | null,
+  idTokenOverride?: string | null,
+  endpointOverride?: string | null,
+  fetchImpl?: typeof fetch
 ): Promise<void> {
   if (!uid) return;
+  const endpoint = getPhotoStorageEndpoint(endpointOverride);
+  if (!endpoint) return;
+  const fetchFn = fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchFn) return;
+
   try {
-    let app = appOverride ?? getFirebaseApp();
-    if (!app) {
-      await initFirebase();
-      app = getFirebaseApp();
+    let token = idTokenOverride || null;
+    if (!token) {
+      if (appOverride) {
+        const secondaryAuth = getAuth(appOverride);
+        token = secondaryAuth.currentUser
+          ? await secondaryAuth.currentUser.getIdToken().catch(() => null)
+          : null;
+      } else {
+        if (!getFirebaseApp()) {
+          await initFirebase().catch(() => {});
+        }
+        const auth = getFirebaseAuth();
+        token = auth?.currentUser
+          ? await auth.currentUser.getIdToken().catch(() => null)
+          : null;
+      }
     }
-    if (!app) return;
-    const storage = getStorage(app);
-    storage.maxOperationRetryTime = 5_000;
-    const storageRef = ref(storage, buildDatingPhotoStoragePath(uid));
-    await deleteObject(storageRef);
-  } catch (err: any) {
-    const code = err?.code || '';
-    if (code === 'storage/object-not-found') return;
-    // Best-effort cleanup so missing Storage setup never blocks profile removal/Hard Delete
+    if (!token) return;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5_000) : undefined;
+    try {
+      await fetchFn(`${endpoint}?uid=${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        signal: controller?.signal,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    // Best-effort cleanup para que Supabase pausado/offline nunca bloqueie remoção de foto, moderação ou Hard Delete
   }
 }
