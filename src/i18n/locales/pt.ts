@@ -224,6 +224,7 @@ export const pt: TranslationDictionary = {
   'connect.outgoingEmpty': 'Nenhum convite aguardando resposta.',
   'connect.outgoingFallback': 'Convite enviado',
   'connect.awaitingAcceptance': 'Aguardando aceite...',
+  'connect.awaitingSyncPending': 'Pendente de envio (sem rede)...',
   'connect.conversationsTitle': 'Conversas',
   'connect.conversationsEmpty': 'Nenhuma conversa ativa ainda.',
   'connect.privateChatSub': 'Chat privado 1:1',
@@ -385,6 +386,8 @@ export const pt: TranslationDictionary = {
   'err.authRequiredForInvite': 'Sessão autenticada necessária para enviar convite.',
   'err.codeNotFound': 'Código Talk2TM não encontrado.',
   'err.authRequiredForAccept': 'Autenticação ativa necessária para aceitar o convite.',
+  'err.inviteOfflineUnavailable': 'Sem ligação à internet. Ligue-se para enviar ou responder a convites.',
+  'err.inviteNoLongerPending': 'Este convite já não está pendente.',
   'err.identityNeededInvite': 'Identidade necessária para enviar convite.',
   'err.identityNeededAccept': 'Identidade Talk2TM necessária para aceitar convite.',
 

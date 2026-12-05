@@ -224,6 +224,7 @@ export const fr: TranslationDictionary = {
   'connect.outgoingEmpty': 'Aucune invitation en attente de réponse.',
   'connect.outgoingFallback': 'Invitation envoyée',
   'connect.awaitingAcceptance': "En attente d'acceptation...",
+  'connect.awaitingSyncPending': "En attente d'envoi (hors ligne)...",
   'connect.conversationsTitle': 'Conversations',
   'connect.conversationsEmpty': 'Aucune conversation active pour le moment.',
   'connect.privateChatSub': 'Discussion privée 1:1',
@@ -385,6 +386,8 @@ export const fr: TranslationDictionary = {
   'err.authRequiredForInvite': "Session authentifiée requise pour envoyer l'invitation.",
   'err.codeNotFound': 'Code Talk2TM introuvable.',
   'err.authRequiredForAccept': "Authentification active requise pour accepter l'invitation.",
+  'err.inviteOfflineUnavailable': 'Aucune connexion internet. Reconnectez-vous pour envoyer ou répondre aux invitations.',
+  'err.inviteNoLongerPending': "Cette invitation n'est plus en attente.",
   'err.identityNeededInvite': "Identité requise pour envoyer l'invitation.",
   'err.identityNeededAccept': "Identité Talk2TM requise pour accepter l'invitation.",
 

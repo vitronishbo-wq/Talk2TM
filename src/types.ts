@@ -203,6 +203,7 @@ export interface ConversationInvite {
   status: InviteStatus;
   createdAt: string;
   updatedAt: string;
+  pendingSync?: boolean;
 }
 
 /**

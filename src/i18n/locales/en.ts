@@ -222,6 +222,7 @@ export const en = {
   'connect.outgoingEmpty': 'No invites awaiting response.',
   'connect.outgoingFallback': 'Invite sent',
   'connect.awaitingAcceptance': 'Awaiting acceptance...',
+  'connect.awaitingSyncPending': 'Pending delivery (offline)...',
   'connect.conversationsTitle': 'Conversations',
   'connect.conversationsEmpty': 'No active conversations yet.',
   'connect.privateChatSub': 'Private 1:1 chat',
@@ -383,6 +384,8 @@ export const en = {
   'err.authRequiredForInvite': 'Authenticated session required to send invite.',
   'err.codeNotFound': 'Talk2TM code not found.',
   'err.authRequiredForAccept': 'Active authentication required to accept the invite.',
+  'err.inviteOfflineUnavailable': 'No internet connection. Go online to send or respond to invites.',
+  'err.inviteNoLongerPending': 'This invite is no longer pending.',
   'err.identityNeededInvite': 'Identity required to send invite.',
   'err.identityNeededAccept': 'Talk2TM identity required to accept invite.',
 

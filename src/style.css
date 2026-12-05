@@ -1415,6 +1415,10 @@ html, body {
   color: var(--text-muted);
 }
 
+.ttm-connect-item-sub.is-pending-sync {
+  color: #f59e0b;
+}
+
 .ttm-connect-item-actions {
   display: flex;
   align-items: center;

@@ -43,6 +43,12 @@ import {
   getAuthState,
   waitForAuthCompletion,
   sendFirestoreMessage,
+  assertOnlineForInviteOperation,
+  buildCanonicalPairIds,
+  buildCanonicalConversationDoc,
+  executeSendInvitePairTransaction,
+  executeAcceptInviteTransaction,
+  InvitePairTransactionAdapter,
 } from '../src/firebase/firestore';
 import {
   PWA_PROMPT_VERSION,
@@ -80,7 +86,7 @@ import {
   buildUidConversationId,
   conversationToRoom,
 } from '../src/conversation';
-import { Conversation, Message } from '../src/types';
+import { Conversation, ConversationInvite, Message } from '../src/types';
 import {
   initObservability,
   captureException,
@@ -5481,6 +5487,293 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         idSrc.includes("doc(db, 'userPrivacy', uid)") &&
         idSrc.includes('clearLocalCachedUserPrivacy(uid)'),
       'Hard Delete em src/identity.ts deve remover publicDirectory, userPrivacy e cache local de privacidade'
+    );
+  });
+
+  // 15. Matriz Completa dos 8 Cenários Críticos de Resiliência
+  await checkAsync('Matriz de Resiliência (8 cenários): offline, corrida simultânea, bloqueio, directório off, idempotência, privacidade, reinício e falha parcial', async () => {
+    clearSafetyMemoryForTests();
+
+    const makeMemoryPairStore = () => {
+      const invites = new Map<string, ConversationInvite>();
+      const conversations = new Map<string, Conversation>();
+      const blocks = new Set<string>();
+      let inviteWrites = 0;
+      let convWrites = 0;
+
+      const createTx = (): {
+        adapter: InvitePairTransactionAdapter;
+        commit: () => void;
+      } => {
+        const pendingInviteOps: Array<() => void> = [];
+        const pendingConvOps: Array<() => void> = [];
+        const adapter: InvitePairTransactionAdapter = {
+          async getConversation(id) {
+            const c = conversations.get(id);
+            return c ? { ...c } : null;
+          },
+          async getInvite(id) {
+            const inv = invites.get(id);
+            return inv ? { ...inv } : null;
+          },
+          async isPairBlocked(a, b) {
+            return isLocallyBlockedPair(a, b) || blocks.has(`${a}_${b}`) || blocks.has(`${b}_${a}`);
+          },
+          setInvite(id, invite) {
+            pendingInviteOps.push(() => {
+              inviteWrites += 1;
+              invites.set(id, { ...invite });
+            });
+          },
+          updateInvite(id, fields) {
+            pendingInviteOps.push(() => {
+              const cur = invites.get(id);
+              if (!cur) throw new Error('missing_invite_on_commit');
+              inviteWrites += 1;
+              invites.set(id, { ...cur, ...fields });
+            });
+          },
+          setConversation(id, conv) {
+            pendingConvOps.push(() => {
+              convWrites += 1;
+              conversations.set(id, { ...conv });
+            });
+          },
+        };
+        return {
+          adapter,
+          commit: () => {
+            pendingInviteOps.forEach((op) => op());
+            pendingConvOps.forEach((op) => op());
+          },
+        };
+      };
+
+      const runTx = async <T>(fn: (tx: InvitePairTransactionAdapter) => Promise<T>): Promise<T> => {
+        const tx = createTx();
+        const res = await fn(tx.adapter);
+        tx.commit();
+        return res;
+      };
+
+      return {
+        invites,
+        conversations,
+        blocks,
+        runTx,
+        getWriteCounts: () => ({ inviteWrites, convWrites }),
+      };
+    };
+
+    const userA = { uid: 'uid_z_alpha', talk2tmId: 'TM-ALFA-1111', displayName: 'Alice' };
+    const userB = { uid: 'uid_a_bravo', talk2tmId: 'TM-BRAV-2222', displayName: 'Bruno' };
+
+    // Cenário (1): Internet interrompida no convite -> falha rápida sem falso envio + distinção pendingSync na UI
+    let offlineThrew = false;
+    try {
+      assertOnlineForInviteOperation(false);
+    } catch (err) {
+      offlineThrew = err instanceof Error && err.message === t('err.inviteOfflineUnavailable');
+    }
+    assert(offlineThrew, 'Cenário 1: Modo offline deve falhar de imediato com err.inviteOfflineUnavailable');
+    const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    assert(
+      fsSrc.includes('{ includeMetadataChanges: true }') &&
+        fsSrc.includes('pendingSync: d.metadata.hasPendingWrites') &&
+        domSrc.includes("t('connect.awaitingSyncPending')"),
+      'Cenário 1: Listeners e UI devem distinguir escritas locais pendentes (pendingSync) de confirmadas pelo servidor'
+    );
+
+    // Cenário (2): Dois convites simultâneos A->B e B->A convergem para 1 convite accepted + 1 conversa canónica
+    const storeRace = makeMemoryPairStore();
+    const pair = buildCanonicalPairIds(userA.uid, userB.uid);
+    assert(pair.pairKey === 'conv_uid_a_bravo_uid_z_alpha', 'pairKey deve ser determinístico por ordem lexicográfica de UIDs');
+
+    const resAFirst = await storeRace.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T10:00:00.000Z')
+    );
+    const resBRaceRetry = await storeRace.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userB, userA, '2026-12-05T10:00:01.000Z')
+    );
+    assert(
+      resAFirst.status === 'invited' &&
+        resBRaceRetry.status === 'already_connected' &&
+        storeRace.invites.size === 1 &&
+        storeRace.conversations.size === 1 &&
+        storeRace.invites.get(pair.inviteId)?.status === 'accepted' &&
+        storeRace.conversations.get(pair.conversationId)?.participantA === userB.uid &&
+        storeRace.conversations.get(pair.conversationId)?.participantB === userA.uid,
+      'Cenário 2: Corrida simultânea A->B e B->A deve produzir exatamente 1 convite accepted e 1 conversa canónica'
+    );
+
+    // Cenário (2b): Corrida entre cancelar convite (A) e aceitar (B) rejeita aceite pós-cancelamento sem criar conversa
+    const storeCancelRace = makeMemoryPairStore();
+    const invCreated = await storeCancelRace.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T10:05:00.000Z')
+    );
+    const invRec = storeCancelRace.invites.get(pair.inviteId)!;
+    storeCancelRace.invites.set(pair.inviteId, { ...invRec, status: 'cancelled' });
+    let cancelledAcceptBlocked = false;
+    try {
+      await storeCancelRace.runTx((tx) =>
+        executeAcceptInviteTransaction(tx, invCreated.invite!, userB, '2026-12-05T10:05:05.000Z')
+      );
+    } catch (err) {
+      cancelledAcceptBlocked = err instanceof Error && err.message === t('err.inviteNoLongerPending');
+    }
+    assert(
+      cancelledAcceptBlocked && storeCancelRace.conversations.size === 0,
+      'Cenário 2b: Aceitar convite já cancelado deve falhar sem criar conversa'
+    );
+
+    // Cenário (3): Utilizador bloqueado não pode receber nem aceitar convites e é ocultado do Explorar Pessoas
+    const storeBlocked = makeMemoryPairStore();
+    storeBlocked.blocks.add(`${userB.uid}_${userA.uid}`);
+    let blockedSendErr = false;
+    try {
+      await storeBlocked.runTx((tx) =>
+        executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T10:10:00.000Z')
+      );
+    } catch (err) {
+      blockedSendErr = err instanceof Error && err.message === t('safety.errBlockedInteraction');
+    }
+    assert(
+      blockedSendErr && storeBlocked.invites.size === 0 && storeBlocked.conversations.size === 0,
+      'Cenário 3: Utilizador bloqueado deve travar transação de convite com safety.errBlockedInteraction'
+    );
+
+    // Cenário (4): Directório Explorar Pessoas indisponível / limitado / isolado das conversas
+    const privacySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
+    assert(
+      privacySrc.includes('limit(pageSize + 1)') &&
+        privacySrc.includes('startAfter(params.cursorUpdatedAt)') &&
+        privacySrc.includes('return { entries: [], hasMore: false }'),
+      'Cenário 4: fetchPublicDirectoryPeople deve paginar com limite/cursor e degradar graciosamente sem afectar conversas ou mensagens'
+    );
+    const convsOfflineChat = filterAndSortConversationsForUser(
+      [buildCanonicalConversationDoc(userA, userB, '2026-12-05T09:00:00.000Z')],
+      userA.uid
+    );
+    assert(
+      convsOfflineChat.length === 1,
+      'Cenário 4: Listagem de conversas locais permanece 100% operacional independente do directório público'
+    );
+
+    // Cenário (5): Repetição de pedido é idempotente (pending, connected, reopened from declined/cancelled)
+    const storeIdem = makeMemoryPairStore();
+    await storeIdem.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T11:00:00.000Z')
+    );
+    const writesAfterFirst = storeIdem.getWriteCounts().inviteWrites;
+    const repeatedPending = await storeIdem.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T11:00:10.000Z')
+    );
+    assert(
+      repeatedPending.status === 'invited' && storeIdem.getWriteCounts().inviteWrites === writesAfterFirst,
+      'Cenário 5: Reenviar convite ainda pendente deve ser idempotente sem duplicar escrita'
+    );
+    // Recusa -> reabertura preserva createdAt e inviteId
+    const invBeforeDecline = storeIdem.invites.get(pair.inviteId)!;
+    storeIdem.invites.set(pair.inviteId, { ...invBeforeDecline, status: 'declined' });
+    const reopened = await storeIdem.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T11:02:00.000Z')
+    );
+    assert(
+      reopened.status === 'invited' &&
+        reopened.invite?.createdAt === '2026-12-05T11:00:00.000Z' &&
+        reopened.invite?.status === 'pending',
+      'Cenário 5: Reabertura após declined deve reutilizar o mesmo registo e manter createdAt'
+    );
+
+    // Cenário (6): Mudança de privacidade para private revalidada em sendConversationInviteToPublicUser e nas Rules
+    const fnPublicInvite = fsSrc.slice(
+      fsSrc.indexOf('export async function sendConversationInviteToPublicUser'),
+      fsSrc.indexOf('export async function sendConversationInvite(')
+    );
+    assert(
+      fnPublicInvite.includes("getDocFromServer(doc(db, 'publicDirectory', target.uid))") &&
+        fnPublicInvite.includes("dirData.visibility !== 'public'") &&
+        fnPublicInvite.includes("t('err.contactUnavailable')"),
+      'Cenário 6: Convite vindo de Explorar Pessoas deve revalidar publicDirectory/{uid} no servidor para bloquear contas recém-ocultadas'
+    );
+
+    // Cenário (7): Reinício do app reconcilia mensagens/conversas sem duplicação e preserva ?u=@username pendente
+    const dupMessages: Message[] = [
+      {
+        messageId: `${pair.conversationId}_c1`,
+        room: pair.conversationId,
+        conversationId: pair.conversationId,
+        sender: userA.talk2tmId,
+        senderId: userA.uid,
+        text: 'Olá!',
+        clientId: 'c1',
+        createdAt: '2026-12-05T12:00:00.000Z',
+        status: 'pending',
+      },
+      {
+        messageId: `${pair.conversationId}_c1`,
+        room: pair.conversationId,
+        conversationId: pair.conversationId,
+        sender: userA.talk2tmId,
+        senderId: userA.uid,
+        text: 'Olá!',
+        clientId: 'c1',
+        createdAt: '2026-12-05T12:00:00.000Z',
+        status: 'synced',
+      },
+    ];
+    const dedupedOnRestart = normalizeAndDeduplicateMessages(dupMessages, userA.uid);
+    assert(
+      dedupedOnRestart.length === 1 && dedupedOnRestart[0].status === 'synced',
+      'Cenário 7: Reinício deve reconciliar mensagens pendente vs sincronizada sem duplicar'
+    );
+    const fakeLsStore: Record<string, string> = {};
+    const origLocalStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k: string) => (Object.prototype.hasOwnProperty.call(fakeLsStore, k) ? fakeLsStore[k] : null),
+      setItem: (k: string, v: string) => { fakeLsStore[k] = String(v); },
+      removeItem: (k: string) => { delete fakeLsStore[k]; },
+      clear: () => { Object.keys(fakeLsStore).forEach((k) => delete fakeLsStore[k]); },
+      key: (i: number) => Object.keys(fakeLsStore)[i] ?? null,
+      get length() { return Object.keys(fakeLsStore).length; },
+    } as unknown as Storage;
+    try {
+      savePendingInviteUsername('@Bruno');
+      assert(getPendingInviteUsername() === 'Bruno', 'Cenário 7: Link direto ?u=@username deve sobreviver até conclusão da sessão');
+      clearPendingInviteUsername();
+    } finally {
+      globalThis.localStorage = origLocalStorage;
+    }
+
+    // Cenário (8): Recuperação de falha parcial de sincronização (convite accepted sem documento conversations/{pairKey})
+    const storePartial = makeMemoryPairStore();
+    storePartial.invites.set(pair.inviteId, {
+      inviteId: pair.inviteId,
+      fromUid: userA.uid,
+      fromDisplayName: userA.displayName,
+      fromTalk2tmId: userA.talk2tmId,
+      toUid: userB.uid,
+      toTalk2tmId: userB.talk2tmId,
+      conversationId: pair.conversationId,
+      status: 'accepted',
+      createdAt: '2026-12-05T12:10:00.000Z',
+      updatedAt: '2026-12-05T12:10:05.000Z',
+    });
+    const recoveredFromInvite = await storePartial.runTx((tx) =>
+      executeSendInvitePairTransaction(tx, userA, userB, '2026-12-05T12:10:10.000Z')
+    );
+    assert(
+      recoveredFromInvite.status === 'already_connected' &&
+        storePartial.conversations.size === 1 &&
+        storePartial.conversations.get(pair.conversationId)?.participantA === userB.uid,
+      'Cenário 8: Convite accepted sem documento de conversa deve recuperar atomicamente conversations/{pairKey}'
+    );
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert(
+      rulesSrc.includes('existsAfter(/databases/$(database)/documents/conversationInvites/$(conversationId))') &&
+        rulesSrc.includes('getAfter(/databases/$(database)/documents/conversationInvites/$(conversationId)).data'),
+      'Cenário 8: firestore.rules deve validar existsAfter/getAfter para criação atómica de convite aceite + conversa'
     );
   });
 

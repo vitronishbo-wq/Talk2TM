@@ -766,9 +766,9 @@ service cloud.firestore {
                        ) &&
                        (
                          (
-                           exists(/databases/$(database)/documents/conversationInvites/$(conversationId)) &&
+                           existsAfter(/databases/$(database)/documents/conversationInvites/$(conversationId)) &&
                            inviteMatchesConversationPair(
-                             get(/databases/$(database)/documents/conversationInvites/$(conversationId)).data,
+                             getAfter(/databases/$(database)/documents/conversationInvites/$(conversationId)).data,
                              conversationId,
                              request.resource.data.participantA,
                              request.resource.data.participantB,

@@ -31,6 +31,7 @@ import {
   serverTimestamp,
   arrayUnion,
   writeBatch,
+  runTransaction,
 } from 'firebase/firestore';
 import {
   Conversation,
@@ -1132,11 +1133,301 @@ export async function fetchUserProfileByTalk2tmId(talk2tmId: string): Promise<Us
   }
 }
 
+export function assertOnlineForInviteOperation(
+  isOnline: boolean = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+): void {
+  if (!isOnline) {
+    throw new Error(t('err.inviteOfflineUnavailable'));
+  }
+}
+
+function isFirestoreNetworkOfflineError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
+function isDomainInviteError(err: unknown): err is Error {
+  if (!(err instanceof Error)) return false;
+  const known = new Set([
+    t('err.inviteOfflineUnavailable'),
+    t('err.inviteNoLongerPending'),
+    t('safety.errBlockedInteraction'),
+    t('err.cannotInviteSelf'),
+    t('err.contactUnavailable'),
+    t('err.usernameNotFound'),
+  ]);
+  return known.has(err.message);
+}
+
+export function buildCanonicalPairIds(uid1: string, uid2: string): {
+  pairKey: string;
+  conversationId: string;
+  inviteId: string;
+  participantA: string;
+  participantB: string;
+} {
+  const sorted = [uid1, uid2].sort();
+  const participantA = sorted[0];
+  const participantB = sorted[1];
+  const pairKey = `conv_${participantA}_${participantB}`;
+  return {
+    pairKey,
+    conversationId: pairKey,
+    inviteId: pairKey,
+    participantA,
+    participantB,
+  };
+}
+
+export function buildCanonicalConversationDoc(
+  user1: { uid: string; talk2tmId: string; displayName: string },
+  user2: { uid: string; talk2tmId: string; displayName: string },
+  nowIso: string = new Date().toISOString()
+): Conversation {
+  const { conversationId, participantA } = buildCanonicalPairIds(user1.uid, user2.uid);
+  const pA = user1.uid === participantA ? user1 : user2;
+  const pB = user1.uid === participantA ? user2 : user1;
+  return {
+    conversationId,
+    participantA: pA.uid,
+    participantB: pB.uid,
+    talk2tmIdA: pA.talk2tmId,
+    talk2tmIdB: pB.talk2tmId,
+    displayNameA: (pA.displayName || pA.talk2tmId).slice(0, 30),
+    displayNameB: (pB.displayName || pB.talk2tmId).slice(0, 30),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export interface InvitePairTransactionAdapter {
+  getConversation(conversationId: string): Promise<Conversation | null>;
+  getInvite(inviteId: string): Promise<ConversationInvite | null>;
+  isPairBlocked(uidA: string, uidB: string): Promise<boolean>;
+  setInvite(inviteId: string, invite: ConversationInvite): void;
+  updateInvite(inviteId: string, fields: Partial<ConversationInvite>): void;
+  setConversation(conversationId: string, conversation: Conversation): void;
+}
+
+export async function executeSendInvitePairTransaction(
+  tx: InvitePairTransactionAdapter,
+  fromUser: { uid: string; talk2tmId: string; displayName: string },
+  targetProfile: { uid: string; talk2tmId: string; displayName: string },
+  nowIso: string = new Date().toISOString()
+): Promise<{ status: 'invited' | 'already_connected'; invite?: ConversationInvite; conversation?: Conversation }> {
+  if (!fromUser.uid || !targetProfile.uid || targetProfile.uid === fromUser.uid) {
+    throw new Error(t('err.cannotInviteSelf'));
+  }
+
+  const { conversationId, inviteId } = buildCanonicalPairIds(fromUser.uid, targetProfile.uid);
+
+  // Todas as leituras antes de qualquer escrita (exigência transacional do Firestore)
+  const [blocked, existingConv, existingInvite] = await Promise.all([
+    tx.isPairBlocked(fromUser.uid, targetProfile.uid),
+    tx.getConversation(conversationId),
+    tx.getInvite(inviteId),
+  ]);
+
+  if (blocked) {
+    throw new Error(t('safety.errBlockedInteraction'));
+  }
+
+  if (existingConv) {
+    return { status: 'already_connected', conversation: existingConv };
+  }
+
+  const cleanFromName = (fromUser.displayName || fromUser.talk2tmId).slice(0, 30);
+
+  if (existingInvite) {
+    if (existingInvite.status === 'pending') {
+      if (existingInvite.fromUid === fromUser.uid) {
+        return { status: 'invited', invite: existingInvite };
+      }
+      // Convite cruzado simultâneo: aceita atomicamente o convite oposto e cria uma única conversa canónica
+      tx.updateInvite(inviteId, {
+        status: 'accepted',
+        updatedAt: nowIso,
+      });
+      const conv = buildCanonicalConversationDoc(
+        {
+          uid: existingInvite.fromUid,
+          talk2tmId: existingInvite.fromTalk2tmId,
+          displayName: existingInvite.fromDisplayName,
+        },
+        fromUser,
+        nowIso
+      );
+      tx.setConversation(conversationId, conv);
+      return { status: 'already_connected', conversation: conv };
+    }
+
+    if (existingInvite.status === 'accepted') {
+      // Recuperação de sincronização parcial: convite aceite sem documento conversations/{pairKey}
+      const conv = buildCanonicalConversationDoc(targetProfile, fromUser, nowIso);
+      tx.setConversation(conversationId, conv);
+      return { status: 'already_connected', conversation: conv };
+    }
+
+    // Convite anterior estava 'declined' ou 'cancelled': reabre mantendo inviteId/conversationId/createdAt
+    tx.updateInvite(inviteId, {
+      fromUid: fromUser.uid,
+      fromDisplayName: cleanFromName,
+      fromTalk2tmId: fromUser.talk2tmId,
+      toUid: targetProfile.uid,
+      toTalk2tmId: targetProfile.talk2tmId,
+      status: 'pending',
+      updatedAt: nowIso,
+    });
+    return {
+      status: 'invited',
+      invite: {
+        ...existingInvite,
+        fromUid: fromUser.uid,
+        fromDisplayName: cleanFromName,
+        fromTalk2tmId: fromUser.talk2tmId,
+        toTalk2tmId: targetProfile.talk2tmId,
+        toUid: targetProfile.uid,
+        status: 'pending',
+        updatedAt: nowIso,
+      },
+    };
+  }
+
+  const invite: ConversationInvite = {
+    inviteId,
+    fromUid: fromUser.uid,
+    fromDisplayName: cleanFromName,
+    fromTalk2tmId: fromUser.talk2tmId,
+    toTalk2tmId: targetProfile.talk2tmId,
+    toUid: targetProfile.uid,
+    conversationId,
+    status: 'pending',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  tx.setInvite(inviteId, invite);
+  return { status: 'invited', invite };
+}
+
+export async function executeAcceptInviteTransaction(
+  tx: InvitePairTransactionAdapter,
+  invite: Pick<ConversationInvite, 'inviteId' | 'conversationId' | 'fromUid' | 'fromTalk2tmId' | 'fromDisplayName' | 'toUid'>,
+  currentUser: { uid: string; talk2tmId: string; displayName: string },
+  nowIso: string = new Date().toISOString()
+): Promise<Conversation> {
+  if (!invite?.inviteId || !currentUser?.uid) {
+    throw new Error(t('err.inviteNoLongerPending'));
+  }
+
+  const { conversationId, inviteId } = buildCanonicalPairIds(invite.fromUid, currentUser.uid);
+  const effectiveInviteId = invite.inviteId || inviteId;
+  const effectiveConvId = invite.conversationId || conversationId;
+
+  // Todas as leituras antes de qualquer escrita
+  const [blocked, existingConv, existingInvite] = await Promise.all([
+    tx.isPairBlocked(invite.fromUid, currentUser.uid),
+    tx.getConversation(effectiveConvId),
+    tx.getInvite(effectiveInviteId),
+  ]);
+
+  if (blocked) {
+    throw new Error(t('safety.errBlockedInteraction'));
+  }
+
+  if (existingConv) {
+    return existingConv;
+  }
+
+  if (!existingInvite) {
+    throw new Error(t('err.inviteNoLongerPending'));
+  }
+
+  const isSelfSender = existingInvite.fromUid === currentUser.uid;
+  const partner = isSelfSender
+    ? {
+        uid: existingInvite.toUid,
+        talk2tmId: existingInvite.toTalk2tmId,
+        displayName: existingInvite.toTalk2tmId,
+      }
+    : {
+        uid: existingInvite.fromUid,
+        talk2tmId: existingInvite.fromTalk2tmId,
+        displayName: existingInvite.fromDisplayName,
+      };
+
+  if (existingInvite.status === 'accepted') {
+    const recoveredConv = buildCanonicalConversationDoc(partner, currentUser, nowIso);
+    tx.setConversation(effectiveConvId, recoveredConv);
+    return recoveredConv;
+  }
+
+  if (existingInvite.status !== 'pending' || existingInvite.toUid !== currentUser.uid) {
+    throw new Error(t('err.inviteNoLongerPending'));
+  }
+
+  tx.updateInvite(effectiveInviteId, {
+    status: 'accepted',
+    updatedAt: nowIso,
+  });
+
+  const newConv = buildCanonicalConversationDoc(partner, currentUser, nowIso);
+  tx.setConversation(effectiveConvId, newConv);
+  return newConv;
+}
+
+function createFirestoreInviteTxAdapter(
+  db: Firestore,
+  tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
+  fromUid: string
+): InvitePairTransactionAdapter {
+  return {
+    async getConversation(conversationId: string): Promise<Conversation | null> {
+      const snap = await tx.get(doc(db, 'conversations', conversationId));
+      return snap.exists() ? (snap.data() as Conversation) : null;
+    },
+    async getInvite(inviteId: string): Promise<ConversationInvite | null> {
+      const snap = await tx.get(doc(db, 'conversationInvites', inviteId));
+      return snap.exists() ? (snap.data() as ConversationInvite) : null;
+    },
+    async isPairBlocked(uidA: string, uidB: string): Promise<boolean> {
+      if (isLocallyBlockedPair(uidA, uidB)) {
+        return true;
+      }
+      const [b1, b2] = await Promise.all([
+        tx.get(doc(db, 'userBlocks', `${uidA}_${uidB}`)),
+        tx.get(doc(db, 'userBlocks', `${uidB}_${uidA}`)),
+      ]);
+      if (b1.exists() || b2.exists()) {
+        const peerUid = fromUid === uidA ? uidB : uidA;
+        addBlockedUidLocally(fromUid, peerUid);
+        return true;
+      }
+      return false;
+    },
+    setInvite(inviteId: string, invite: ConversationInvite): void {
+      tx.set(doc(db, 'conversationInvites', inviteId), invite);
+    },
+    updateInvite(inviteId: string, fields: Partial<ConversationInvite>): void {
+      tx.update(doc(db, 'conversationInvites', inviteId), fields);
+    },
+    setConversation(conversationId: string, conversation: Conversation): void {
+      tx.set(doc(db, 'conversations', conversationId), conversation);
+    },
+  };
+}
+
 async function sendInviteToTargetProfile(
   db: Firestore,
   fromUser: { uid: string; talk2tmId: string; displayName: string },
   targetProfile: UserProfile
 ): Promise<{ status: 'invited' | 'already_connected'; invite?: ConversationInvite; conversation?: Conversation }> {
+  assertOnlineForInviteOperation();
+
   if (targetProfile.uid === fromUser.uid) {
     throw new Error(t('err.cannotInviteSelf'));
   }
@@ -1145,114 +1436,23 @@ async function sendInviteToTargetProfile(
     throw new Error(t('safety.errBlockedInteraction'));
   }
 
-  try {
-    const [b1, b2] = await Promise.all([
-      getDoc(doc(db, 'userBlocks', `${fromUser.uid}_${targetProfile.uid}`)),
-      getDoc(doc(db, 'userBlocks', `${targetProfile.uid}_${fromUser.uid}`)),
-    ]);
-    if (b1.exists() || b2.exists()) {
-      addBlockedUidLocally(fromUser.uid, targetProfile.uid);
-      throw new Error(t('safety.errBlockedInteraction'));
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message === t('safety.errBlockedInteraction')) {
-      throw err;
-    }
-  }
-
   await recordInviteRateLimitAttempt(fromUser.uid);
 
-  const sortedUids = [fromUser.uid, targetProfile.uid].sort();
-  const conversationId = `conv_${sortedUids[0]}_${sortedUids[1]}`;
-
-  // Se já existe conversa bilateral entre A e B, reutiliza diretamente
+  const { inviteId } = buildCanonicalPairIds(fromUser.uid, targetProfile.uid);
   try {
-    const existingConv = await getDoc(doc(db, 'conversations', conversationId));
-    if (existingConv.exists()) {
-      return {
-        status: 'already_connected',
-        conversation: existingConv.data() as Conversation,
-      };
-    }
-  } catch {
-    // Segue para envio do convite se ainda não existir
-  }
-
-  const now = new Date().toISOString();
-  const inviteId = conversationId;
-  const inviteRef = doc(db, 'conversationInvites', inviteId);
-
-  try {
-    const existingInviteSnap = await getDoc(inviteRef);
-    if (existingInviteSnap.exists()) {
-      const existingInvite = existingInviteSnap.data() as ConversationInvite;
-      if (existingInvite.status === 'pending') {
-        if (existingInvite.fromUid === fromUser.uid) {
-          return { status: 'invited', invite: existingInvite };
-        }
-        // A outra conta já enviou convite pendente para nós: aceita e abre a conversa bilateral!
-        const acceptedConv = await acceptConversationInvite(existingInvite, fromUser);
-        return { status: 'already_connected', conversation: acceptedConv };
-      }
-      if (existingInvite.status === 'accepted') {
-        const conv = await getOrCreateConversation(
-          {
-            uid: targetProfile.uid,
-            talk2tmId: targetProfile.talk2tmId,
-            displayName: targetProfile.displayName,
-          },
-          fromUser
-        );
-        return { status: 'already_connected', conversation: conv };
-      }
-      // Se estava recusado ou cancelado, reabre como novo convite pendente
-      await updateDoc(inviteRef, {
-        fromUid: fromUser.uid,
-        fromDisplayName: fromUser.displayName.slice(0, 30),
-        fromTalk2tmId: fromUser.talk2tmId,
-        toTalk2tmId: targetProfile.talk2tmId,
-        toUid: targetProfile.uid,
-        status: 'pending',
-        updatedAt: now,
-      });
-      return {
-        status: 'invited',
-        invite: {
-          ...existingInvite,
-          fromUid: fromUser.uid,
-          fromDisplayName: fromUser.displayName.slice(0, 30),
-          fromTalk2tmId: fromUser.talk2tmId,
-          toTalk2tmId: targetProfile.talk2tmId,
-          toUid: targetProfile.uid,
-          status: 'pending',
-          updatedAt: now,
-        },
-      };
-    }
+    return await runTransaction(db, async (tx) => {
+      const adapter = createFirestoreInviteTxAdapter(db, tx, fromUser.uid);
+      return await executeSendInvitePairTransaction(adapter, fromUser, targetProfile);
+    });
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `conversationInvites/${inviteId}`);
+    if (isDomainInviteError(err)) {
+      throw err;
+    }
+    if (isFirestoreNetworkOfflineError(err)) {
+      throw new Error(t('err.inviteOfflineUnavailable'));
+    }
+    handleFirestoreError(err, OperationType.WRITE, `conversationInvites/${inviteId}`);
   }
-
-  const invite: ConversationInvite = {
-    inviteId,
-    fromUid: fromUser.uid,
-    fromDisplayName: fromUser.displayName.slice(0, 30),
-    fromTalk2tmId: fromUser.talk2tmId,
-    toTalk2tmId: targetProfile.talk2tmId,
-    toUid: targetProfile.uid,
-    conversationId,
-    status: 'pending',
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  try {
-    await setDoc(inviteRef, invite);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `conversationInvites/${inviteId}`);
-  }
-
-  return { status: 'invited', invite };
 }
 
 /**
@@ -1268,6 +1468,8 @@ export async function sendConversationInviteByPhone(
   conversation?: Conversation;
   targetDisplayName: string;
 }> {
+  assertOnlineForInviteOperation();
+
   const phoneCheck = normalizePhoneNumber(rawTargetPhone);
   if (!phoneCheck.valid || !phoneCheck.e164) {
     throw new Error(phoneCheck.error || t('onboarding.errPhoneInvalid'));
@@ -1281,11 +1483,18 @@ export async function sendConversationInviteByPhone(
   const phoneHash = await hashPhoneNumber(phoneCheck.e164);
   let directoryEntry: PhoneDirectoryEntry | null = null;
   try {
-    const lookupSnap = await getDoc(doc(db, 'phoneLookup', phoneHash));
+    const lookupSnap = await getDocFromServer(doc(db, 'phoneLookup', phoneHash)).catch((err) => {
+      if (isFirestoreNetworkOfflineError(err)) {
+        throw new Error(t('err.inviteOfflineUnavailable'));
+      }
+      return getDoc(doc(db, 'phoneLookup', phoneHash));
+    });
     if (lookupSnap.exists()) {
       directoryEntry = lookupSnap.data() as PhoneDirectoryEntry;
     }
   } catch (err) {
+    if (isDomainInviteError(err)) throw err;
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `phoneLookup/${phoneHash}`);
   }
 
@@ -1304,6 +1513,7 @@ export async function sendConversationInviteByPhone(
       targetProfile = profileSnap.data() as UserProfile;
     }
   } catch (err) {
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `userProfiles/${directoryEntry.talk2tmId}`);
   }
 
@@ -1332,6 +1542,8 @@ export async function sendConversationInviteByUsername(
   conversation?: Conversation;
   targetDisplayName: string;
 }> {
+  assertOnlineForInviteOperation();
+
   const cleaned = String(rawTargetUsername || '').trim().replace(/^@+/, '');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._]{2,23}$/.test(cleaned)) {
     throw new Error(t('err.usernameFormat'));
@@ -1345,7 +1557,15 @@ export async function sendConversationInviteByUsername(
 
   let directoryEntry: UsernameDirectoryEntry | null = null;
   try {
-    const lookupSnap = await getDoc(doc(db, 'usernames', usernameLower));
+    const lookupSnap = await getDocFromServer(doc(db, 'usernames', usernameLower)).catch((err: any) => {
+      if (err?.code === 'permission-denied') {
+        throw err;
+      }
+      if (isFirestoreNetworkOfflineError(err)) {
+        throw new Error(t('err.inviteOfflineUnavailable'));
+      }
+      return getDoc(doc(db, 'usernames', usernameLower));
+    });
     if (lookupSnap.exists()) {
       directoryEntry = lookupSnap.data() as UsernameDirectoryEntry;
     }
@@ -1353,6 +1573,8 @@ export async function sendConversationInviteByUsername(
     if (err?.code === 'permission-denied') {
       throw new Error(t('err.usernameNotFound'));
     }
+    if (isDomainInviteError(err)) throw err;
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `usernames/${usernameLower}`);
   }
 
@@ -1370,6 +1592,7 @@ export async function sendConversationInviteByUsername(
       targetProfile = profileSnap.data() as UserProfile;
     }
   } catch (err) {
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `userProfiles/${directoryEntry.talk2tmId}`);
   }
 
@@ -1386,6 +1609,8 @@ export async function sendConversationInviteByUsername(
 
 /**
  * Convite direto para uma pessoa listada no diretório "Explorar Pessoas".
+ * Revalida publicDirectory/{uid} no servidor antes de avançar para impedir convites
+ * a contas que tenham acabado de mudar para 'username' ou 'private'.
  */
 export async function sendConversationInviteToPublicUser(
   fromUser: { uid: string; talk2tmId: string; displayName: string },
@@ -1396,6 +1621,8 @@ export async function sendConversationInviteToPublicUser(
   conversation?: Conversation;
   targetDisplayName: string;
 }> {
+  assertOnlineForInviteOperation();
+
   if (!target?.uid || !target?.talk2tmId) {
     throw new Error(t('err.contactUnavailable'));
   }
@@ -1408,6 +1635,29 @@ export async function sendConversationInviteToPublicUser(
     throw new Error(t('err.authRequiredForContacts'));
   }
 
+  // Reconfirma estado público atual no servidor antes de enviar o convite
+  try {
+    const dirSnap = await getDocFromServer(doc(db, 'publicDirectory', target.uid)).catch((err: any) => {
+      if (isFirestoreNetworkOfflineError(err)) {
+        throw new Error(t('err.inviteOfflineUnavailable'));
+      }
+      if (err?.code === 'permission-denied') {
+        throw new Error(t('err.contactUnavailable'));
+      }
+      return getDoc(doc(db, 'publicDirectory', target.uid));
+    });
+    const dirData = dirSnap.exists()
+      ? (dirSnap.data() as { visibility?: string; active?: boolean })
+      : null;
+    if (!dirData || dirData.active !== true || dirData.visibility !== 'public') {
+      throw new Error(t('err.contactUnavailable'));
+    }
+  } catch (err) {
+    if (isDomainInviteError(err)) throw err;
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
+    handleFirestoreError(err, OperationType.GET, `publicDirectory/${target.uid}`);
+  }
+
   let targetProfile: UserProfile | null = null;
   try {
     const profileSnap = await getDoc(doc(db, 'userProfiles', target.talk2tmId));
@@ -1415,6 +1665,7 @@ export async function sendConversationInviteToPublicUser(
       targetProfile = profileSnap.data() as UserProfile;
     }
   } catch (err) {
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `userProfiles/${target.talk2tmId}`);
   }
 
@@ -1436,6 +1687,8 @@ export async function sendConversationInvite(
   fromUser: { uid: string; talk2tmId: string; displayName: string },
   targetTalk2tmId: string
 ): Promise<{ status: 'invited' | 'already_connected'; invite?: ConversationInvite; conversation?: Conversation }> {
+  assertOnlineForInviteOperation();
+
   const cleanTargetId = targetTalk2tmId.trim().toUpperCase();
   if (!/^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(cleanTargetId)) {
     throw new Error(t('err.invalidCodeFormat'));
@@ -1456,6 +1709,7 @@ export async function sendConversationInvite(
       targetProfile = profileSnap.data() as UserProfile;
     }
   } catch (err) {
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
     handleFirestoreError(err, OperationType.GET, `userProfiles/${cleanTargetId}`);
   }
 
@@ -1467,71 +1721,109 @@ export async function sendConversationInvite(
 }
 
 /**
- * Conta B aceita convite pendente e cria a conversa bilateral (participantA + participantB).
+ * Conta B aceita convite pendente e cria a conversa bilateral (participantA + participantB)
+ * dentro de uma única transação atómica do Firestore.
  */
 export async function acceptConversationInvite(
   invite: ConversationInvite,
   currentUser: { uid: string; talk2tmId: string; displayName: string }
 ): Promise<Conversation> {
+  assertOnlineForInviteOperation();
+
   const { db, configured } = await initFirebase();
   if (!configured || !db || !isAuthValidAndNonAnonymous()) {
     throw new Error(t('err.authRequiredForAccept'));
   }
 
-  const now = new Date().toISOString();
   try {
-    await updateDoc(doc(db, 'conversationInvites', invite.inviteId), {
-      status: 'accepted',
-      updatedAt: now,
+    return await runTransaction(db, async (tx) => {
+      const adapter = createFirestoreInviteTxAdapter(db, tx, currentUser.uid);
+      return await executeAcceptInviteTransaction(adapter, invite, currentUser);
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `conversationInvites/${invite.inviteId}`);
+    if (isDomainInviteError(err)) {
+      throw err;
+    }
+    if (isFirestoreNetworkOfflineError(err)) {
+      throw new Error(t('err.inviteOfflineUnavailable'));
+    }
+    if ((err as { code?: string })?.code === 'permission-denied') {
+      throw new Error(t('err.inviteNoLongerPending'));
+    }
+    handleFirestoreError(err, OperationType.WRITE, `conversationInvites/${invite.inviteId}`);
   }
-
-  return await getOrCreateConversation(
-    {
-      uid: invite.fromUid,
-      talk2tmId: invite.fromTalk2tmId,
-      displayName: invite.fromDisplayName,
-    },
-    currentUser
-  );
 }
 
 /**
- * Conta B recusa um convite pendente.
+ * Conta B recusa um convite pendente (apenas se ainda estiver pendente).
  */
 export async function declineConversationInvite(inviteId: string): Promise<void> {
+  assertOnlineForInviteOperation();
+
   const { db, configured } = await initFirebase();
   if (!configured || !db || !isAuthValidAndNonAnonymous()) return;
   try {
-    await updateDoc(doc(db, 'conversationInvites', inviteId), {
-      status: 'declined',
-      updatedAt: new Date().toISOString(),
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'conversationInvites', inviteId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error(t('err.inviteNoLongerPending'));
+      }
+      const inv = snap.data() as ConversationInvite;
+      if (inv.status !== 'pending') {
+        throw new Error(t('err.inviteNoLongerPending'));
+      }
+      tx.update(ref, {
+        status: 'declined',
+        updatedAt: new Date().toISOString(),
+      });
     });
   } catch (err) {
+    if (isDomainInviteError(err)) throw err;
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
+    if ((err as { code?: string })?.code === 'permission-denied') {
+      throw new Error(t('err.inviteNoLongerPending'));
+    }
     handleFirestoreError(err, OperationType.UPDATE, `conversationInvites/${inviteId}`);
   }
 }
 
 /**
- * Conta A cancela um convite pendente enviado.
+ * Conta A cancela um convite pendente enviado (apenas se ainda estiver pendente).
  */
 export async function cancelConversationInvite(inviteId: string): Promise<void> {
+  assertOnlineForInviteOperation();
+
   const { db, configured } = await initFirebase();
   if (!configured || !db || !isAuthValidAndNonAnonymous()) return;
   try {
-    await updateDoc(doc(db, 'conversationInvites', inviteId), {
-      status: 'cancelled',
-      updatedAt: new Date().toISOString(),
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'conversationInvites', inviteId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error(t('err.inviteNoLongerPending'));
+      }
+      const inv = snap.data() as ConversationInvite;
+      if (inv.status !== 'pending') {
+        throw new Error(t('err.inviteNoLongerPending'));
+      }
+      tx.update(ref, {
+        status: 'cancelled',
+        updatedAt: new Date().toISOString(),
+      });
     });
   } catch (err) {
+    if (isDomainInviteError(err)) throw err;
+    if (isFirestoreNetworkOfflineError(err)) throw new Error(t('err.inviteOfflineUnavailable'));
+    if ((err as { code?: string })?.code === 'permission-denied') {
+      throw new Error(t('err.inviteNoLongerPending'));
+    }
     handleFirestoreError(err, OperationType.UPDATE, `conversationInvites/${inviteId}`);
   }
 }
 
 /**
- * Escuta convites pendentes recebidos por Conta B.
+ * Escuta convites pendentes recebidos por Conta B (incluindo estado local pendente de sincronização).
  */
 export function subscribeToIncomingInvites(
   myUid: string,
@@ -1541,12 +1833,16 @@ export function subscribeToIncomingInvites(
   const q = query(collection(firestoreDb, 'conversationInvites'), where('toUid', '==', myUid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const list: ConversationInvite[] = [];
       snapshot.forEach((d) => {
         const inv = d.data() as ConversationInvite;
         if (inv.status === 'pending') {
-          list.push(inv);
+          list.push({
+            ...inv,
+            pendingSync: d.metadata.hasPendingWrites,
+          });
         }
       });
       list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
@@ -1559,7 +1855,7 @@ export function subscribeToIncomingInvites(
 }
 
 /**
- * Escuta convites enviados por Conta A (pendentes ou recém-aceitos).
+ * Escuta convites enviados por Conta A (pendentes ou recém-aceitos, distinguindo escritas ainda não confirmadas).
  */
 export function subscribeToOutgoingInvites(
   myUid: string,
@@ -1569,12 +1865,16 @@ export function subscribeToOutgoingInvites(
   const q = query(collection(firestoreDb, 'conversationInvites'), where('fromUid', '==', myUid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const list: ConversationInvite[] = [];
       snapshot.forEach((d) => {
         const inv = d.data() as ConversationInvite;
         if (inv.status === 'pending' || inv.status === 'accepted') {
-          list.push(inv);
+          list.push({
+            ...inv,
+            pendingSync: d.metadata.hasPendingWrites,
+          });
         }
       });
       list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));

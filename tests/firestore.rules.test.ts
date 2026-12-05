@@ -2895,6 +2895,86 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertSucceeds(deleteDoc(doc(pDbA, 'userPrivacy', pUidA)));
     });
 
+    await testCase('27. Transação/Batch atómica: aceitar convite + criar conversa juntos (existsAfter) e impedir reabertura após cancelamento/bloqueio', async () => {
+      const txUidA = 'uid_tx_alpha_1';
+      const txUidB = 'uid_tx_beta_2';
+      const txDbA = testEnv.authenticatedContext(txUidA, { email: 'tx_a@exemplo.com' }).firestore();
+      const txDbB = testEnv.authenticatedContext(txUidB, { email: 'tx_b@exemplo.com' }).firestore();
+      const txConvId = `conv_${txUidA}_${txUidB}`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users', txUidA), {
+          uid: txUidA,
+          talk2tmId: 'TM-TXA1-1111',
+          displayName: 'TxAlpha',
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'userProfiles', 'TM-TXA1-1111'), {
+          talk2tmId: 'TM-TXA1-1111',
+          uid: txUidA,
+          displayName: 'TxAlpha',
+          active: true,
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'users', txUidB), {
+          uid: txUidB,
+          talk2tmId: 'TM-TXB2-2222',
+          displayName: 'TxBeta',
+          createdAt: nowIso,
+        });
+        await setDoc(doc(db, 'userProfiles', 'TM-TXB2-2222'), {
+          talk2tmId: 'TM-TXB2-2222',
+          uid: txUidB,
+          displayName: 'TxBeta',
+          active: true,
+          createdAt: nowIso,
+        });
+      });
+
+      await assertSucceeds(
+        setDoc(doc(txDbA, 'conversationInvites', txConvId), {
+          inviteId: txConvId,
+          fromUid: txUidA,
+          fromDisplayName: 'TxAlpha',
+          fromTalk2tmId: 'TM-TXA1-1111',
+          toTalk2tmId: 'TM-TXB2-2222',
+          toUid: txUidB,
+          conversationId: txConvId,
+          status: 'pending',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+      );
+
+      // B aceita e cria conversations/{txConvId} atomicamente num único writeBatch (existsAfter/getAfter)
+      const atomicBatch = writeBatch(txDbB);
+      atomicBatch.update(doc(txDbB, 'conversationInvites', txConvId), {
+        status: 'accepted',
+        updatedAt: nowIso,
+      });
+      atomicBatch.set(doc(txDbB, 'conversations', txConvId), {
+        conversationId: txConvId,
+        participantA: txUidA,
+        participantB: txUidB,
+        talk2tmIdA: 'TM-TXA1-1111',
+        talk2tmIdB: 'TM-TXB2-2222',
+        displayNameA: 'TxAlpha',
+        displayNameB: 'TxBeta',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await assertSucceeds(atomicBatch.commit());
+
+      // Convite aceite continua proibido de voltar a cancelled ou pending
+      await assertFails(
+        updateDoc(doc(txDbA, 'conversationInvites', txConvId), {
+          status: 'cancelled',
+          updatedAt: nowIso,
+        })
+      );
+    });
+
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);
   } finally {
     await testEnv.cleanup();

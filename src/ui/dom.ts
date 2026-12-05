@@ -4297,8 +4297,8 @@ export class ChatUI {
         nameEl.className = 'ttm-connect-item-name';
         nameEl.textContent = targetLabel;
         const subEl = document.createElement('div');
-        subEl.className = 'ttm-connect-item-sub';
-        subEl.textContent = t('connect.awaitingAcceptance');
+        subEl.className = inv.pendingSync ? 'ttm-connect-item-sub is-pending-sync' : 'ttm-connect-item-sub';
+        subEl.textContent = inv.pendingSync ? t('connect.awaitingSyncPending') : t('connect.awaitingAcceptance');
         meta.appendChild(nameEl);
         meta.appendChild(subEl);
 
@@ -4568,6 +4568,7 @@ export class ChatUI {
     status: 'idle' | 'outgoing' | 'incoming' | 'connected';
     incomingInvite?: ConversationInvite;
     conversation?: Conversation;
+    pendingSync?: boolean;
   } {
     const conv = this.lastHubData?.conversations.find(
       (c) => c.participantA === targetUid || c.participantB === targetUid
@@ -4583,7 +4584,7 @@ export class ChatUI {
       (inv) => inv.toUid === targetUid && inv.status === 'pending'
     );
     if (outgoing) {
-      return { status: 'outgoing' };
+      return { status: 'outgoing', pendingSync: Boolean(outgoing.pendingSync) };
     }
     return { status: 'idle' };
   }
@@ -4659,7 +4660,7 @@ export class ChatUI {
         badge.textContent = t('explore.availableBadge');
       } else if (rel.status === 'outgoing') {
         badge.classList.add('is-muted');
-        badge.textContent = t('explore.inviteSent');
+        badge.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
       } else if (rel.status === 'incoming') {
         badge.classList.add('is-available');
         badge.textContent = t('explore.availableBadge');
@@ -4696,7 +4697,7 @@ export class ChatUI {
       } else if (rel.status === 'outgoing') {
         const sentTag = document.createElement('span');
         sentTag.className = 'ttm-explore-status-text';
-        sentTag.textContent = t('explore.inviteSent');
+        sentTag.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
         actionsRow.appendChild(sentTag);
       } else if (rel.status === 'incoming' && rel.incomingInvite) {
         const acceptLink = document.createElement('button');
@@ -4870,7 +4871,7 @@ export class ChatUI {
     const btn = this.publicProfilePrimaryBtnEl;
     btn.disabled = false;
     if (rel.status === 'outgoing') {
-      btn.textContent = t('explore.inviteSent');
+      btn.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
       btn.disabled = true;
       btn.onclick = null;
     } else if (rel.status === 'incoming' && rel.incomingInvite) {

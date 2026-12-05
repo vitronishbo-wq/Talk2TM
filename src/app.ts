@@ -2071,8 +2071,13 @@ export class Talk2TMApp {
       if (this.currentSession) {
         const channelId = this.currentSession.conversationId || this.currentSession.roomId;
         if (!channelId) {
-          if (this.ui.isConnectViewActive() && !this.unsubscribeIncomingInvites) {
-            this.attachConnectHubListeners(this.currentSession);
+          if (this.ui.isConnectViewActive()) {
+            if (!this.unsubscribeIncomingInvites) {
+              this.attachConnectHubListeners(this.currentSession);
+            }
+            if (force || elapsedSinceLastWake > 15000) {
+              void this.ui.refreshPublicDirectory();
+            }
           }
           return;
         }
