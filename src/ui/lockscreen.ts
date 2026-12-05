@@ -69,6 +69,13 @@ export class Talk2TMLockScreen {
   private logoWrapEl!: HTMLElement;
   private unreadDotEl!: HTMLElement;
   private profilesBarEl!: HTMLElement;
+  private accountModalBackdropEl!: HTMLElement;
+  private accountModalTitleEl!: HTMLElement;
+  private accountModalCloseBtn!: HTMLButtonElement;
+  private accountModalListEl!: HTMLElement;
+  private accountModalOtherBtn!: HTMLButtonElement;
+  private accountModalOtherTextEl!: HTMLElement;
+  private isAccountModalOpen: boolean = false;
   private formEl!: HTMLFormElement;
   private identifierInput!: HTMLInputElement;
   private pinInput!: HTMLInputElement;
@@ -82,12 +89,6 @@ export class Talk2TMLockScreen {
     this.container = container;
     this.callbacks = callbacks;
     this.buildDOM();
-  }
-
-  private getShortAccountName(displayName: string, username?: string): string {
-    const raw = (displayName || username || 'U').trim();
-    const firstWord = raw.split(/\s+/)[0] || raw;
-    return firstWord.length > 14 ? `${firstWord.slice(0, 13)}…` : firstWord;
   }
 
   private buildDOM(): void {
@@ -160,7 +161,7 @@ export class Talk2TMLockScreen {
 
     this.pinToggleBtn = document.createElement('button');
     this.pinToggleBtn.type = 'button';
-    this.pinToggleBtn.className = 'ttm-input-toggle';
+    this.pinToggleBtn.className = 'ttm-toggle-vis-btn';
     this.pinToggleBtn.textContent = t('common.show');
     this.pinToggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
     this.pinToggleBtn.addEventListener('click', () => {
@@ -226,8 +227,102 @@ export class Talk2TMLockScreen {
     cardEl.appendChild(this.formEl);
     cardEl.appendChild(footerActions);
 
+    // 5. Modal único para escolher entre contas guardadas ou entrar noutra conta
+    this.accountModalBackdropEl = document.createElement('div');
+    this.accountModalBackdropEl.className = 'ttm-modal-backdrop ttm-lock-modal-backdrop';
+    this.accountModalBackdropEl.setAttribute('role', 'dialog');
+    this.accountModalBackdropEl.setAttribute('aria-modal', 'true');
+    this.accountModalBackdropEl.style.display = 'none';
+    this.accountModalBackdropEl.addEventListener('click', (e) => {
+      if (e.target === this.accountModalBackdropEl) {
+        this.closeAccountModal();
+      }
+    });
+
+    const modalBox = document.createElement('div');
+    modalBox.className = 'ttm-modal-box ttm-lock-modal-box';
+
+    const modalHeader = document.createElement('div');
+    modalHeader.className = 'ttm-lock-modal-header';
+
+    this.accountModalTitleEl = document.createElement('h2');
+    this.accountModalTitleEl.className = 'ttm-lock-modal-title';
+    this.accountModalTitleEl.textContent = t('lock.chooseAccountTitle');
+
+    this.accountModalCloseBtn = document.createElement('button');
+    this.accountModalCloseBtn.type = 'button';
+    this.accountModalCloseBtn.className = 'ttm-lock-modal-close';
+    this.accountModalCloseBtn.setAttribute('aria-label', t('common.close'));
+    this.accountModalCloseBtn.textContent = '×';
+    this.accountModalCloseBtn.addEventListener('click', () => {
+      this.closeAccountModal();
+    });
+
+    modalHeader.appendChild(this.accountModalTitleEl);
+    modalHeader.appendChild(this.accountModalCloseBtn);
+
+    this.accountModalListEl = document.createElement('div');
+    this.accountModalListEl.className = 'ttm-lock-modal-list';
+
+    this.accountModalOtherBtn = document.createElement('button');
+    this.accountModalOtherBtn.type = 'button';
+    this.accountModalOtherBtn.className = 'ttm-lock-modal-other';
+
+    const otherIcon = document.createElement('span');
+    otherIcon.className = 'ttm-lock-account-avatar is-plus';
+    otherIcon.setAttribute('aria-hidden', 'true');
+    otherIcon.textContent = '+';
+
+    this.accountModalOtherTextEl = document.createElement('span');
+    this.accountModalOtherTextEl.className = 'ttm-lock-modal-other-text';
+    this.accountModalOtherTextEl.textContent = t('lock.useAnotherAccountOption');
+
+    this.accountModalOtherBtn.appendChild(otherIcon);
+    this.accountModalOtherBtn.appendChild(this.accountModalOtherTextEl);
+    this.accountModalOtherBtn.addEventListener('click', () => {
+      this.closeAccountModal();
+      this.clearToOtherAccount(true);
+    });
+
+    modalBox.appendChild(modalHeader);
+    modalBox.appendChild(this.accountModalListEl);
+    modalBox.appendChild(this.accountModalOtherBtn);
+
+    this.accountModalBackdropEl.appendChild(modalBox);
+
+    this.rootEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isAccountModalOpen) {
+        e.stopPropagation();
+        this.closeAccountModal();
+      }
+    });
+
     this.rootEl.appendChild(cardEl);
+    this.rootEl.appendChild(this.accountModalBackdropEl);
     this.container.appendChild(this.rootEl);
+  }
+
+  private buildAccountAvatarEl(acc: LocalIdentity): HTMLElement {
+    const avatarWrap = document.createElement('span');
+    avatarWrap.className = 'ttm-lock-account-avatar';
+    avatarWrap.setAttribute('aria-hidden', 'true');
+
+    const rawName = (acc.displayName || acc.username || 'U').trim();
+    const initialLetter = rawName.charAt(0).toUpperCase() || 'U';
+    const photoUrl = this.callbacks.resolveAccountPhoto?.(acc.uid);
+    if (photoUrl) {
+      const img = document.createElement('img');
+      img.src = photoUrl;
+      img.alt = '';
+      img.loading = 'eager';
+      img.addEventListener('error', () => {
+        avatarWrap.textContent = initialLetter;
+      });
+      avatarWrap.appendChild(img);
+    } else {
+      avatarWrap.textContent = initialLetter;
+    }
+    return avatarWrap;
   }
 
   private renderLocalProfiles(): void {
@@ -240,73 +335,146 @@ export class Talk2TMLockScreen {
     if (accounts.length === 0) {
       this.profilesBarEl.innerHTML = '';
       this.profilesBarEl.style.display = 'none';
+      this.closeAccountModal();
       return;
     }
 
     this.profilesBarEl.innerHTML = '';
-    this.profilesBarEl.style.display = 'flex';
+    this.profilesBarEl.style.display = 'block';
 
-    for (const acc of accounts) {
-      const shortName = this.getShortAccountName(acc.displayName, acc.username);
-      const isSelected = this.selectedUid === acc.uid;
+    const selectedAcc = this.selectedUid
+      ? accounts.find((a) => a.uid === this.selectedUid) || null
+      : null;
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `ttm-lock-profile ${isSelected ? 'is-active' : ''}`;
-      btn.setAttribute('aria-pressed', String(isSelected));
-      btn.title = resolveLocalProfileIdentifier(acc);
+    const triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.className = `ttm-lock-account-trigger ${selectedAcc ? 'has-selected' : 'is-empty'}`;
+    triggerBtn.setAttribute('aria-haspopup', 'dialog');
+    triggerBtn.setAttribute('aria-expanded', String(this.isAccountModalOpen));
 
-      const avatarWrap = document.createElement('span');
-      avatarWrap.className = 'ttm-lock-profile-avatar';
-      avatarWrap.setAttribute('aria-hidden', 'true');
+    if (selectedAcc) {
+      const avatarEl = this.buildAccountAvatarEl(selectedAcc);
+      const infoWrap = document.createElement('span');
+      infoWrap.className = 'ttm-lock-account-info';
 
-      const initialLetter = shortName.charAt(0).toUpperCase() || 'U';
-      const photoUrl = this.callbacks.resolveAccountPhoto?.(acc.uid);
-      if (photoUrl) {
-        const img = document.createElement('img');
-        img.src = photoUrl;
-        img.alt = '';
-        img.loading = 'eager';
-        img.addEventListener('error', () => {
-          avatarWrap.textContent = initialLetter;
-        });
-        avatarWrap.appendChild(img);
-      } else {
-        avatarWrap.textContent = initialLetter;
-      }
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-lock-account-name';
+      nameEl.textContent = (selectedAcc.displayName || selectedAcc.username || selectedAcc.talk2tmId).trim();
 
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'ttm-lock-profile-name';
-      nameSpan.textContent = shortName;
+      const subEl = document.createElement('span');
+      subEl.className = 'ttm-lock-account-sub';
+      subEl.textContent = resolveLocalProfileIdentifier(selectedAcc);
 
-      btn.appendChild(avatarWrap);
-      btn.appendChild(nameSpan);
-      btn.addEventListener('click', () => {
-        this.selectLocalProfile(acc.uid, true);
-      });
-      this.profilesBarEl.appendChild(btn);
+      infoWrap.appendChild(nameEl);
+      infoWrap.appendChild(subEl);
+
+      const actionWrap = document.createElement('span');
+      actionWrap.className = 'ttm-lock-account-action';
+      actionWrap.innerHTML = `<span>${t('lock.switchProfileBtn')}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+
+      triggerBtn.appendChild(avatarEl);
+      triggerBtn.appendChild(infoWrap);
+      triggerBtn.appendChild(actionWrap);
+    } else {
+      const iconEl = document.createElement('span');
+      iconEl.className = 'ttm-lock-account-avatar is-muted';
+      iconEl.setAttribute('aria-hidden', 'true');
+      iconEl.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+
+      const infoWrap = document.createElement('span');
+      infoWrap.className = 'ttm-lock-account-info';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-lock-account-name';
+      nameEl.textContent = t('lock.savedAccountsTrigger', { count: accounts.length });
+      infoWrap.appendChild(nameEl);
+
+      const actionWrap = document.createElement('span');
+      actionWrap.className = 'ttm-lock-account-action';
+      actionWrap.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+
+      triggerBtn.appendChild(iconEl);
+      triggerBtn.appendChild(infoWrap);
+      triggerBtn.appendChild(actionWrap);
     }
 
-    const otherBtn = document.createElement('button');
-    otherBtn.type = 'button';
-    otherBtn.className = `ttm-lock-profile ttm-lock-profile-other ${this.selectedUid === null && this.identifierInput.value.trim() === '' ? 'is-active' : ''}`;
-    otherBtn.setAttribute('aria-pressed', String(this.selectedUid === null));
-
-    const plusSpan = document.createElement('span');
-    plusSpan.className = 'ttm-lock-profile-avatar ttm-lock-profile-plus';
-    plusSpan.setAttribute('aria-hidden', 'true');
-    plusSpan.textContent = '+';
-
-    const otherName = document.createElement('span');
-    otherName.className = 'ttm-lock-profile-name';
-    otherName.textContent = t('lock.otherAccountChip');
-
-    otherBtn.appendChild(plusSpan);
-    otherBtn.appendChild(otherName);
-    otherBtn.addEventListener('click', () => {
-      this.clearToOtherAccount(true);
+    triggerBtn.addEventListener('click', () => {
+      this.openAccountModal();
     });
-    this.profilesBarEl.appendChild(otherBtn);
+
+    this.profilesBarEl.appendChild(triggerBtn);
+
+    if (this.isAccountModalOpen) {
+      this.renderAccountModalList(accounts);
+    }
+  }
+
+  private renderAccountModalList(accounts: LocalIdentity[]): void {
+    this.accountModalListEl.innerHTML = '';
+
+    for (const acc of accounts) {
+      const isSelected = this.selectedUid === acc.uid;
+      const itemBtn = document.createElement('button');
+      itemBtn.type = 'button';
+      itemBtn.className = `ttm-lock-modal-item ${isSelected ? 'is-active' : ''}`;
+      itemBtn.setAttribute('aria-pressed', String(isSelected));
+
+      const avatarEl = this.buildAccountAvatarEl(acc);
+
+      const infoWrap = document.createElement('span');
+      infoWrap.className = 'ttm-lock-account-info';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ttm-lock-account-name';
+      nameEl.textContent = (acc.displayName || acc.username || acc.talk2tmId).trim();
+
+      const subEl = document.createElement('span');
+      subEl.className = 'ttm-lock-account-sub';
+      subEl.textContent = resolveLocalProfileIdentifier(acc);
+
+      infoWrap.appendChild(nameEl);
+      infoWrap.appendChild(subEl);
+
+      itemBtn.appendChild(avatarEl);
+      itemBtn.appendChild(infoWrap);
+
+      if (isSelected) {
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'ttm-lock-modal-check';
+        badgeEl.setAttribute('aria-label', t('lock.activeAccountBadge'));
+        badgeEl.innerHTML =
+          '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+        itemBtn.appendChild(badgeEl);
+      }
+
+      itemBtn.addEventListener('click', () => {
+        this.closeAccountModal();
+        this.selectLocalProfile(acc.uid, true);
+      });
+
+      this.accountModalListEl.appendChild(itemBtn);
+    }
+  }
+
+  private openAccountModal(): void {
+    const accounts = getAllLocalIdentities();
+    if (accounts.length === 0) return;
+    this.isAccountModalOpen = true;
+    this.renderAccountModalList(accounts);
+    this.accountModalBackdropEl.style.display = 'flex';
+    const trigger = this.profilesBarEl.querySelector('.ttm-lock-account-trigger');
+    trigger?.setAttribute('aria-expanded', 'true');
+  }
+
+  private closeAccountModal(): void {
+    this.isAccountModalOpen = false;
+    if (this.accountModalBackdropEl) {
+      this.accountModalBackdropEl.style.display = 'none';
+    }
+    const trigger = this.profilesBarEl?.querySelector('.ttm-lock-account-trigger');
+    trigger?.setAttribute('aria-expanded', 'false');
   }
 
   private selectLocalProfile(uid: string, focusPin: boolean): void {
@@ -590,6 +758,7 @@ export class Talk2TMLockScreen {
     this.quickCheckSeq++;
     this.selectedUid = null;
     this.selectedAutoIdentifier = '';
+    this.closeAccountModal();
     if (this.identifierInput) this.identifierInput.value = '';
     if (this.pinInput) {
       this.pinInput.value = '';
@@ -614,6 +783,15 @@ export class Talk2TMLockScreen {
   }
 
   public refreshLocale(): void {
+    if (this.accountModalTitleEl) {
+      this.accountModalTitleEl.textContent = t('lock.chooseAccountTitle');
+    }
+    if (this.accountModalCloseBtn) {
+      this.accountModalCloseBtn.setAttribute('aria-label', t('common.close'));
+    }
+    if (this.accountModalOtherTextEl) {
+      this.accountModalOtherTextEl.textContent = t('lock.useAnotherAccountOption');
+    }
     this.renderLocalProfiles();
     this.unreadDotEl.setAttribute('aria-label', t('lock.unreadLabel'));
     this.unreadDotEl.title = t('lock.unreadLabel');
@@ -631,6 +809,7 @@ export class Talk2TMLockScreen {
 
   public show(options?: { focusAddAccount?: boolean }): void {
     this.isVisible = true;
+    this.closeAccountModal();
     this.clearFeedback();
     this.pinInput.value = '';
     this.pinInput.type = 'password';
@@ -643,7 +822,7 @@ export class Talk2TMLockScreen {
       this.selectedUid = null;
       this.selectedAutoIdentifier = '';
       this.identifierInput.value = '';
-    } else if (accounts.length === 1 && !this.selectedUid) {
+    } else if (accounts.length >= 1 && !this.selectedUid) {
       this.selectedUid = accounts[0].uid;
       this.selectedAutoIdentifier = resolveLocalProfileIdentifier(accounts[0]);
       this.identifierInput.value = this.selectedAutoIdentifier;
@@ -676,6 +855,7 @@ export class Talk2TMLockScreen {
 
   public hide(): void {
     this.isVisible = false;
+    this.closeAccountModal();
     this.rootEl.style.display = 'none';
   }
 }

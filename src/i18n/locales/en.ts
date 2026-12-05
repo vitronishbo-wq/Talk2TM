@@ -610,6 +610,11 @@ export const en = {
   'lock.addAccountChip': '+ Sign in',
   'lock.otherAccountChip': 'Other',
   'lock.switchAccountLink': 'Sign in to another account',
+  'lock.savedAccountsTrigger': 'Saved accounts on this device ({count})',
+  'lock.switchProfileBtn': 'Switch',
+  'lock.chooseAccountTitle': 'Choose an account',
+  'lock.useAnotherAccountOption': 'Use another account',
+  'lock.activeAccountBadge': 'Selected',
 
   'login.title': 'Sign in to Talk2TM',
   'login.subtitle': 'Sign in with your phone, username, or email and account PIN.',

@@ -612,6 +612,11 @@ export const es: TranslationDictionary = {
   'lock.addAccountChip': '+ Entrar',
   'lock.otherAccountChip': 'Otra',
   'lock.switchAccountLink': 'Iniciar sesión en otra cuenta',
+  'lock.savedAccountsTrigger': 'Cuentas guardadas en este dispositivo ({count})',
+  'lock.switchProfileBtn': 'Cambiar',
+  'lock.chooseAccountTitle': 'Elegir cuenta',
+  'lock.useAnotherAccountOption': 'Usar otra cuenta',
+  'lock.activeAccountBadge': 'Seleccionada',
 
   'login.title': 'Entrar en Talk2TM',
   'login.subtitle': 'Inicia sesión con tu teléfono, usuario o correo y el PIN de tu cuenta.',

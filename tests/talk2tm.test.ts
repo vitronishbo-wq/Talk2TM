@@ -4587,11 +4587,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(domSrc.includes('this.lockScreen.show()') && domSrc.includes('ttm-devices-card') && domSrc.includes('renderDeviceAccountsCard'), 'dom.ts deve abrir na tela limpa unificada e incluir cartão Contas neste aparelho');
     assert(
       lockSrc.includes('ttm-lock-profiles') &&
+      lockSrc.includes('ttm-lock-account-trigger') &&
+      lockSrc.includes('ttm-lock-modal-backdrop') &&
+      lockSrc.includes('ttm-toggle-vis-btn') &&
+      !lockSrc.includes('ttm-input-toggle') &&
       lockSrc.includes('ttm-login-identifier') &&
       lockSrc.includes('ttm-login-pin') &&
       lockSrc.includes('onLoginWithIdentifier') &&
       !lockSrc.includes('ttm-pin-keypad'),
-      'lockscreen.ts deve apresentar faixa compacta de perfis locais, identificador + senha/PIN e zero teclado numérico'
+      'lockscreen.ts deve apresentar selector único + modal vertical de contas locais, identificador + senha/PIN com botão estilizado e zero teclado numérico'
     );
     assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
 
