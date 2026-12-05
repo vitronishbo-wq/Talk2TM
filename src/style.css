@@ -2025,26 +2025,39 @@ html, body {
 }
 
 /* =========================================================
-   10. ENTRADA DIRETA TALK2TM (SÍMBOLO OFICIAL + TECLADO PIN)
+   10. ENTRADA DIRETA TALK2TM (TELA LIMPA + PERFIS LOCAIS COMPACTOS)
    ========================================================= */
 .ttm-lock-shell {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
-  height: 100dvh;
-  padding: max(20px, env(safe-area-inset-top)) 20px max(18px, env(safe-area-inset-bottom)) 20px;
+  min-height: 100%;
+  min-height: 100dvh;
+  padding: max(24px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom)) 18px;
   background-color: var(--bg-dark);
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: center;
+  overflow-y: auto;
+}
+
+.ttm-lock-card {
+  width: 100%;
+  max-width: 368px;
+  margin: auto 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  padding: 28px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
 }
 
 .ttm-lock-hero {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-top: auto;
   gap: 8px;
 }
 
@@ -2057,8 +2070,8 @@ html, body {
 
 .ttm-lock-logo {
   display: block;
-  width: clamp(54px, 14vw, 68px);
-  height: clamp(54px, 14vw, 68px);
+  width: clamp(50px, 13vw, 60px);
+  height: clamp(50px, 13vw, 60px);
 }
 
 .ttm-lock-unread-dot {
@@ -2070,7 +2083,7 @@ html, body {
   height: 10px;
   border-radius: 50%;
   background-color: var(--error-color);
-  border: 2px solid var(--bg-dark);
+  border: 2px solid var(--bg-surface);
 }
 
 .ttm-lock-logo-wrap.is-unread .ttm-lock-unread-dot {
@@ -2079,138 +2092,124 @@ html, body {
 
 .ttm-lock-title {
   font-family: var(--font-sans);
-  font-size: 20px;
+  font-size: 21px;
   font-weight: 600;
   color: var(--text-main);
   letter-spacing: 0.2px;
   line-height: 1.2;
 }
 
-.ttm-lock-subtitle {
-  font-size: 12.5px;
-  color: var(--text-muted);
-  text-align: center;
-  line-height: 1.35;
-}
-
-.ttm-pin-visor {
+.ttm-lock-profiles {
   display: flex;
   align-items: center;
-  justify-content: center;
-  position: relative;
-  width: 100%;
-  max-width: 300px;
+  justify-content: flex-start;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ttm-lock-profiles::-webkit-scrollbar {
+  display: none;
+}
+
+.ttm-lock-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   min-height: 44px;
-  padding: 4px 48px;
-}
-
-.ttm-pin-dots {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 20px;
-  flex-wrap: nowrap;
-  overflow: hidden;
-}
-
-.ttm-pin-placeholder {
-  font-size: 14px;
-  letter-spacing: 4px;
-  color: #484f58;
-  user-select: none;
-}
-
-.ttm-pin-dot.is-filled {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background-color: var(--text-main);
-  flex-shrink: 0;
-}
-
-.ttm-pin-backspace {
-  position: absolute;
-  right: 0;
-  width: 44px;
-  height: 44px;
-  background: transparent;
-  border: none;
-  border-radius: 10px;
+  padding: 6px 11px 6px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.03);
   color: var(--text-muted);
-  font-size: 18px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.ttm-lock-profile:hover {
+  background: #1c212c;
+  color: var(--text-main);
+}
+
+.ttm-lock-profile.is-active {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(59, 130, 246, 0.72);
+  color: #ffffff;
+}
+
+.ttm-lock-profile-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(59, 130, 246, 0.26);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  transition: color 0.15s ease, background-color 0.15s ease;
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
-.ttm-pin-backspace:hover:not(:disabled) {
-  color: var(--text-main);
-  background-color: rgba(255, 255, 255, 0.06);
+.ttm-lock-profile-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
 }
 
-.ttm-pin-backspace:disabled {
-  opacity: 0.28;
-  cursor: default;
+.ttm-lock-profile-name {
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ttm-lock-profile-other {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.ttm-lock-profile-other .ttm-lock-profile-plus {
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--accent-blue);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ttm-lock-form {
+  width: 100%;
+  gap: 10px;
+}
+
+.ttm-lock-form .ttm-btn-large {
+  min-height: 46px;
 }
 
 .ttm-lock-feedback {
   min-height: 18px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--error-color);
   text-align: center;
-  line-height: 1.3;
-}
-
-.ttm-pin-keypad {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  width: 100%;
-  max-width: 300px;
-}
-
-.ttm-pin-key {
-  height: clamp(52px, 13vw, 64px);
-  min-height: 48px;
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  background-color: var(--bg-surface);
-  color: var(--text-main);
-  font-family: var(--font-sans);
-  font-size: clamp(20px, 5.5vw, 26px);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  user-select: none;
-  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
-}
-
-.ttm-pin-key:hover {
-  background-color: #1c212c;
-}
-
-.ttm-pin-key:active {
-  transform: scale(0.96);
-  background-color: #242b38;
-}
-
-.ttm-pin-key-sym {
-  color: var(--text-muted);
-  font-size: clamp(18px, 5vw, 22px);
+  line-height: 1.35;
 }
 
 .ttm-lock-footer {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  margin-bottom: auto;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .ttm-lock-link {
@@ -2218,7 +2217,7 @@ html, body {
   border: none;
   color: var(--accent-blue);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   min-height: 44px;
   padding: 0 8px;
@@ -2237,8 +2236,7 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ttm-pin-key,
-  .ttm-pin-backspace {
+  .ttm-lock-profile {
     transition: none;
   }
 }
@@ -3599,154 +3597,8 @@ html, body {
 }
 
 /* =========================================================
-   11. LOGIN MULTIDISPOSITIVO, CHIPS DE PIN & CONTAS NESTE APARELHO
+   11. CONTAS NESTE APARELHO (ABA CONTA)
    ========================================================= */
-.ttm-lock-chips {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  max-width: 100%;
-  width: 100%;
-  padding: 2px 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.ttm-lock-chips::-webkit-scrollbar {
-  display: none;
-}
-
-.ttm-lock-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.ttm-lock-chip:hover {
-  background: #1c212c;
-  color: var(--text-main);
-}
-
-.ttm-lock-chip.is-active {
-  background: rgba(37, 99, 235, 0.2);
-  border-color: rgba(59, 130, 246, 0.7);
-  color: #ffffff;
-}
-
-.ttm-lock-chip-avatar {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: rgba(59, 130, 246, 0.28);
-  color: #e2e8f0;
-  font-size: 10.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ttm-lock-chip-add {
-  border-style: dashed;
-  color: var(--accent-blue);
-}
-
-/* Tela minimalista de login para aparelhos novos / conta adicional */
-.ttm-login-box {
-  justify-content: center;
-}
-
-.ttm-login-card {
-  width: 100%;
-  max-width: 380px;
-  margin: auto;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 18px;
-  padding: 24px 20px 20px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.ttm-login-brand {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 2px;
-}
-
-.ttm-login-card .ttm-form {
-  width: 100%;
-  margin-top: 6px;
-}
-
-.ttm-login-remember-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--border-color);
-  cursor: pointer;
-}
-
-.ttm-login-remember-row input[type="checkbox"] {
-  margin-top: 2px;
-  accent-color: var(--accent-blue);
-  flex-shrink: 0;
-}
-
-.ttm-login-remember-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ttm-login-remember-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
-.ttm-login-remember-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  line-height: 1.35;
-}
-
-.ttm-login-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  margin-top: 4px;
-}
-
-.ttm-login-footer .ttm-lock-link {
-  min-height: 36px;
-  padding: 0 6px;
-}
-
 /* Cartão "Contas neste aparelho" na aba Conta */
 .ttm-devices-card {
   gap: 8px;

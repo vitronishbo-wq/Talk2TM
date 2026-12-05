@@ -42,7 +42,7 @@ import {
 } from '../notifications';
 import { formatDateSeparatorLabel, formatFullDateTime, formatTime, getLocalDateKey } from '../utils/sanitize';
 import { MobileCalculator, isAdminRouteSequence } from './calculator';
-import { Talk2TMLockScreen, getTalk2TMIconSvg } from './lockscreen';
+import { Talk2TMLockScreen } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
 import { PWAPromptBar } from './pwa-prompt';
@@ -54,7 +54,6 @@ import {
   buildPickerAccountSummary,
   getAllLocalIdentities,
   isProtectedLegacyUid,
-  parseLoginIdentifier,
   validateAccountEmail,
   validateLocalPin,
   validateUsername,
@@ -191,24 +190,6 @@ export class ChatUI {
   private passRecoverBtnEl!: HTMLButtonElement;
   private passLoginBtnEl!: HTMLButtonElement;
   private backToLockBtnEl!: HTMLButtonElement;
-
-  // Tela Minimalista de Login (Telefone/Utilizador/E-mail + PIN) para aparelhos novos ou conta adicional
-  private loginViewEl!: HTMLElement;
-  private loginTitleEl!: HTMLElement;
-  private loginSubtitleEl!: HTMLElement;
-  private loginFormEl!: HTMLFormElement;
-  private loginIdentifierInput!: HTMLInputElement;
-  private loginIdentifierHintEl!: HTMLElement;
-  private loginPinInput!: HTMLInputElement;
-  private loginPinToggleBtnEl!: HTMLButtonElement;
-  private loginRememberCheckbox!: HTMLInputElement;
-  private loginRememberLabelEl!: HTMLElement;
-  private loginRememberHintEl!: HTMLElement;
-  private loginErrorEl!: HTMLElement;
-  private loginSubmitBtn!: HTMLButtonElement;
-  private loginCreateBtnEl!: HTMLButtonElement;
-  private loginRecoverBtnEl!: HTMLButtonElement;
-  private loginKeypadBtnEl!: HTMLButtonElement;
 
   // Página pública leve de convite (?ref=CODE)
   private landingViewEl!: HTMLElement;
@@ -470,6 +451,7 @@ export class ChatUI {
         this.events.onUnlockByPin(pin);
       },
       onCheckCustomPin: this.events.onCheckCustomPin,
+      onLoginWithIdentifier: this.events.onLoginWithIdentifier,
       onCheckPinAttemptBlocked: this.events.onCheckPinAttemptBlocked,
       onRecordFailedPinAttempt: this.events.onRecordFailedPinAttempt,
       onOpenOnboarding: () => {
@@ -478,12 +460,11 @@ export class ChatUI {
       onOpenRecovery: () => {
         this.showRecoveryView();
       },
-      onOpenLogin: () => {
-        this.showLoginView();
-      },
       onOpenAdminRoute: () => {
         this.events.onOpenAdminRoute?.();
       },
+      resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
+      extractError: (err) => this.extractReadableError(err),
     });
 
     this.calculator = new MobileCalculator(this.appWrapper, {
@@ -581,7 +562,6 @@ export class ChatUI {
     this.mainEl.className = 'ttm-main';
 
     this.buildPassEntryView();
-    this.buildLoginView();
     this.buildReferralLandingView();
     this.buildOnboardingView();
     this.buildRecoveryView();
@@ -594,7 +574,6 @@ export class ChatUI {
     this.buildAccountPickerModal();
 
     this.mainEl.appendChild(this.passViewEl);
-    this.mainEl.appendChild(this.loginViewEl);
     this.mainEl.appendChild(this.landingViewEl);
     this.mainEl.appendChild(this.onboardingViewEl);
     this.mainEl.appendChild(this.recoveryViewEl);
@@ -809,258 +788,6 @@ export class ChatUI {
     this.passViewEl.appendChild(titleEl);
     this.passViewEl.appendChild(this.passSubtitleEl);
     this.passViewEl.appendChild(formEl);
-  }
-
-  /**
-   * Tela Minimalista de Login (Telefone / @utilizador / E-mail + PIN)
-   * Usada por defeito quando ainda não há contas salvas no aparelho ou ao adicionar nova conta.
-   */
-  private buildLoginView(): void {
-    this.loginViewEl = document.createElement('div');
-    this.loginViewEl.id = 'ttm-login-view';
-    this.loginViewEl.className = 'ttm-pass-box ttm-login-box';
-    this.loginViewEl.style.display = 'none';
-
-    const card = document.createElement('div');
-    card.className = 'ttm-login-card';
-
-    const brand = document.createElement('div');
-    brand.className = 'ttm-login-brand';
-    brand.innerHTML = getTalk2TMIconSvg(48, 'ttm-login-logo');
-
-    this.loginTitleEl = document.createElement('h1');
-    this.loginTitleEl.className = 'ttm-title';
-    this.loginTitleEl.textContent = t('login.title');
-
-    this.loginSubtitleEl = document.createElement('p');
-    this.loginSubtitleEl.className = 'ttm-subtitle';
-    this.loginSubtitleEl.textContent = t('login.subtitle');
-
-    this.loginFormEl = document.createElement('form');
-    this.loginFormEl.className = 'ttm-form';
-
-    this.loginIdentifierInput = document.createElement('input');
-    this.loginIdentifierInput.type = 'text';
-    this.loginIdentifierInput.id = 'ttm-login-identifier';
-    this.loginIdentifierInput.className = 'ttm-input ttm-input-left';
-    this.loginIdentifierInput.placeholder = t('login.identifierPlaceholder');
-    this.loginIdentifierInput.autocomplete = 'username';
-    this.loginIdentifierInput.autocapitalize = 'none';
-    this.loginIdentifierInput.spellcheck = false;
-    this.loginIdentifierInput.maxLength = 120;
-
-    this.loginIdentifierHintEl = document.createElement('div');
-    this.loginIdentifierHintEl.className = 'ttm-field-hint';
-    this.loginIdentifierHintEl.style.display = 'none';
-
-    const updateIdentifierHint = (): void => {
-      const raw = this.loginIdentifierInput.value;
-      if (isAdminRouteSequence(raw)) {
-        this.loginIdentifierInput.value = '';
-        this.loginErrorEl.textContent = '';
-        this.events.onOpenAdminRoute?.();
-        return;
-      }
-      if (!raw.trim()) {
-        this.loginIdentifierHintEl.textContent = '';
-        this.loginIdentifierHintEl.style.display = 'none';
-        this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
-        return;
-      }
-      const parsed = parseLoginIdentifier(raw);
-      if (parsed.valid) {
-        if (parsed.kind === 'phone') {
-          this.loginIdentifierHintEl.textContent = t('login.hintPhone', { e164: parsed.normalized });
-        } else if (parsed.kind === 'username') {
-          this.loginIdentifierHintEl.textContent = t('login.hintUsername', { username: parsed.normalized });
-        } else {
-          this.loginIdentifierHintEl.textContent = t('login.hintEmail', { email: parsed.normalized });
-        }
-        this.loginIdentifierHintEl.style.display = 'block';
-        this.loginIdentifierHintEl.classList.add('is-valid');
-        this.loginIdentifierHintEl.classList.remove('is-invalid');
-      } else {
-        this.loginIdentifierHintEl.textContent = '';
-        this.loginIdentifierHintEl.style.display = 'none';
-        this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
-      }
-    };
-
-    this.loginIdentifierInput.addEventListener('input', updateIdentifierHint);
-
-    const pinField = this.createPinInputWithToggle(
-      'ttm-login-pin',
-      t('login.pinPlaceholder'),
-      128,
-      'off'
-    );
-    this.loginPinInput = pinField.input;
-    this.loginPinToggleBtnEl = pinField.toggleBtn;
-    this.loginPinInput.inputMode = 'text';
-    this.loginPinInput.removeAttribute('pattern');
-    this.loginPinInput.addEventListener('input', () => {
-      if (isAdminRouteSequence(this.loginPinInput.value)) {
-        this.loginPinInput.value = '';
-        this.loginErrorEl.textContent = '';
-        this.events.onOpenAdminRoute?.();
-      }
-    });
-
-    const rememberRow = document.createElement('label');
-    rememberRow.className = 'ttm-login-remember-row';
-
-    this.loginRememberCheckbox = document.createElement('input');
-    this.loginRememberCheckbox.type = 'checkbox';
-    this.loginRememberCheckbox.checked = true;
-
-    const rememberCopy = document.createElement('div');
-    rememberCopy.className = 'ttm-login-remember-copy';
-
-    this.loginRememberLabelEl = document.createElement('span');
-    this.loginRememberLabelEl.className = 'ttm-login-remember-label';
-    this.loginRememberLabelEl.textContent = t('login.rememberDevice');
-
-    this.loginRememberHintEl = document.createElement('span');
-    this.loginRememberHintEl.className = 'ttm-login-remember-hint';
-    this.loginRememberHintEl.textContent = t('login.rememberHint');
-
-    this.loginRememberCheckbox.addEventListener('change', () => {
-      this.loginRememberHintEl.textContent = this.loginRememberCheckbox.checked
-        ? t('login.rememberHint')
-        : t('login.ephemeralHint');
-    });
-
-    rememberCopy.appendChild(this.loginRememberLabelEl);
-    rememberCopy.appendChild(this.loginRememberHintEl);
-    rememberRow.appendChild(this.loginRememberCheckbox);
-    rememberRow.appendChild(rememberCopy);
-
-    this.loginErrorEl = document.createElement('div');
-    this.loginErrorEl.className = 'ttm-error';
-    this.loginErrorEl.textContent = '';
-
-    this.loginSubmitBtn = document.createElement('button');
-    this.loginSubmitBtn.type = 'submit';
-    this.loginSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.loginSubmitBtn.textContent = t('login.submitBtn');
-
-    this.loginFormEl.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (this.loginSubmitBtn.disabled) return;
-      this.loginErrorEl.textContent = '';
-
-      const identifier = this.loginIdentifierInput.value.trim();
-      const pin = this.loginPinInput.value.trim();
-
-      if (isAdminRouteSequence(identifier) || isAdminRouteSequence(pin)) {
-        this.loginIdentifierInput.value = '';
-        this.loginPinInput.value = '';
-        this.events.onOpenAdminRoute?.();
-        return;
-      }
-
-      // Compatibilidade direta caso digitem apenas um PIN legado sem identificador
-      if (!identifier && (pin === '852456' || pin === '135790')) {
-        this.loginPinInput.value = '';
-        this.events.onUnlockByPin(pin);
-        return;
-      }
-
-      if (!identifier) {
-        this.loginErrorEl.textContent = t('login.errIdentifierRequired');
-        this.loginIdentifierInput.focus();
-        return;
-      }
-
-      const parsed = parseLoginIdentifier(identifier);
-      if (!parsed.valid) {
-        this.loginErrorEl.textContent =
-          ('error' in parsed ? parsed.error : '') || t('login.errInvalidIdentifier');
-        this.loginIdentifierInput.focus();
-        return;
-      }
-
-      if (!/^\d{6,}$/.test(pin)) {
-        this.loginErrorEl.textContent = t('login.errPinRequired');
-        this.loginPinInput.focus();
-        return;
-      }
-
-      if (!this.events.onLoginWithIdentifier) return;
-      this.loginSubmitBtn.disabled = true;
-      this.loginSubmitBtn.textContent = t('login.submittingBtn');
-      try {
-        await this.events.onLoginWithIdentifier({
-          identifier,
-          pin,
-          rememberOnDevice: this.loginRememberCheckbox.checked,
-        });
-        this.loginIdentifierInput.value = '';
-        this.loginPinInput.value = '';
-      } catch (err) {
-        this.loginErrorEl.textContent = this.extractReadableError(err);
-      } finally {
-        this.loginSubmitBtn.disabled = false;
-        this.loginSubmitBtn.textContent = t('login.submitBtn');
-      }
-    });
-
-    const footerActions = document.createElement('div');
-    footerActions.className = 'ttm-login-footer';
-
-    this.loginCreateBtnEl = document.createElement('button');
-    this.loginCreateBtnEl.type = 'button';
-    this.loginCreateBtnEl.className = 'ttm-lock-link';
-    this.loginCreateBtnEl.textContent = t('lock.createAccount');
-    this.loginCreateBtnEl.addEventListener('click', () => {
-      this.showOnboardingView();
-    });
-
-    const sep1 = document.createElement('span');
-    sep1.className = 'ttm-lock-sep';
-    sep1.setAttribute('aria-hidden', 'true');
-    sep1.textContent = '·';
-
-    this.loginRecoverBtnEl = document.createElement('button');
-    this.loginRecoverBtnEl.type = 'button';
-    this.loginRecoverBtnEl.className = 'ttm-lock-link';
-    this.loginRecoverBtnEl.textContent = t('lock.recoverAccess');
-    this.loginRecoverBtnEl.addEventListener('click', () => {
-      this.showRecoveryView();
-    });
-
-    const sep2 = document.createElement('span');
-    sep2.className = 'ttm-lock-sep';
-    sep2.setAttribute('aria-hidden', 'true');
-    sep2.textContent = '·';
-
-    this.loginKeypadBtnEl = document.createElement('button');
-    this.loginKeypadBtnEl.type = 'button';
-    this.loginKeypadBtnEl.className = 'ttm-lock-link';
-    this.loginKeypadBtnEl.textContent = t('login.usePinKeypad');
-    this.loginKeypadBtnEl.addEventListener('click', () => {
-      this.showLockView({ preferKeypad: true });
-    });
-
-    footerActions.appendChild(this.loginCreateBtnEl);
-    footerActions.appendChild(sep1);
-    footerActions.appendChild(this.loginRecoverBtnEl);
-    footerActions.appendChild(sep2);
-    footerActions.appendChild(this.loginKeypadBtnEl);
-
-    this.loginFormEl.appendChild(this.loginIdentifierInput);
-    this.loginFormEl.appendChild(this.loginIdentifierHintEl);
-    this.loginFormEl.appendChild(pinField.wrapper);
-    this.loginFormEl.appendChild(rememberRow);
-    this.loginFormEl.appendChild(this.loginErrorEl);
-    this.loginFormEl.appendChild(this.loginSubmitBtn);
-
-    card.appendChild(brand);
-    card.appendChild(this.loginTitleEl);
-    card.appendChild(this.loginSubtitleEl);
-    card.appendChild(this.loginFormEl);
-    card.appendChild(footerActions);
-    this.loginViewEl.appendChild(card);
   }
 
   /**
@@ -3263,15 +2990,6 @@ export class ChatUI {
     if (this.passErrorEl) {
       this.passErrorEl.textContent = '';
     }
-    if (this.loginIdentifierInput) {
-      this.loginIdentifierInput.value = '';
-    }
-    if (this.loginPinInput) {
-      this.loginPinInput.value = '';
-    }
-    if (this.loginErrorEl) {
-      this.loginErrorEl.textContent = '';
-    }
   }
 
   private resetRemoveDeviceConfirmState(): void {
@@ -3742,7 +3460,6 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -3755,12 +3472,10 @@ export class ChatUI {
     this.syncDatingTabLabel();
   }
 
-  public showLockView(options?: { preferKeypad?: boolean }): void {
+  public showLockView(): void {
     this.hideAllPrimaryViews();
     if (normalizeAppearanceMode(this.settings.appearance) === 'calculator') {
       this.calculator.show();
-    } else if (!options?.preferKeypad && getAllLocalIdentities().length === 0) {
-      this.showLoginView();
     } else {
       this.lockScreen.show();
     }
@@ -3772,22 +3487,7 @@ export class ChatUI {
 
   public showLoginView(): void {
     this.hideAllPrimaryViews();
-    this.loginViewEl.style.display = 'flex';
-    this.loginIdentifierInput.value = '';
-    this.loginIdentifierHintEl.textContent = '';
-    this.loginIdentifierHintEl.style.display = 'none';
-    this.loginIdentifierHintEl.classList.remove('is-valid', 'is-invalid');
-    this.loginPinInput.value = '';
-    this.loginPinInput.type = 'password';
-    this.loginPinToggleBtnEl.textContent = t('common.show');
-    this.loginRememberCheckbox.checked = true;
-    this.loginRememberHintEl.textContent = t('login.rememberHint');
-    this.loginErrorEl.textContent = '';
-    this.loginSubmitBtn.disabled = false;
-    this.loginSubmitBtn.textContent = t('login.submitBtn');
-    setTimeout(() => {
-      this.loginIdentifierInput.focus();
-    }, 100);
+    this.lockScreen.show({ focusAddAccount: true });
   }
 
   public showCalculatorView(): void {
@@ -3803,7 +3503,6 @@ export class ChatUI {
     this.headerEl.style.display = 'none';
     this.chatViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -3840,7 +3539,6 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -3882,7 +3580,6 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -3911,7 +3608,6 @@ export class ChatUI {
     this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -4011,7 +3707,6 @@ export class ChatUI {
     this.lockScreen.hide();
     this.calculator.hide();
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -4267,7 +3962,6 @@ export class ChatUI {
     this.lockScreen.hide();
     this.calculator.hide();
     this.passViewEl.style.display = 'none';
-    if (this.loginViewEl) this.loginViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
     this.recoveryViewEl.style.display = 'none';
@@ -5136,24 +4830,6 @@ export class ChatUI {
       normalizeAppearanceMode(this.settings.appearance) === 'calculator'
         ? t('pass.backToCalc')
         : t('pass.backToLock');
-
-    // Tela Minimalista de Login
-    this.loginTitleEl.textContent = t('login.title');
-    this.loginSubtitleEl.textContent = t('login.subtitle');
-    this.loginIdentifierInput.placeholder = t('login.identifierPlaceholder');
-    this.loginPinInput.placeholder = t('login.pinPlaceholder');
-    this.loginPinToggleBtnEl.textContent =
-      this.loginPinInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.loginRememberLabelEl.textContent = t('login.rememberDevice');
-    this.loginRememberHintEl.textContent = this.loginRememberCheckbox.checked
-      ? t('login.rememberHint')
-      : t('login.ephemeralHint');
-    if (!this.loginSubmitBtn.disabled) {
-      this.loginSubmitBtn.textContent = t('login.submitBtn');
-    }
-    this.loginCreateBtnEl.textContent = t('lock.createAccount');
-    this.loginRecoverBtnEl.textContent = t('lock.recoverAccess');
-    this.loginKeypadBtnEl.textContent = t('login.usePinKeypad');
 
     // Cadastro e Ativação
     this.onboardingTitleEl.textContent = t('onboarding.title');

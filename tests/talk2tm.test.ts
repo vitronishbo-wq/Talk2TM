@@ -17,7 +17,7 @@ import {
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
 } from '../src/config';
-import { getTalk2TMIconSvg } from '../src/ui/lockscreen';
+import { getTalk2TMIconSvg, resolveLocalProfileIdentifier } from '../src/ui/lockscreen';
 import {
   sanitizeMessageText,
   sanitizeName,
@@ -1781,9 +1781,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       lockSrc.includes('isAdminRouteSequence') &&
       lockSrc.includes('852456') &&
       lockSrc.includes('135790') &&
-      lockSrc.includes("'*'") &&
-      lockSrc.includes("'#'"),
-      'Tela padrão Talk2TM deve manter atalhos legados (852456/135790) e atalho admin (*123456789*#)'
+      !lockSrc.includes('ttm-pin-keypad'),
+      'Tela padrão Talk2TM deve ser limpa (sem teclado numérico) mantendo atalhos legados (852456/135790) e rota admin (*123456789*#)'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
@@ -4556,18 +4555,64 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(fakeStore['talk2tm_last_conv_uid_fg_a'] === undefined, 'Chaves locais exclusivas da conta removida devem ser limpas');
   });
 
-  // 85. Integridade estrutural: ecrã minimalista de login, cartão Contas neste aparelho, sessão temporária e regras loginDirectory
-  await checkAsync('Integridade Estrutural Multi-Dispositivo: Login minimalista, sessão efémera e regras loginDirectory', async () => {
+  // 85. Integridade estrutural: entrada limpa unificada com faixa compacta de perfis locais, cartão Contas neste aparelho, sessão temporária e regras loginDirectory
+  await checkAsync('Integridade Estrutural Multi-Dispositivo: Entrada limpa unificada, perfis compactos e regras loginDirectory', async () => {
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
 
     assert(rulesSrc.includes('match /loginDirectory/{lookupId}') && rulesSrc.includes('allow list: if false;') && rulesSrc.includes('isValidLoginDirectoryData'), 'firestore.rules deve proteger loginDirectory sem permitir listagem');
-    assert(domSrc.includes('ttm-login-view') && domSrc.includes('ttm-devices-card') && domSrc.includes('renderDeviceAccountsCard'), 'dom.ts deve incluir tela minimalista de login e cartão Contas neste aparelho');
-    assert(domSrc.includes('!options?.preferKeypad && getAllLocalIdentities().length === 0') && domSrc.includes('this.showLoginView()'), 'dom.ts deve abrir no login minimalista quando houver 0 contas no aparelho (fora do modo calculadora)');
-    assert(lockSrc.includes('ttm-lock-chips') && lockSrc.includes('onOpenLogin'), 'lockscreen.ts deve disponibilizar chips rápidos com 2+ contas e atalho para adicionar conta');
+    assert(domSrc.includes('this.lockScreen.show()') && domSrc.includes('ttm-devices-card') && domSrc.includes('renderDeviceAccountsCard'), 'dom.ts deve abrir na tela limpa unificada e incluir cartão Contas neste aparelho');
+    assert(
+      lockSrc.includes('ttm-lock-profiles') &&
+      lockSrc.includes('ttm-login-identifier') &&
+      lockSrc.includes('ttm-login-pin') &&
+      lockSrc.includes('onLoginWithIdentifier') &&
+      !lockSrc.includes('ttm-pin-keypad'),
+      'lockscreen.ts deve apresentar faixa compacta de perfis locais, identificador + senha/PIN e zero teclado numérico'
+    );
     assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
+
+    assert(
+      resolveLocalProfileIdentifier({
+        uid: 'u1',
+        talk2tmId: 'TTM-001',
+        displayName: 'Maria Silva',
+        username: 'maria_ao',
+        phoneHash: 'h1',
+        internalEmail: 'maria@example.com',
+        pinLength: 6,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }) === '@maria_ao',
+      'resolveLocalProfileIdentifier deve priorizar @username ao seleccionar perfil local'
+    );
+    assert(
+      resolveLocalProfileIdentifier({
+        uid: 'u2',
+        talk2tmId: 'TTM-002',
+        displayName: 'João Costa',
+        username: '',
+        phoneHash: 'h2',
+        internalEmail: 'joao@example.com',
+        pinLength: 6,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }) === 'joao@example.com',
+      'resolveLocalProfileIdentifier deve usar e-mail quando não houver username'
+    );
+    assert(
+      resolveLocalProfileIdentifier({
+        uid: 'u3',
+        talk2tmId: 'TTM-003',
+        displayName: 'Truman',
+        username: '',
+        phoneHash: 'h3',
+        internalEmail: 'truman@talk2tm.internal',
+        pinLength: 6,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }) === 'Truman',
+      'resolveLocalProfileIdentifier não deve expor @talk2tm.internal e deve recuar para displayName'
+    );
   });
 
   // 86. Consolidação das 8 Regras de Resiliência & Design "Contas neste aparelho"
@@ -5173,10 +5218,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       supaDeployWorkflow.includes('supabase functions deploy dating-photo') &&
         supaDeployWorkflow.includes('--no-verify-jwt') &&
+        supaDeployWorkflow.includes('--use-api') &&
+        supaDeployWorkflow.includes('--yes') &&
         supaDeployWorkflow.includes('SUPABASE_ACCESS_TOKEN') &&
         supaDeployWorkflow.includes('SUPABASE_PROJECT_REF') &&
         supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD'),
-      'Workflow supabase-deploy.yml deve implantar dating-photo com --no-verify-jwt e suportar migração SQL opcional'
+      'Workflow supabase-deploy.yml deve implantar dating-photo com --no-verify-jwt, --use-api, --yes e suportar migração SQL opcional'
     );
     const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
     assert(

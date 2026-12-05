@@ -600,6 +600,7 @@ export const en = {
   'lock.subtitleForAccount': 'Enter PIN for {name}',
   'lock.allAccountsChip': 'All',
   'lock.addAccountChip': '+ Sign in',
+  'lock.otherAccountChip': 'Other',
   'lock.switchAccountLink': 'Sign in to another account',
 
   'login.title': 'Sign in to Talk2TM',

@@ -2425,14 +2425,14 @@ export class Talk2TMApp {
           await unsealAuthSecretWithPin(identity, pin);
         } catch {
           this.resetSessionStateForSwitch();
-          this.ui.showLockView({ preferKeypad: true });
+          this.ui.showLockView();
           this.ui.showTemporaryNotice(t('err.localCredentialUnavailable'));
           return false;
         }
         if (this.activeSwitchNonce !== switchNonce) return false;
       } else if (!pin && !identity.internalSecret) {
         this.resetSessionStateForSwitch();
-        this.ui.showLockView({ preferKeypad: true });
+        this.ui.showLockView();
         this.ui.setLockSelectedUid(identity.uid);
         return false;
       }
@@ -2656,7 +2656,7 @@ export class Talk2TMApp {
       }
     }
     await this.closeCurrentSessionBeforeAccountChange();
-    this.ui.showLockView({ preferKeypad: true });
+    this.ui.showLockView();
     this.ui.setLockSelectedUid(target.uid);
   }
 

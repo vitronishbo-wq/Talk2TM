@@ -602,6 +602,7 @@ export const fr: TranslationDictionary = {
   'lock.subtitleForAccount': 'Saisissez le PIN pour {name}',
   'lock.allAccountsChip': 'Toutes',
   'lock.addAccountChip': '+ Entrer',
+  'lock.otherAccountChip': 'Autre',
   'lock.switchAccountLink': 'Se connecter à un autre compte',
 
   'login.title': 'Connexion à Talk2TM',

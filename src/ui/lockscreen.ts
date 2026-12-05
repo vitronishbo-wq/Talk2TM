@@ -1,16 +1,35 @@
 /**
- * Talk2TM — Tela de Entrada Direta por PIN (Padrão)
- * Exibe o símbolo oficial Talk2TM + teclado numérico limpo de PIN.
- * Preserva 100% dos atalhos de legado (852456, 135790) e rota admin (*123456789*#).
+ * Talk2TM — Tela Limpa de Entrada (Padrão)
+ * Exibe:
+ * - Logótipo e identidade Talk2TM (com ponto discreto se houver não lidas)
+ * - Faixa horizontal compacta de perfis locais (quando existirem), preenchendo o identificador ao clicar
+ * - Campo de utilizador / telefone / e-mail
+ * - Campo de senha / PIN
+ * - Botão Entrar
+ * - Ligações Criar conta e Recuperar acesso
+ * Preserva 100% os códigos legados (852456, 135790) e a rota secreta Admin (*123456789*#).
  */
 
 import { AllowedUser, getUserByPin } from '../config';
-import { getActiveVaultPinLengths, getAllLocalIdentities } from '../identity';
-import { isAdminRouteSequence, normalizeCalculatorSequence } from './calculator';
+import {
+  LocalIdentity,
+  getAllLocalIdentities,
+  parseLoginIdentifier,
+} from '../identity';
+import { hashPhoneNumber } from '../utils/phone';
+import { isAdminRouteSequence } from './calculator';
 import { t } from '../i18n';
 
 export function getTalk2TMIconSvg(size: number = 64, className: string = 'ttm-brand-mark-svg'): string {
   return `<svg class="${className}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}" aria-hidden="true"><circle cx="256" cy="256" r="244" fill="#2563EB"/><path fill="#FFFFFF" d="M168 134h120c28.7 0 52 23.3 52 52v50c0 28.7-23.3 52-52 52h-92l-46 30c-5.2 3.4-12-0.4-12-6.6v-25.2c-12.5-8.9-20-23.4-20-39.2v-61c0-28.7 23.3-52 50-52z"/><path fill="#FFFFFF" stroke="#2563EB" stroke-width="18" stroke-linejoin="round" d="M224 224h120c28.7 0 52 23.3 52 52v50c0 15.8-7.5 30.3-20 39.2v25.2c0 6.2-6.8 10-12 6.6l-46-30h-94c-28.7 0-52-23.3-52-52v-39c0-28.7 23.3-52 52-52z"/><path fill="#2563EB" d="M256 208c2.6 25.5 18.5 41.4 44 44-25.5 2.6-41.4 18.5-44 44-2.6-25.5-18.5-41.4-44-44 25.5-2.6 41.4-18.5 44-44z"/></svg>`;
+}
+
+export function resolveLocalProfileIdentifier(acc: LocalIdentity): string {
+  const cleanUser = (acc.username || '').trim().replace(/^@+/, '');
+  if (cleanUser) return `@${cleanUser}`;
+  const cleanEmail = (acc.internalEmail || '').trim().toLowerCase();
+  if (cleanEmail && !cleanEmail.endsWith('@talk2tm.internal')) return cleanEmail;
+  return (acc.displayName || acc.talk2tmId || '').trim();
 }
 
 export interface Talk2TMLockCallbacks {
@@ -20,47 +39,49 @@ export interface Talk2TMLockCallbacks {
     inputSequence: string,
     selectedUid?: string | null
   ) => Promise<boolean>;
+  onLoginWithIdentifier?: (params: {
+    identifier: string;
+    pin: string;
+    rememberOnDevice: boolean;
+  }) => Promise<void>;
   onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenOnboarding: () => void;
   onOpenRecovery: () => void;
   onOpenLogin?: () => void;
   onOpenAdminRoute?: () => void;
+  resolveAccountPhoto?: (uid: string) => string | undefined;
+  extractError?: (err: unknown) => string;
 }
 
 export class Talk2TMLockScreen {
   private container: HTMLElement;
   private callbacks: Talk2TMLockCallbacks;
 
-  private sequence: string = '';
-  private checkSeq: number = 0;
   private isVisible: boolean = false;
   private hasUnreadDotState: boolean = false;
   private selectedUid: string | null = null;
+  private selectedAutoIdentifier: string = '';
+  private quickCheckSeq: number = 0;
+  private isSubmitting: boolean = false;
 
   private rootEl!: HTMLElement;
   private logoWrapEl!: HTMLElement;
   private unreadDotEl!: HTMLElement;
-  private subtitleEl!: HTMLElement;
-  private accountChipsBarEl!: HTMLElement;
-  private pinDotsEl!: HTMLElement;
-  private backspaceBtnEl!: HTMLButtonElement;
+  private profilesBarEl!: HTMLElement;
+  private formEl!: HTMLFormElement;
+  private identifierInput!: HTMLInputElement;
+  private pinInput!: HTMLInputElement;
+  private pinToggleBtn!: HTMLButtonElement;
   private feedbackEl!: HTMLElement;
+  private submitBtn!: HTMLButtonElement;
   private createBtnEl!: HTMLButtonElement;
   private recoverBtnEl!: HTMLButtonElement;
-  private switchAccountBtnEl!: HTMLButtonElement;
-  private switchSepEl!: HTMLElement;
-  private asteriskBtnEl?: HTMLButtonElement;
-  private hashBtnEl?: HTMLButtonElement;
-  private feedbackTimerId: ReturnType<typeof setTimeout> | null = null;
-  private pendingFailTimerId: ReturnType<typeof setTimeout> | null = null;
-  private hasUncommittedFailedAttempt: boolean = false;
 
   constructor(container: HTMLElement, callbacks: Talk2TMLockCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
     this.buildDOM();
-    this.setupKeyboard();
   }
 
   private getShortAccountName(displayName: string, username?: string): string {
@@ -75,13 +96,16 @@ export class Talk2TMLockScreen {
     this.rootEl.className = 'ttm-lock-shell';
     this.rootEl.style.display = 'none';
 
-    // Cabeçalho visual com símbolo oficial Talk2TM
+    const cardEl = document.createElement('div');
+    cardEl.className = 'ttm-lock-card';
+
+    // 1. Logótipo e identidade Talk2TM
     const heroEl = document.createElement('div');
     heroEl.className = 'ttm-lock-hero';
 
     this.logoWrapEl = document.createElement('div');
     this.logoWrapEl.className = 'ttm-lock-logo-wrap';
-    this.logoWrapEl.innerHTML = getTalk2TMIconSvg(64, 'ttm-lock-logo');
+    this.logoWrapEl.innerHTML = getTalk2TMIconSvg(56, 'ttm-lock-logo');
 
     this.unreadDotEl = document.createElement('span');
     this.unreadDotEl.className = 'ttm-lock-unread-dot';
@@ -93,72 +117,82 @@ export class Talk2TMLockScreen {
     titleEl.className = 'ttm-lock-title';
     titleEl.textContent = 'Talk2TM';
 
-    this.subtitleEl = document.createElement('p');
-    this.subtitleEl.className = 'ttm-lock-subtitle';
-    this.subtitleEl.textContent = t('lock.subtitleDefault');
-
     heroEl.appendChild(this.logoWrapEl);
     heroEl.appendChild(titleEl);
-    heroEl.appendChild(this.subtitleEl);
 
-    // Barra compacta de seleção rápida de perfil (visível apenas quando há 2+ contas locais)
-    this.accountChipsBarEl = document.createElement('div');
-    this.accountChipsBarEl.className = 'ttm-lock-chips';
-    this.accountChipsBarEl.style.display = 'none';
+    // 2. Faixa horizontal compacta de perfis locais (visível apenas quando há contas no aparelho)
+    this.profilesBarEl = document.createElement('div');
+    this.profilesBarEl.className = 'ttm-lock-profiles';
+    this.profilesBarEl.style.display = 'none';
 
-    // Visor limpo do PIN
-    const pinBarEl = document.createElement('div');
-    pinBarEl.className = 'ttm-pin-visor';
+    // 3. Formulário limpo: Identificador + Senha/PIN + Botão Entrar
+    this.formEl = document.createElement('form');
+    this.formEl.className = 'ttm-form ttm-lock-form';
+    this.formEl.noValidate = true;
 
-    this.pinDotsEl = document.createElement('div');
-    this.pinDotsEl.className = 'ttm-pin-dots';
-    this.pinDotsEl.setAttribute('aria-live', 'polite');
-
-    this.backspaceBtnEl = document.createElement('button');
-    this.backspaceBtnEl.type = 'button';
-    this.backspaceBtnEl.className = 'ttm-pin-backspace';
-    this.backspaceBtnEl.textContent = '⌫';
-    this.backspaceBtnEl.title = t('lock.backspaceLabel');
-    this.backspaceBtnEl.setAttribute('aria-label', t('lock.backspaceLabel'));
-    this.backspaceBtnEl.disabled = true;
-    this.backspaceBtnEl.addEventListener('click', (e) => {
-      e.preventDefault();
-      this.backspace();
+    this.identifierInput = document.createElement('input');
+    this.identifierInput.type = 'text';
+    this.identifierInput.id = 'ttm-login-identifier';
+    this.identifierInput.className = 'ttm-input ttm-input-left';
+    this.identifierInput.placeholder = t('login.identifierPlaceholder');
+    this.identifierInput.autocomplete = 'username';
+    this.identifierInput.autocapitalize = 'none';
+    this.identifierInput.spellcheck = false;
+    this.identifierInput.maxLength = 120;
+    this.identifierInput.addEventListener('input', () => {
+      this.handleIdentifierInput();
     });
 
-    pinBarEl.appendChild(this.pinDotsEl);
-    pinBarEl.appendChild(this.backspaceBtnEl);
+    const pinWrap = document.createElement('div');
+    pinWrap.className = 'ttm-input-group';
+
+    this.pinInput = document.createElement('input');
+    this.pinInput.type = 'password';
+    this.pinInput.id = 'ttm-login-pin';
+    this.pinInput.className = 'ttm-input ttm-input-with-toggle ttm-input-left';
+    this.pinInput.placeholder = t('login.pinPlaceholder');
+    this.pinInput.autocomplete = 'current-password';
+    this.pinInput.inputMode = 'text';
+    this.pinInput.maxLength = 128;
+    this.pinInput.addEventListener('input', () => {
+      this.handlePinInput();
+    });
+
+    this.pinToggleBtn = document.createElement('button');
+    this.pinToggleBtn.type = 'button';
+    this.pinToggleBtn.className = 'ttm-input-toggle';
+    this.pinToggleBtn.textContent = t('common.show');
+    this.pinToggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
+    this.pinToggleBtn.addEventListener('click', () => {
+      const showing = this.pinInput.type === 'text';
+      this.pinInput.type = showing ? 'password' : 'text';
+      this.pinToggleBtn.textContent = showing ? t('common.show') : t('common.hide');
+    });
+
+    pinWrap.appendChild(this.pinInput);
+    pinWrap.appendChild(this.pinToggleBtn);
 
     this.feedbackEl = document.createElement('div');
-    this.feedbackEl.className = 'ttm-lock-feedback';
+    this.feedbackEl.className = 'ttm-error ttm-lock-feedback';
     this.feedbackEl.setAttribute('role', 'status');
     this.feedbackEl.textContent = '';
 
-    // Teclado numérico 3x4 limpo (suporta PINs numéricos e sequência *123456789*#)
-    const keypad = document.createElement('div');
-    keypad.className = 'ttm-pin-keypad';
+    this.submitBtn = document.createElement('button');
+    this.submitBtn.type = 'submit';
+    this.submitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
+    this.submitBtn.textContent = t('login.submitBtn');
 
-    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
-    keys.forEach((key) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className =
-        key === '*' || key === '#' ? 'ttm-pin-key ttm-pin-key-sym' : 'ttm-pin-key';
-      btn.textContent = key;
-      btn.setAttribute(
-        'aria-label',
-        key === '*' ? t('lock.keyAsterisk') : key === '#' ? t('lock.keyHash') : key
-      );
-      if (key === '*') this.asteriskBtnEl = btn;
-      if (key === '#') this.hashBtnEl = btn;
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        this.inputToken(key);
-      });
-      keypad.appendChild(btn);
+    this.formEl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.handleSubmit();
     });
 
-    // Ações secundárias discretas (Criar conta · Recuperar acesso · Entrar noutra conta)
+    this.formEl.appendChild(this.identifierInput);
+    this.formEl.appendChild(pinWrap);
+    this.formEl.appendChild(this.feedbackEl);
+    this.formEl.appendChild(this.submitBtn);
+
+    // 4. Rodapé: Criar conta e Recuperar acesso
     const footerActions = document.createElement('div');
     footerActions.className = 'ttm-lock-footer';
 
@@ -183,215 +217,193 @@ export class Talk2TMLockScreen {
       this.callbacks.onOpenRecovery();
     });
 
-    this.switchSepEl = document.createElement('span');
-    this.switchSepEl.className = 'ttm-lock-sep';
-    this.switchSepEl.setAttribute('aria-hidden', 'true');
-    this.switchSepEl.textContent = '·';
-
-    this.switchAccountBtnEl = document.createElement('button');
-    this.switchAccountBtnEl.type = 'button';
-    this.switchAccountBtnEl.className = 'ttm-lock-link';
-    this.switchAccountBtnEl.textContent = t('lock.switchAccountLink');
-    this.switchAccountBtnEl.addEventListener('click', () => {
-      this.callbacks.onOpenLogin?.();
-    });
-
     footerActions.appendChild(this.createBtnEl);
     footerActions.appendChild(sep);
     footerActions.appendChild(this.recoverBtnEl);
-    footerActions.appendChild(this.switchSepEl);
-    footerActions.appendChild(this.switchAccountBtnEl);
 
-    this.rootEl.appendChild(heroEl);
-    this.rootEl.appendChild(this.accountChipsBarEl);
-    this.rootEl.appendChild(pinBarEl);
-    this.rootEl.appendChild(this.feedbackEl);
-    this.rootEl.appendChild(keypad);
-    this.rootEl.appendChild(footerActions);
+    cardEl.appendChild(heroEl);
+    cardEl.appendChild(this.profilesBarEl);
+    cardEl.appendChild(this.formEl);
+    cardEl.appendChild(footerActions);
 
+    this.rootEl.appendChild(cardEl);
     this.container.appendChild(this.rootEl);
-    this.renderPinVisor();
   }
 
-  private renderAccountChips(): void {
+  private renderLocalProfiles(): void {
     const accounts = getAllLocalIdentities();
     if (this.selectedUid && !accounts.some((a) => a.uid === this.selectedUid)) {
       this.selectedUid = null;
+      this.selectedAutoIdentifier = '';
     }
 
-    const showLoginOption = Boolean(this.callbacks.onOpenLogin);
-    if (accounts.length < 2) {
-      this.accountChipsBarEl.innerHTML = '';
-      this.accountChipsBarEl.style.display = 'none';
-      this.switchSepEl.style.display = showLoginOption ? '' : 'none';
-      this.switchAccountBtnEl.style.display = showLoginOption ? '' : 'none';
+    if (accounts.length === 0) {
+      this.profilesBarEl.innerHTML = '';
+      this.profilesBarEl.style.display = 'none';
       return;
     }
 
-    this.accountChipsBarEl.innerHTML = '';
-    this.accountChipsBarEl.style.display = 'flex';
-    this.switchSepEl.style.display = 'none';
-    this.switchAccountBtnEl.style.display = 'none';
-
-    const allBtn = document.createElement('button');
-    allBtn.type = 'button';
-    allBtn.className = `ttm-lock-chip ${this.selectedUid === null ? 'is-active' : ''}`;
-    allBtn.textContent = t('lock.allAccountsChip');
-    allBtn.addEventListener('click', () => {
-      this.setSelectedUid(null);
-    });
-    this.accountChipsBarEl.appendChild(allBtn);
+    this.profilesBarEl.innerHTML = '';
+    this.profilesBarEl.style.display = 'flex';
 
     for (const acc of accounts) {
       const shortName = this.getShortAccountName(acc.displayName, acc.username);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `ttm-lock-chip ${this.selectedUid === acc.uid ? 'is-active' : ''}`;
-      chip.setAttribute('aria-pressed', String(this.selectedUid === acc.uid));
+      const isSelected = this.selectedUid === acc.uid;
 
-      const avatar = document.createElement('span');
-      avatar.className = 'ttm-lock-chip-avatar';
-      avatar.setAttribute('aria-hidden', 'true');
-      avatar.textContent = shortName.charAt(0).toUpperCase() || 'U';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ttm-lock-profile ${isSelected ? 'is-active' : ''}`;
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.title = resolveLocalProfileIdentifier(acc);
+
+      const avatarWrap = document.createElement('span');
+      avatarWrap.className = 'ttm-lock-profile-avatar';
+      avatarWrap.setAttribute('aria-hidden', 'true');
+
+      const initialLetter = shortName.charAt(0).toUpperCase() || 'U';
+      const photoUrl = this.callbacks.resolveAccountPhoto?.(acc.uid);
+      if (photoUrl) {
+        const img = document.createElement('img');
+        img.src = photoUrl;
+        img.alt = '';
+        img.loading = 'eager';
+        img.addEventListener('error', () => {
+          avatarWrap.textContent = initialLetter;
+        });
+        avatarWrap.appendChild(img);
+      } else {
+        avatarWrap.textContent = initialLetter;
+      }
 
       const nameSpan = document.createElement('span');
-      nameSpan.className = 'ttm-lock-chip-name';
+      nameSpan.className = 'ttm-lock-profile-name';
       nameSpan.textContent = shortName;
 
-      chip.appendChild(avatar);
-      chip.appendChild(nameSpan);
-      chip.addEventListener('click', () => {
-        this.setSelectedUid(acc.uid);
+      btn.appendChild(avatarWrap);
+      btn.appendChild(nameSpan);
+      btn.addEventListener('click', () => {
+        this.selectLocalProfile(acc.uid, true);
       });
-      this.accountChipsBarEl.appendChild(chip);
+      this.profilesBarEl.appendChild(btn);
     }
 
-    if (showLoginOption) {
-      const addChip = document.createElement('button');
-      addChip.type = 'button';
-      addChip.className = 'ttm-lock-chip ttm-lock-chip-add';
-      addChip.textContent = t('lock.addAccountChip');
-      addChip.addEventListener('click', () => {
-        this.callbacks.onOpenLogin?.();
-      });
-      this.accountChipsBarEl.appendChild(addChip);
+    const otherBtn = document.createElement('button');
+    otherBtn.type = 'button';
+    otherBtn.className = `ttm-lock-profile ttm-lock-profile-other ${this.selectedUid === null && this.identifierInput.value.trim() === '' ? 'is-active' : ''}`;
+    otherBtn.setAttribute('aria-pressed', String(this.selectedUid === null));
+
+    const plusSpan = document.createElement('span');
+    plusSpan.className = 'ttm-lock-profile-avatar ttm-lock-profile-plus';
+    plusSpan.setAttribute('aria-hidden', 'true');
+    plusSpan.textContent = '+';
+
+    const otherName = document.createElement('span');
+    otherName.className = 'ttm-lock-profile-name';
+    otherName.textContent = t('lock.otherAccountChip');
+
+    otherBtn.appendChild(plusSpan);
+    otherBtn.appendChild(otherName);
+    otherBtn.addEventListener('click', () => {
+      this.clearToOtherAccount(true);
+    });
+    this.profilesBarEl.appendChild(otherBtn);
+  }
+
+  private selectLocalProfile(uid: string, focusPin: boolean): void {
+    const acc = getAllLocalIdentities().find((a) => a.uid === uid);
+    if (!acc) return;
+
+    this.selectedUid = acc.uid;
+    this.selectedAutoIdentifier = resolveLocalProfileIdentifier(acc);
+    this.identifierInput.value = this.selectedAutoIdentifier;
+    this.pinInput.value = '';
+    this.clearFeedback();
+    this.renderLocalProfiles();
+
+    if (focusPin && this.isVisible) {
+      setTimeout(() => this.pinInput.focus(), 40);
+    }
+  }
+
+  private clearToOtherAccount(focusIdentifier: boolean): void {
+    this.selectedUid = null;
+    this.selectedAutoIdentifier = '';
+    this.identifierInput.value = '';
+    this.pinInput.value = '';
+    this.clearFeedback();
+    this.renderLocalProfiles();
+
+    if (focusIdentifier && this.isVisible) {
+      setTimeout(() => this.identifierInput.focus(), 40);
     }
   }
 
   public setSelectedUid(uid: string | null): void {
-    this.selectedUid = uid;
-    this.sequence = '';
-    this.cancelPendingFailTimer();
+    if (uid) {
+      this.selectLocalProfile(uid, true);
+    } else {
+      this.clearToOtherAccount(false);
+    }
+  }
+
+  private handleIdentifierInput(): void {
     this.clearFeedback();
-    this.renderPinVisor();
-    this.refreshLocale();
-  }
-
-  private setupKeyboard(): void {
-    window.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (!this.isVisible) return;
-      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
-      if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') return;
-
-      const key = e.key;
-      if (key >= '0' && key <= '9') {
-        this.inputToken(key);
-      } else if (key === '*' || key === 'x' || key === 'X') {
-        this.inputToken('*');
-      } else if (key === '#') {
-        e.preventDefault();
-        this.inputToken('#');
-      } else if (key === 'Backspace') {
-        this.backspace();
-      } else if (key === 'Escape' || key.toLowerCase() === 'c') {
-        this.clear();
-      } else if (key === 'Enter' || key === '=') {
-        e.preventDefault();
-        void this.verifyManualSubmit();
-      }
-    });
-  }
-
-  private showBlockedFeedback(remainingMs: number): void {
-    const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
-    this.showError(t('err.pinLockedTemporary', { seconds }));
-  }
-
-  private cancelPendingFailTimer(): void {
-    if (this.pendingFailTimerId) {
-      clearTimeout(this.pendingFailTimerId);
-      this.pendingFailTimerId = null;
-    }
-    this.hasUncommittedFailedAttempt = false;
-  }
-
-  private commitPendingFailedAttempt(showErrorMsg: boolean = false): void {
-    if (!this.hasUncommittedFailedAttempt) return;
-    this.cancelPendingFailTimer();
-    const res = this.callbacks.onRecordFailedPinAttempt?.();
-    if (res?.blocked) {
-      this.showBlockedFeedback(res.remainingMs);
-    } else if (showErrorMsg) {
-      const hasAccounts = getAllLocalIdentities().length > 0;
-      this.showError(hasAccounts ? t('lock.wrongPin') : t('lock.noAccount'));
-    }
-  }
-
-  public inputToken(rawToken: string): void {
-    const clean = normalizeCalculatorSequence(rawToken);
-    if (!clean) return;
-
-    this.cancelPendingFailTimer();
-    this.clearFeedback();
-    this.sequence += clean;
-    if (this.sequence.length > 256) {
-      this.sequence = this.sequence.slice(-128);
-    }
-    this.renderPinVisor();
-
-    if (isAdminRouteSequence(this.sequence)) {
-      this.cancelPendingFailTimer();
+    const raw = this.identifierInput.value;
+    if (isAdminRouteSequence(raw)) {
       this.clear();
       this.callbacks.onOpenAdminRoute?.();
       return;
     }
 
-    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
-    if (blockState?.blocked) {
-      this.cancelPendingFailTimer();
-      this.sequence = '';
-      this.renderPinVisor();
-      this.showBlockedFeedback(blockState.remainingMs);
-      return;
+    if (this.selectedUid && raw.trim() !== this.selectedAutoIdentifier) {
+      this.selectedUid = null;
+      this.selectedAutoIdentifier = '';
+      this.renderLocalProfiles();
     }
-
-    if (this.checkLegacyUnlock()) {
-      return;
-    }
-
-    void this.checkVaultUnlock(false);
   }
 
-  private checkLegacyUnlock(): boolean {
+  private handlePinInput(): void {
+    this.clearFeedback();
+    const rawPin = this.pinInput.value;
+
+    if (isAdminRouteSequence(rawPin)) {
+      this.clear();
+      this.callbacks.onOpenAdminRoute?.();
+      return;
+    }
+
+    const cleanPin = rawPin.trim();
+    const identifier = this.identifierInput.value.trim();
+
+    if (!identifier && this.tryLegacyPinUnlock(cleanPin)) {
+      return;
+    }
+
+    if (this.selectedUid && /^\d{6,}$/.test(cleanPin)) {
+      const acc = getAllLocalIdentities().find((a) => a.uid === this.selectedUid);
+      const targetLen = typeof acc?.pinLength === 'number' && acc.pinLength >= 6 ? acc.pinLength : 6;
+      if (cleanPin.length === targetLen) {
+        void this.trySilentLocalUnlock(cleanPin, this.selectedUid);
+      }
+    }
+  }
+
+  private tryLegacyPinUnlock(pin: string): boolean {
     if (this.callbacks.onCheckPinAttemptBlocked?.()?.blocked) {
       return false;
     }
-    const exactUser = getUserByPin(this.sequence);
+    const exactUser = getUserByPin(pin);
     if (exactUser) {
-      const matched = this.sequence;
-      this.cancelPendingFailTimer();
       this.clear();
-      this.callbacks.onUnlock(exactUser, matched);
+      this.callbacks.onUnlock(exactUser, pin);
       return true;
     }
-    if (this.sequence.endsWith('852456')) {
-      this.cancelPendingFailTimer();
+    if (pin === '852456') {
       this.clear();
       this.callbacks.onUnlock('Truman', '852456');
       return true;
     }
-    if (this.sequence.endsWith('135790')) {
-      this.cancelPendingFailTimer();
+    if (pin === '135790') {
       this.clear();
       this.callbacks.onUnlock('Mãezinha', '135790');
       return true;
@@ -399,140 +411,202 @@ export class Talk2TMLockScreen {
     return false;
   }
 
-  private async checkVaultUnlock(showErrorOnMiss: boolean): Promise<boolean> {
-    if (!this.callbacks.onCheckCustomPin || !this.isVisible) return false;
-    const seqId = ++this.checkSeq;
-    const snap = this.sequence;
+  private async trySilentLocalUnlock(pin: string, uid: string): Promise<void> {
+    if (!this.callbacks.onCheckCustomPin || !this.isVisible || this.isSubmitting) return;
+    const seqId = ++this.quickCheckSeq;
     try {
-      const unlocked = await this.callbacks.onCheckCustomPin(snap, snap, this.selectedUid);
-      if (unlocked && seqId === this.checkSeq) {
-        this.cancelPendingFailTimer();
+      const ok = await this.callbacks.onCheckCustomPin(pin, pin, uid);
+      if (ok && seqId === this.quickCheckSeq && this.isVisible) {
         this.clear();
-        return true;
-      }
-      if (seqId === this.checkSeq && snap.length > 0) {
-        const selectedAcc = this.selectedUid
-          ? getAllLocalIdentities().find((a) => a.uid === this.selectedUid)
-          : null;
-        const activeLengths =
-          selectedAcc && typeof selectedAcc.pinLength === 'number' && selectedAcc.pinLength >= 6
-            ? [selectedAcc.pinLength]
-            : getActiveVaultPinLengths();
-        const matchesCandidateLen =
-          /^\d{6,}$/.test(snap) && activeLengths.includes(snap.length);
-        if (showErrorOnMiss) {
-          this.hasUncommittedFailedAttempt = true;
-          this.commitPendingFailedAttempt(true);
-        } else if (matchesCandidateLen) {
-          this.hasUncommittedFailedAttempt = true;
-          if (this.pendingFailTimerId) {
-            clearTimeout(this.pendingFailTimerId);
-          }
-          this.pendingFailTimerId = setTimeout(() => {
-            this.pendingFailTimerId = null;
-            this.commitPendingFailedAttempt(true);
-          }, 950);
-        }
       }
     } catch {
-      // Silencioso
-    }
-    return false;
-  }
-
-  private async verifyManualSubmit(): Promise<void> {
-    if (isAdminRouteSequence(this.sequence)) {
-      this.cancelPendingFailTimer();
-      this.clear();
-      this.callbacks.onOpenAdminRoute?.();
-      return;
-    }
-    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
-    if (blockState?.blocked) {
-      this.cancelPendingFailTimer();
-      this.sequence = '';
-      this.renderPinVisor();
-      this.showBlockedFeedback(blockState.remainingMs);
-      return;
-    }
-    if (this.checkLegacyUnlock()) {
-      return;
-    }
-    if (!this.sequence) {
-      this.showError(t('lock.enterPinPrompt'));
-      return;
-    }
-    await this.checkVaultUnlock(true);
-  }
-
-  public backspace(): void {
-    this.commitPendingFailedAttempt(false);
-    if (this.sequence.length > 0) {
-      this.sequence = this.sequence.slice(0, -1);
-      this.clearFeedback();
-      this.renderPinVisor();
+      // Aguarda submissão explícita se houver falha
     }
   }
 
-  public clear(): void {
-    this.commitPendingFailedAttempt(false);
-    this.sequence = '';
-    this.clearFeedback();
-    this.renderPinVisor();
+  private async findMatchingLocalAccount(
+    identifier: string,
+    accounts: LocalIdentity[]
+  ): Promise<LocalIdentity | null> {
+    if (this.selectedUid) {
+      const selected = accounts.find((a) => a.uid === this.selectedUid);
+      if (selected) return selected;
+    }
+
+    const clean = identifier.trim();
+    if (!clean) return null;
+
+    const parsed = parseLoginIdentifier(clean);
+    if (!parsed.valid) return null;
+
+    if (parsed.kind === 'username') {
+      return accounts.find((a) => (a.username || '').trim().toLowerCase() === parsed.normalized) || null;
+    }
+    if (parsed.kind === 'email') {
+      return (
+        accounts.find((a) => (a.internalEmail || '').trim().toLowerCase() === parsed.normalized) ||
+        null
+      );
+    }
+    const pHash = await hashPhoneNumber(parsed.normalized).catch(() => '');
+    if (!pHash) return null;
+    return accounts.find((a) => a.phoneHash === pHash) || null;
   }
 
-  private renderPinVisor(): void {
-    if (!this.pinDotsEl) return;
-    this.backspaceBtnEl.disabled = this.sequence.length === 0;
-    this.pinDotsEl.innerHTML = '';
-
-    if (this.sequence.length === 0) {
-      const placeholder = document.createElement('span');
-      placeholder.className = 'ttm-pin-placeholder';
-      placeholder.textContent = '• • • •';
-      this.pinDotsEl.appendChild(placeholder);
-      return;
-    }
-
-    const visibleCount = Math.min(this.sequence.length, 14);
-    for (let i = 0; i < visibleCount; i++) {
-      const dot = document.createElement('span');
-      dot.className = 'ttm-pin-dot is-filled';
-      dot.setAttribute('aria-hidden', 'true');
-      this.pinDotsEl.appendChild(dot);
-    }
-  }
-
-  private showError(msg: string): void {
-    if (!this.feedbackEl) return;
-    this.feedbackEl.textContent = msg;
-    if (this.feedbackTimerId) {
-      clearTimeout(this.feedbackTimerId);
-    }
-    this.feedbackTimerId = setTimeout(() => {
-      this.feedbackEl.textContent = '';
-      this.feedbackTimerId = null;
-    }, 3200);
+  private showBlockedFeedback(remainingMs: number): void {
+    const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
+    this.feedbackEl.textContent = t('err.pinLockedTemporary', { seconds });
   }
 
   private clearFeedback(): void {
-    if (this.feedbackTimerId) {
-      clearTimeout(this.feedbackTimerId);
-      this.feedbackTimerId = null;
-    }
     if (this.feedbackEl) {
       this.feedbackEl.textContent = '';
     }
   }
 
+  private async handleSubmit(): Promise<void> {
+    if (this.isSubmitting) return;
+    this.clearFeedback();
+
+    const identifier = this.identifierInput.value.trim();
+    const pin = this.pinInput.value.trim();
+
+    if (isAdminRouteSequence(identifier) || isAdminRouteSequence(pin)) {
+      this.clear();
+      this.callbacks.onOpenAdminRoute?.();
+      return;
+    }
+
+    if (!identifier && (pin === '852456' || pin === '135790')) {
+      if (this.tryLegacyPinUnlock(pin)) return;
+    }
+
+    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
+    if (blockState?.blocked) {
+      this.showBlockedFeedback(blockState.remainingMs);
+      return;
+    }
+
+    const accounts = getAllLocalIdentities();
+    const localMatch = await this.findMatchingLocalAccount(identifier, accounts);
+
+    if (localMatch) {
+      if (!pin) {
+        this.feedbackEl.textContent = t('lock.enterPinPrompt');
+        this.pinInput.focus();
+        return;
+      }
+
+      if (this.callbacks.onCheckCustomPin) {
+        this.isSubmitting = true;
+        this.submitBtn.disabled = true;
+        this.submitBtn.textContent = t('login.submittingBtn');
+        try {
+          const unlocked = await this.callbacks.onCheckCustomPin(pin, pin, localMatch.uid);
+          if (unlocked) {
+            this.clear();
+            return;
+          }
+
+          const isLegacy = localMatch.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (!isOnline || isLegacy || !identifier || !this.callbacks.onLoginWithIdentifier) {
+            const failState = this.callbacks.onRecordFailedPinAttempt?.();
+            if (failState?.blocked) {
+              this.showBlockedFeedback(failState.remainingMs);
+            } else {
+              this.feedbackEl.textContent = t('lock.wrongPin');
+            }
+            this.pinInput.focus();
+            return;
+          }
+
+          // Se estiver online e o PIN tiver sido alterado noutro dispositivo, tenta sincronizar pela nuvem
+          await this.callbacks.onLoginWithIdentifier({
+            identifier,
+            pin,
+            rememberOnDevice: true,
+          });
+          this.clear();
+          return;
+        } catch (err) {
+          this.feedbackEl.textContent =
+            this.callbacks.extractError?.(err) ||
+            (err instanceof Error ? err.message : t('login.errInvalidCredentials'));
+          this.pinInput.focus();
+          return;
+        } finally {
+          this.isSubmitting = false;
+          this.submitBtn.disabled = false;
+          this.submitBtn.textContent = t('login.submitBtn');
+        }
+      }
+    }
+
+    if (!identifier) {
+      this.feedbackEl.textContent = t('login.errIdentifierRequired');
+      this.identifierInput.focus();
+      return;
+    }
+
+    const parsed = parseLoginIdentifier(identifier);
+    if (!parsed.valid) {
+      this.feedbackEl.textContent =
+        ('error' in parsed ? parsed.error : '') || t('login.errInvalidIdentifier');
+      this.identifierInput.focus();
+      return;
+    }
+
+    if (!/^\d{6,}$/.test(pin)) {
+      this.feedbackEl.textContent = t('login.errPinRequired');
+      this.pinInput.focus();
+      return;
+    }
+
+    if (!this.callbacks.onLoginWithIdentifier) return;
+    this.isSubmitting = true;
+    this.submitBtn.disabled = true;
+    this.submitBtn.textContent = t('login.submittingBtn');
+    try {
+      await this.callbacks.onLoginWithIdentifier({
+        identifier,
+        pin,
+        rememberOnDevice: true,
+      });
+      this.clear();
+    } catch (err) {
+      this.feedbackEl.textContent =
+        this.callbacks.extractError?.(err) ||
+        (err instanceof Error ? err.message : t('login.errInvalidCredentials'));
+      this.pinInput.focus();
+    } finally {
+      this.isSubmitting = false;
+      this.submitBtn.disabled = false;
+      this.submitBtn.textContent = t('login.submitBtn');
+    }
+  }
+
+  public clear(): void {
+    this.quickCheckSeq++;
+    this.selectedUid = null;
+    this.selectedAutoIdentifier = '';
+    if (this.identifierInput) this.identifierInput.value = '';
+    if (this.pinInput) {
+      this.pinInput.value = '';
+      this.pinInput.type = 'password';
+    }
+    if (this.pinToggleBtn) this.pinToggleBtn.textContent = t('common.show');
+    if (this.submitBtn) {
+      this.submitBtn.disabled = false;
+      this.submitBtn.textContent = t('login.submitBtn');
+    }
+    this.clearFeedback();
+  }
+
   public setUnreadDot(active: boolean): void {
     this.hasUnreadDotState = active;
     if (!this.logoWrapEl) return;
-    if (active) {
-      this.logoWrapEl.classList.add('is-unread');
-    } else {
-      this.logoWrapEl.classList.remove('is-unread');
-    }
+    this.logoWrapEl.classList.toggle('is-unread', active);
   }
 
   public hasUnreadDot(): boolean {
@@ -540,36 +614,64 @@ export class Talk2TMLockScreen {
   }
 
   public refreshLocale(): void {
-    const accounts = getAllLocalIdentities();
-    this.renderAccountChips();
-    const selectedAcc = this.selectedUid
-      ? accounts.find((a) => a.uid === this.selectedUid)
-      : null;
-
-    if (selectedAcc) {
-      this.subtitleEl.textContent = t('lock.subtitleForAccount', {
-        name: this.getShortAccountName(selectedAcc.displayName, selectedAcc.username),
-      });
-    } else {
-      this.subtitleEl.textContent =
-        accounts.length > 0 ? t('lock.subtitleDefault') : t('lock.subtitleNoVault');
-    }
+    this.renderLocalProfiles();
     this.unreadDotEl.setAttribute('aria-label', t('lock.unreadLabel'));
     this.unreadDotEl.title = t('lock.unreadLabel');
-    this.backspaceBtnEl.title = t('lock.backspaceLabel');
-    this.backspaceBtnEl.setAttribute('aria-label', t('lock.backspaceLabel'));
+    this.identifierInput.placeholder = t('login.identifierPlaceholder');
+    this.pinInput.placeholder = t('login.pinPlaceholder');
+    this.pinToggleBtn.textContent =
+      this.pinInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.pinToggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
+    if (!this.isSubmitting) {
+      this.submitBtn.textContent = t('login.submitBtn');
+    }
     this.createBtnEl.textContent = t('lock.createAccount');
     this.recoverBtnEl.textContent = t('lock.recoverAccess');
-    this.switchAccountBtnEl.textContent = t('lock.switchAccountLink');
-    this.asteriskBtnEl?.setAttribute('aria-label', t('lock.keyAsterisk'));
-    this.hashBtnEl?.setAttribute('aria-label', t('lock.keyHash'));
   }
 
-  public show(): void {
-    this.clear();
-    this.refreshLocale();
+  public show(options?: { focusAddAccount?: boolean }): void {
     this.isVisible = true;
+    this.clearFeedback();
+    this.pinInput.value = '';
+    this.pinInput.type = 'password';
+    this.pinToggleBtn.textContent = t('common.show');
+    this.submitBtn.disabled = false;
+    this.submitBtn.textContent = t('login.submitBtn');
+
+    const accounts = getAllLocalIdentities();
+    if (options?.focusAddAccount) {
+      this.selectedUid = null;
+      this.selectedAutoIdentifier = '';
+      this.identifierInput.value = '';
+    } else if (accounts.length === 1 && !this.selectedUid) {
+      this.selectedUid = accounts[0].uid;
+      this.selectedAutoIdentifier = resolveLocalProfileIdentifier(accounts[0]);
+      this.identifierInput.value = this.selectedAutoIdentifier;
+    } else if (this.selectedUid) {
+      const selectedAcc = accounts.find((a) => a.uid === this.selectedUid);
+      if (selectedAcc) {
+        this.selectedAutoIdentifier = resolveLocalProfileIdentifier(selectedAcc);
+        this.identifierInput.value = this.selectedAutoIdentifier;
+      } else {
+        this.selectedUid = null;
+        this.selectedAutoIdentifier = '';
+        this.identifierInput.value = '';
+      }
+    } else {
+      this.identifierInput.value = '';
+    }
+
+    this.refreshLocale();
     this.rootEl.style.display = 'flex';
+
+    setTimeout(() => {
+      if (!this.isVisible) return;
+      if (this.selectedUid || this.identifierInput.value.trim()) {
+        this.pinInput.focus();
+      } else {
+        this.identifierInput.focus();
+      }
+    }, 60);
   }
 
   public hide(): void {

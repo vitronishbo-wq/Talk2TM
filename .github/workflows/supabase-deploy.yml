@@ -57,7 +57,8 @@ jobs:
           supabase functions deploy dating-photo \
             --project-ref "$PROJECT_REF" \
             --no-verify-jwt \
-            --use-api
+            --use-api \
+            --yes
 
       - name: Apply SQL Migrations (Optional Automatic Push)
         env:
