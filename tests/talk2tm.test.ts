@@ -5150,11 +5150,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     // 6. Compatibilidade de secrets sem prefixo SUPABASE_, URL base no Render e deploy via GitHub Actions
     assert(
-      getPhotoStorageEndpoint('https://ekdwlfdtddquremiuoxc.supabase.co') ===
-        'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo' &&
+      getPhotoStorageEndpoint() === 'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo' &&
+        getPhotoStorageEndpoint('') === '' &&
+        getPhotoStorageEndpoint('https://ekdwlfdtddquremiuoxc.supabase.co') ===
+          'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo' &&
         getPhotoStorageEndpoint('https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo') ===
           'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo',
-      'getPhotoStorageEndpoint deve resolver tanto a URL base *.supabase.co quanto o caminho completo da Edge Function'
+      'getPhotoStorageEndpoint deve usar fallback público padrão quando sem env e resolver tanto URL base quanto completa'
     );
     const edgeFnSrc = fs.readFileSync(path.resolve(process.cwd(), 'supabase/functions/dating-photo/index.ts'), 'utf8');
     assert(

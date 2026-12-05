@@ -153,14 +153,10 @@ export function buildDatingPhotoStoragePath(uid: string, versionId?: string): st
   return `datingPhotos/${cleanUid}/${cleanVer}.webp`;
 }
 
-export function getPhotoStorageEndpoint(override?: string | null): string {
-  let raw = typeof override === 'string' ? override.trim() : '';
-  if (!raw && typeof import.meta !== 'undefined' && (import.meta as any).env) {
-    raw = String((import.meta as any).env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
-  }
-  if (!raw && typeof process !== 'undefined' && process.env) {
-    raw = String(process.env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
-  }
+export const DEFAULT_PHOTO_STORAGE_ENDPOINT =
+  'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo';
+
+function normalizePhotoStorageEndpointUrl(raw: string): string {
   if (!raw) return '';
   try {
     const parsed = new URL(raw);
@@ -181,6 +177,24 @@ export function getPhotoStorageEndpoint(override?: string | null): string {
     return '';
   }
   return '';
+}
+
+export function getPhotoStorageEndpoint(override?: string | null): string {
+  if (typeof override === 'string') {
+    const trimmed = override.trim();
+    return trimmed ? normalizePhotoStorageEndpointUrl(trimmed) : '';
+  }
+  let raw = '';
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env) {
+    raw = String((import.meta as any).env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
+  }
+  if (!raw && typeof process !== 'undefined' && process.env) {
+    raw = String(process.env.VITE_PHOTO_STORAGE_ENDPOINT || '').trim();
+  }
+  if (!raw) {
+    raw = DEFAULT_PHOTO_STORAGE_ENDPOINT;
+  }
+  return normalizePhotoStorageEndpointUrl(raw);
 }
 
 /**
@@ -896,7 +910,10 @@ export async function probeFirebaseStorageAvailability(
     return offlineResult;
   }
 
-  const endpoint = getPhotoStorageEndpoint(options.endpointOverride);
+  const endpoint =
+    options.appOverride && typeof options.endpointOverride !== 'string'
+      ? ''
+      : getPhotoStorageEndpoint(options.endpointOverride);
   const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
 
   // Modo 1: Endpoint Supabase Edge Function configurado

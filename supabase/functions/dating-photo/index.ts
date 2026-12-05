@@ -24,6 +24,8 @@ const VALID_PATH_REGEX = /^datingPhotos\/([a-zA-Z0-9_-]{1,160})\/([a-zA-Z0-9_-]{
 const STATIC_ALLOWED_ORIGINS = new Set<string>([
   'https://talk2tm.web.app',
   'https://talk2tm.firebaseapp.com',
+  'https://gen-lang-client-0618196986.web.app',
+  'https://gen-lang-client-0618196986.firebaseapp.com',
   'https://talk2tm.onrender.com',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
