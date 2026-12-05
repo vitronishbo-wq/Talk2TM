@@ -12,3 +12,7 @@ services:
       - path: /*
         name: X-Frame-Options
         value: SAMEORIGIN
+    # Variável pública do cliente (URL da Edge Function Supabase; zero segredos privados no bundle)
+    envVars:
+      - key: VITE_PHOTO_STORAGE_ENDPOINT
+        sync: false

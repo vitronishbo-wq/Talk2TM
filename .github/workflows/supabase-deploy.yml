@@ -1,0 +1,84 @@
+name: Deploy Supabase (Edge Function & Migrations)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/supabase-deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: supabase-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy_supabase:
+    name: Deploy Edge Function (dating-photo) & SQL Migrations
+    runs-on: ubuntu-latest
+    if: ${{ github.repository != '' }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v5
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Resolve Project Ref & Deploy Edge Function (--no-verify-jwt)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          RAW_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          RAW_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          RAW_PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Secret SUPABASE_ACCESS_TOKEN não configurado em GitHub Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+          PROJECT_REF="$RAW_PROJECT_REF"
+          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_SUPABASE_URL" ]; then
+            PROJECT_REF="$(printf '%s' "$RAW_SUPABASE_URL" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
+          fi
+          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_PHOTO_ENDPOINT" ]; then
+            PROJECT_REF="$(printf '%s' "$RAW_PHOTO_ENDPOINT" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
+          fi
+
+          if [ -z "$PROJECT_REF" ]; then
+            echo "::error::Project Ref Supabase não encontrado. Configure SUPABASE_PROJECT_REF (ex.: ekdwlfdtddquremiuoxc) ou SUPABASE_URL."
+            exit 1
+          fi
+
+          echo "Deploying Edge Function dating-photo to project $PROJECT_REF..."
+          supabase functions deploy dating-photo \
+            --project-ref "$PROJECT_REF" \
+            --no-verify-jwt \
+            --use-api
+
+      - name: Apply SQL Migrations (Optional Automatic Push)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          RAW_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          RAW_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          RAW_PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
+        run: |
+          if [ -z "$SUPABASE_DB_PASSWORD" ]; then
+            echo "::notice::SUPABASE_DB_PASSWORD não configurado. Execute manualmente uma única vez o conteúdo de supabase/migrations/20261204_photo_storage_quota.sql no SQL Editor da Supabase."
+            exit 0
+          fi
+
+          PROJECT_REF="$RAW_PROJECT_REF"
+          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_SUPABASE_URL" ]; then
+            PROJECT_REF="$(printf '%s' "$RAW_SUPABASE_URL" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
+          fi
+          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_PHOTO_ENDPOINT" ]; then
+            PROJECT_REF="$(printf '%s' "$RAW_PHOTO_ENDPOINT" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
+          fi
+
+          supabase link --project-ref "$PROJECT_REF"
+          supabase db push --yes

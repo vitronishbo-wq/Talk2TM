@@ -20,10 +20,10 @@ jobs:
       - name: Execute Scheduled Postgres Keepalive
         env:
           PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
-          KEEPALIVE_TOKEN: ${{ secrets.SUPABASE_KEEPALIVE_TOKEN }}
+          KEEPALIVE_TOKEN: ${{ secrets.KEEPALIVE_TOKEN || secrets.SUPABASE_KEEPALIVE_TOKEN }}
         run: |
           if [ -z "$PHOTO_ENDPOINT" ] || [ -z "$KEEPALIVE_TOKEN" ]; then
-            echo "::notice::Secrets VITE_PHOTO_STORAGE_ENDPOINT ou SUPABASE_KEEPALIVE_TOKEN ainda não configurados. Keepalive aguardando ativação."
+            echo "::notice::Secrets VITE_PHOTO_STORAGE_ENDPOINT ou KEEPALIVE_TOKEN/SUPABASE_KEEPALIVE_TOKEN ainda não configurados. Keepalive aguardando ativação."
             exit 0
           fi
 

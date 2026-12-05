@@ -226,6 +226,7 @@ import {
   clearStorageAvailabilityCacheForTests,
   compressImageToDatingWebP,
   computeTargetPhotoDimensions,
+  getPhotoStorageEndpoint,
   isStorageActivationErrorCode,
   isStorageProvenUnavailable,
   isSupportedPhotoMimeType,
@@ -5145,6 +5146,42 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       viteLines.some((l) => l.startsWith('VITE_PHOTO_STORAGE_ENDPOINT=')) &&
         viteLines.every((l) => !l.includes('SERVICE_ROLE') && !l.includes('KEEPALIVE_TOKEN')),
       '.env.example deve expor apenas VITE_PHOTO_STORAGE_ENDPOINT no frontend sem segredos'
+    );
+
+    // 6. Compatibilidade de secrets sem prefixo SUPABASE_, URL base no Render e deploy via GitHub Actions
+    assert(
+      getPhotoStorageEndpoint('https://ekdwlfdtddquremiuoxc.supabase.co') ===
+        'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo' &&
+        getPhotoStorageEndpoint('https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo') ===
+          'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo',
+      'getPhotoStorageEndpoint deve resolver tanto a URL base *.supabase.co quanto o caminho completo da Edge Function'
+    );
+    const edgeFnSrc = fs.readFileSync(path.resolve(process.cwd(), 'supabase/functions/dating-photo/index.ts'), 'utf8');
+    assert(
+      edgeFnSrc.includes("Deno.env.get('PHOTO_STORAGE_BUCKET')") &&
+        edgeFnSrc.includes("Deno.env.get('PROJECT_REGION')") &&
+        edgeFnSrc.includes("Deno.env.get('KEEPALIVE_TOKEN')") &&
+        edgeFnSrc.includes("Deno.env.get('FIREBASE_PROJECT_ID')") &&
+        edgeFnSrc.includes("Deno.env.get('ADMIN_EMAIL')") &&
+        edgeFnSrc.includes("Deno.env.get('SUPABASE_URL')") &&
+        edgeFnSrc.includes("Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')"),
+      'Edge Function dating-photo deve ler PHOTO_STORAGE_BUCKET, PROJECT_REGION, KEEPALIVE_TOKEN, FIREBASE_PROJECT_ID, ADMIN_EMAIL e variáveis automáticas SUPABASE_*'
+    );
+    const supaDeployWorkflow = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/supabase-deploy.yml'), 'utf8');
+    assert(
+      supaDeployWorkflow.includes('supabase functions deploy dating-photo') &&
+        supaDeployWorkflow.includes('--no-verify-jwt') &&
+        supaDeployWorkflow.includes('SUPABASE_ACCESS_TOKEN') &&
+        supaDeployWorkflow.includes('SUPABASE_PROJECT_REF') &&
+        supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD'),
+      'Workflow supabase-deploy.yml deve implantar dating-photo com --no-verify-jwt e suportar migração SQL opcional'
+    );
+    const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
+    assert(
+      renderYaml.includes('VITE_PHOTO_STORAGE_ENDPOINT') &&
+        !renderYaml.toLowerCase().includes('service_role') &&
+        !renderYaml.includes('SUPABASE_ACCESS_TOKEN'),
+      'render.yaml deve documentar apenas VITE_PHOTO_STORAGE_ENDPOINT sem expor chaves privadas'
     );
   });
 

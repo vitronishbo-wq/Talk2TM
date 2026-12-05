@@ -159,11 +159,29 @@ Deno.serve(async (req: Request) => {
 
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
   const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
-  const bucket = (Deno.env.get('SUPABASE_STORAGE_BUCKET') || 'talk2tm-media').trim();
-  const firebaseProjectId = (Deno.env.get('FIREBASE_PROJECT_ID') || 'gen-lang-client-0618196986').trim();
-  const adminEmail = (Deno.env.get('ADMIN_EMAIL') || 'vitronis.hbo@gmail.com').trim().toLowerCase();
-  const region = (Deno.env.get('SUPABASE_REGION') || 'eu-west-2').trim();
-  const keepaliveSecret = (Deno.env.get('SUPABASE_KEEPALIVE_TOKEN') || '').trim();
+  const bucket = (
+    Deno.env.get('PHOTO_STORAGE_BUCKET') ||
+    Deno.env.get('SUPABASE_STORAGE_BUCKET') ||
+    'talk2tm-media'
+  ).trim();
+  const firebaseProjectId = (
+    Deno.env.get('FIREBASE_PROJECT_ID') ||
+    'gen-lang-client-0618196986'
+  ).trim();
+  const adminEmail = (
+    Deno.env.get('ADMIN_EMAIL') ||
+    'vitronis.hbo@gmail.com'
+  ).trim().toLowerCase();
+  const region = (
+    Deno.env.get('PROJECT_REGION') ||
+    Deno.env.get('SUPABASE_REGION') ||
+    'eu-west-2'
+  ).trim();
+  const keepaliveSecret = (
+    Deno.env.get('KEEPALIVE_TOKEN') ||
+    Deno.env.get('SUPABASE_KEEPALIVE_TOKEN') ||
+    ''
+  ).trim();
 
   if (!supabaseUrl || !serviceRoleKey) {
     return jsonResponse(

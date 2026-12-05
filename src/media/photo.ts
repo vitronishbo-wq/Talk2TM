@@ -169,6 +169,12 @@ export function getPhotoStorageEndpoint(override?: string | null): string {
       parsed.hostname === 'localhost' ||
       parsed.hostname === '127.0.0.1'
     ) {
+      if (
+        parsed.hostname.endsWith('.supabase.co') &&
+        (parsed.pathname === '' || parsed.pathname === '/')
+      ) {
+        return `${parsed.origin}/functions/v1/dating-photo`;
+      }
       return parsed.toString().replace(/\/+$/, '');
     }
   } catch {
