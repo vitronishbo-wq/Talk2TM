@@ -62,10 +62,48 @@ html, body {
 
 @media (min-width: 900px) {
   .talk2tm-shell.is-hub-active {
-    max-width: 960px;
+    max-width: 1120px;
     background-color: var(--bg-dark);
     border-left: 1px solid var(--border-color);
     border-right: 1px solid var(--border-color);
+  }
+
+  .talk2tm-shell.is-desktop-split {
+    max-width: 1220px;
+    background-color: var(--bg-dark);
+    border-left: 1px solid var(--border-color);
+    border-right: 1px solid var(--border-color);
+  }
+
+  .talk2tm-shell.is-desktop-split .ttm-header {
+    padding: max(6px, env(safe-area-inset-top)) 14px 6px 14px;
+  }
+
+  .talk2tm-shell.is-desktop-split .ttm-main {
+    flex-direction: row;
+    align-items: stretch;
+  }
+
+  .talk2tm-shell.is-desktop-split #ttm-connect-view {
+    display: flex !important;
+    flex: 0 0 506px;
+    width: 506px;
+    min-width: 0;
+    border-right: 1px solid var(--border-color);
+  }
+
+  .talk2tm-shell.is-desktop-split #ttm-connect-view .ttm-hub-content {
+    padding: 12px 12px 14px 12px;
+    align-items: stretch;
+  }
+
+  .talk2tm-shell.is-desktop-split #ttm-connect-view .ttm-hub-content > * {
+    max-width: none;
+  }
+
+  .talk2tm-shell.is-desktop-split #ttm-chat {
+    flex: 1;
+    min-width: 0;
   }
 }
 
@@ -469,13 +507,13 @@ html, body {
    ========================================================= */
 #chat-header,
 .ttm-header {
-  padding: max(8px, env(safe-area-inset-top)) 12px 6px 12px;
+  padding: max(6px, env(safe-area-inset-top)) 10px 5px 10px;
   margin: 0;
   border-bottom: 1px solid var(--border-color);
   background-color: var(--bg-dark);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 #chat-header .ttm-header-row,
@@ -652,8 +690,8 @@ html, body {
 }
 
 .ttm-topbar {
-  padding: 4px 12px;
-  min-height: 28px;
+  padding: 3px 10px;
+  min-height: 25px;
   border-bottom: 1px solid rgba(43, 49, 60, 0.65);
   display: flex;
   justify-content: space-between;
@@ -665,14 +703,14 @@ html, body {
 .ttm-topbar-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .ttm-topbar-link {
   background: transparent;
   border: none;
-  padding: 2px 4px;
+  padding: 2px 5px;
   border-radius: 4px;
   font-family: var(--font-sans);
   font-size: 11.5px;
@@ -702,22 +740,23 @@ html, body {
 .ttm-msg-list {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 5px;
   scroll-behavior: smooth;
   user-select: text;
 }
 
-/* Linha de Mensagem (Esquerda rosada = interlocutor | Direita azulada = você) */
+/* Linha de Mensagem (Esquerda neutra = interlocutor | Direita azul = você) */
 .ttm-msg-row {
   position: relative;
-  max-width: 86%;
-  padding: 6px 10px;
+  max-width: 84%;
+  padding: 5px 9px;
   border-radius: 10px;
   border: 1px solid transparent;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.38;
   word-break: break-word;
   white-space: pre-wrap;
   user-select: text;
@@ -725,15 +764,15 @@ html, body {
 
 .ttm-msg-row:not(.ttm-msg-self) {
   align-self: flex-start;
-  background-color: rgba(247, 120, 186, 0.08);
-  border-color: rgba(247, 120, 186, 0.22);
+  background-color: #171e2b;
+  border-color: rgba(148, 163, 184, 0.16);
   border-bottom-left-radius: 3px;
 }
 
 .ttm-msg-row.ttm-msg-self {
   align-self: flex-end;
-  background-color: rgba(88, 166, 255, 0.1);
-  border-color: rgba(88, 166, 255, 0.24);
+  background-color: rgba(37, 99, 235, 0.24);
+  border-color: rgba(59, 130, 246, 0.42);
   border-bottom-right-radius: 3px;
 }
 
@@ -742,7 +781,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 6px 0 2px 0;
+  margin: 4px 0 2px 0;
   user-select: none;
 }
 
@@ -766,11 +805,11 @@ html, body {
   font-family: inherit;
   font-size: 13px;
   line-height: 1;
-  padding: 0 4px;
-  margin-left: 6px;
+  padding: 1px 4px;
+  margin-left: 4px;
   cursor: pointer;
   opacity: 0;
-  border-radius: 3px;
+  border-radius: 4px;
   vertical-align: middle;
   transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
@@ -783,7 +822,7 @@ html, body {
   }
 
   .ttm-msg-row:hover .ttm-msg-del {
-    opacity: 0.55;
+    opacity: 0.7;
   }
 
   .ttm-msg-del:hover {
@@ -872,14 +911,14 @@ html, body {
 
 /* Barra Compacta de Exclusão e Seleção Geral */
 .ttm-selection-bar {
-  padding: 10px 14px max(12px, env(safe-area-inset-bottom)) 14px;
+  padding: 8px 10px max(10px, env(safe-area-inset-bottom)) 10px;
   border-top: 1px solid var(--border-color);
   background-color: var(--bg-dark);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  min-height: 67px;
+  min-height: 54px;
 }
 
 .ttm-selection-left {
@@ -962,31 +1001,71 @@ html, body {
   filter: brightness(0.9);
 }
 
-/* Formulário de Envio */
+/* Formulário de Envio (Linha Única Densa com Contador Inline) */
 .ttm-send-form {
-  padding: 10px 12px max(12px, env(safe-area-inset-bottom)) 12px;
+  padding: 7px 10px max(8px, env(safe-area-inset-bottom)) 10px;
   border-top: 1px solid var(--border-color);
   background-color: var(--bg-dark);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
 }
 
 .ttm-input-row {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
+}
+
+.ttm-input-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding-right: 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ttm-input-shell:focus-within {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue);
+}
+
+.ttm-input-shell .ttm-input-msg {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  border: none;
+  background: transparent;
+  padding: 0 10px;
+  font-size: 14.5px;
+  box-shadow: none;
+}
+
+.ttm-input-shell .ttm-input-msg:focus {
+  box-shadow: none;
 }
 
 .ttm-btn-send {
-  height: 46px;
-  min-width: 76px;
-  font-size: 14px;
+  height: 38px;
+  min-width: 66px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  border-radius: 8px;
 }
 
 .ttm-char-count {
   font-size: 10px;
   color: var(--text-muted);
-  align-self: flex-end;
+  opacity: 0.72;
+  white-space: nowrap;
+  flex-shrink: 0;
+  align-self: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* =========================================================
@@ -1153,10 +1232,10 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px 20px 14px;
+  padding: 10px 10px 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .ttm-hub-nav {
@@ -1164,9 +1243,9 @@ html, body {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   align-items: center;
-  height: 58px;
-  min-height: 58px;
-  padding: 4px 6px max(4px, env(safe-area-inset-bottom)) 6px;
+  height: 52px;
+  min-height: 52px;
+  padding: 3px 6px max(3px, env(safe-area-inset-bottom)) 6px;
   background-color: rgba(15, 19, 28, 0.94);
   backdrop-filter: blur(8px);
   border-top: 1px solid var(--border-color);
@@ -1180,15 +1259,15 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-height: 44px;
-  padding: 4px 2px;
+  gap: 2px;
+  min-height: 40px;
+  padding: 3px 2px;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
   cursor: pointer;
-  border-radius: 10px;
+  border-radius: 9px;
   transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
 }
 
@@ -1244,15 +1323,15 @@ html, body {
 
   .ttm-hub-nav {
     order: 0;
-    width: 224px;
-    min-width: 224px;
+    width: 196px;
+    min-width: 196px;
     height: auto;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: 6px;
-    padding: 20px 12px;
+    gap: 4px;
+    padding: 14px 10px;
     border-top: none;
     border-right: 1px solid var(--border-color);
     background-color: var(--bg-surface);
@@ -1261,10 +1340,10 @@ html, body {
   .ttm-hub-nav-item {
     flex-direction: row;
     justify-content: flex-start;
-    gap: 12px;
-    padding: 11px 14px;
-    min-height: 46px;
-    border-radius: 12px;
+    gap: 10px;
+    padding: 9px 12px;
+    min-height: 40px;
+    border-radius: 9px;
   }
 
   .ttm-hub-nav-item:hover {
@@ -1278,7 +1357,7 @@ html, body {
   }
 
   .ttm-nav-label {
-    font-size: 14px;
+    font-size: 13px;
   }
 
   .ttm-nav-badge {
@@ -1288,49 +1367,284 @@ html, body {
 
   .ttm-hub-content {
     order: 1;
-    padding: 24px 28px;
+    padding: 18px 24px;
     align-items: center;
   }
 
   .ttm-hub-content > * {
     width: 100%;
-    max-width: 480px;
+    max-width: 760px;
   }
+
+  .ttm-hub-content > .ttm-account-grid {
+    max-width: 940px;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 28px;
+  }
+
+  .ttm-account-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .ttm-account-col:first-child {
+    flex: 1.05;
+  }
+
+  .ttm-account-col .ttm-build-version-footer {
+    margin-top: 2px;
+    padding-top: 4px;
+    border-top: none;
+    text-align: left;
+    padding-left: 2px;
+  }
+
+  .ttm-discover-mode-tabs,
+  .ttm-dating-topbar,
+  .ttm-dating-card,
+  .ttm-dating-match-banner,
+  .ttm-dating-filters {
+    width: 100%;
+    max-width: 400px;
+    align-self: center;
+  }
+}
+
+.ttm-section {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 0;
+  padding: 6px 2px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ttm-section:last-of-type {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.ttm-section-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.55px;
+}
+
+.ttm-panel-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
 .ttm-connect-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 14px 16px;
+  border-radius: 12px;
+  padding: 11px 13px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-connect-section-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--text-muted);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.25px;
 }
 
-.ttm-connect-self-row {
+.ttm-btn.is-dirty {
+  background-color: rgba(88, 166, 255, 0.2);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.26);
+}
+
+.ttm-chats-head-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.ttm-chats-invite-shortcut {
+  color: var(--accent-blue);
+  border-color: rgba(88, 166, 255, 0.32);
+  background-color: rgba(88, 166, 255, 0.08);
+  font-weight: 600;
+}
+
+.ttm-chats-invite-shortcut:hover {
+  background-color: rgba(88, 166, 255, 0.16);
+  border-color: rgba(88, 166, 255, 0.55);
+}
+
+.ttm-chats-search-wrap {
+  width: 100%;
+  display: flex;
+}
+
+.ttm-chats-search-input {
+  width: 100%;
+  height: 36px;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+.ttm-chat-list-row {
+  width: 100%;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 9px 8px;
+}
+
+.ttm-chat-list-row.is-active-chat {
+  background-color: rgba(88, 166, 255, 0.13);
+  border-bottom-color: transparent;
+}
+
+.ttm-chat-list-row.is-active-chat .ttm-connect-item-name {
+  color: #ffffff;
+}
+
+.ttm-chat-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ttm-chat-row-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ttm-chat-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ttm-chat-row-chevron {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.ttm-requests-empty {
+  padding: 18px 8px;
+  text-align: center;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.ttm-account-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.ttm-identity-header {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.ttm-identity-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ttm-identity-status,
+.ttm-device-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ttm-identity-status.is-active,
+.ttm-device-status.is-active {
+  color: #3fb950;
+}
+
+.ttm-identity-status.is-temp,
+.ttm-device-status.is-temp {
+  color: #f59e0b;
+}
+
+.ttm-device-status.is-local {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.ttm-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: currentColor;
+  flex-shrink: 0;
+}
+
+.ttm-identity-meta-sub {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ttm-identity-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+@media (max-width: 440px) {
+  .ttm-identity-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
 }
 
 .ttm-self-avatar-slot {
   display: inline-flex;
   flex-shrink: 0;
-}
-
-.ttm-self-actions-wrap {
-  flex-wrap: wrap;
-  justify-content: flex-end;
 }
 
 .ttm-connect-self-code {
@@ -1344,21 +1658,21 @@ html, body {
 
 .ttm-connect-form {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   min-width: 0;
 }
 
 .ttm-connect-input {
   flex: 1;
-  height: 42px;
+  height: 38px;
   background-color: var(--bg-input);
   border: 1px solid var(--border-color);
   color: var(--text-main);
-  padding: 0 12px;
+  padding: 0 10px;
   font-family: var(--font-sans);
-  font-size: 14px;
-  border-radius: 8px;
+  font-size: 13.5px;
+  border-radius: 7px;
   outline: none;
   user-select: text;
 }
@@ -1380,18 +1694,28 @@ html, body {
 .ttm-connect-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 .ttm-connect-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  gap: 9px;
+  padding: 7px 6px;
+  background-color: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.ttm-connect-item:hover {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+.ttm-connect-item:last-child {
+  border-bottom: none;
 }
 
 .ttm-connect-item-meta {
@@ -1402,7 +1726,7 @@ html, body {
 }
 
 .ttm-connect-item-name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-main);
   white-space: nowrap;
@@ -1411,7 +1735,7 @@ html, body {
 }
 
 .ttm-connect-item-sub {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
@@ -1422,7 +1746,9 @@ html, body {
 .ttm-connect-item-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex-shrink: 0;
 }
 
@@ -1431,18 +1757,18 @@ html, body {
   border: 1px solid var(--border-color);
   color: var(--text-main);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  min-height: 34px;
-  padding: 5px 10px;
-  border-radius: 8px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .ttm-btn-mini:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 .ttm-btn-mini-primary {
@@ -1457,9 +1783,9 @@ html, body {
 }
 
 .ttm-connect-empty {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 /* Zero-Cost Identity & Vault Controls */
@@ -2443,19 +2769,19 @@ html, body {
 .ttm-connect-cards-wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .ttm-dating-root {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
 }
 
 .ttm-dating-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
 }
 
 .ttm-dating-topbar {
@@ -2463,11 +2789,12 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 2px;
+  padding: 0 2px;
+  min-height: 26px;
 }
 
 .ttm-dating-quota {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--accent-pink);
   font-variant-numeric: tabular-nums;
@@ -2479,44 +2806,50 @@ html, body {
   gap: 6px;
 }
 
+.ttm-dating-top-actions .ttm-btn-mini.is-active {
+  border-color: rgba(244, 63, 94, 0.55);
+  color: var(--accent-pink);
+  background-color: rgba(244, 63, 94, 0.12);
+}
+
 .ttm-dating-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   background-color: rgba(248, 81, 73, 0.08);
   border: 1px solid rgba(248, 81, 73, 0.35);
-  border-radius: 10px;
+  border-radius: 9px;
 }
 
 .ttm-dating-banner-text {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-main);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .ttm-dating-filters {
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-dating-grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-dating-grid-name-age {
   display: grid;
   grid-template-columns: 2fr 1fr;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-dating-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -2530,14 +2863,14 @@ html, body {
 
 .ttm-dating-root .ttm-select {
   width: 100%;
-  min-height: 42px;
+  min-height: 38px;
   background-color: var(--bg-input);
   border: 1px solid var(--border-color);
   color: var(--text-main);
-  border-radius: 8px;
-  padding: 0 10px;
+  border-radius: 7px;
+  padding: 0 9px;
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .ttm-dating-bio-head {
@@ -2549,15 +2882,15 @@ html, body {
 
 .ttm-dating-textarea {
   width: 100%;
-  min-height: 76px;
+  min-height: 68px;
   resize: vertical;
   background-color: var(--bg-input);
   border: 1px solid var(--border-color);
   color: var(--text-main);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: 7px;
+  padding: 7px 9px;
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.4;
   outline: none;
   user-select: text;
@@ -2570,11 +2903,11 @@ html, body {
 .ttm-dating-checks {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  gap: 6px;
+  padding: 8px 10px;
+  background-color: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 8px;
 }
 
 .ttm-dating-check-row {
@@ -2582,29 +2915,29 @@ html, body {
   align-items: flex-start;
   gap: 8px;
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-main);
-  line-height: 1.4;
+  line-height: 1.35;
   cursor: pointer;
 }
 
 .ttm-dating-check-row input[type="checkbox"] {
   margin-top: 2px;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
   accent-color: var(--accent-coral);
 }
 
 .ttm-dating-terms-box {
-  padding: 10px 12px;
+  padding: 8px 10px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 .ttm-link-btn {
@@ -2612,10 +2945,10 @@ html, body {
   border: none;
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  min-height: 40px;
-  padding: 0 6px;
+  min-height: 30px;
+  padding: 0 4px;
   cursor: pointer;
   white-space: nowrap;
   text-align: left;
@@ -2635,26 +2968,27 @@ html, body {
 .ttm-dating-setup-hint,
 .ttm-dating-phase-note {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .ttm-dating-card {
   gap: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--border-color);
   background-color: var(--bg-surface);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
 }
 
 .ttm-dating-hero-media {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 5;
-  max-height: 410px;
+  aspect-ratio: 3 / 4;
+  height: clamp(340px, 53dvh, 470px);
+  max-height: none;
   overflow: hidden;
   background-color: #161b26;
   flex-shrink: 0;
@@ -2762,7 +3096,7 @@ html, body {
 .ttm-dating-hero-scrim {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 52px 18px 16px 18px;
+  padding: 40px 14px 12px 14px;
   background: linear-gradient(
     to top,
     rgba(8, 10, 16, 0.94) 0%,
@@ -2771,13 +3105,13 @@ html, body {
   );
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   z-index: 2;
 }
 
 .ttm-dating-card-name {
   font-family: var(--font-sans);
-  font-size: 24px;
+  font-size: 21px;
   font-weight: 700;
   color: #ffffff;
   line-height: 1.15;
@@ -2790,9 +3124,9 @@ html, body {
   flex-wrap: wrap;
   gap: 6px;
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 12.5px;
   color: rgba(243, 246, 251, 0.88);
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .ttm-dating-card-loc {
@@ -2809,19 +3143,23 @@ html, body {
 }
 
 .ttm-dating-card-body {
-  padding: 16px 18px 12px 18px;
+  padding: 10px 14px 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
 }
 
 .ttm-dating-card-bio {
   font-family: var(--font-sans);
-  font-size: 14.5px;
+  font-size: 13.5px;
   color: var(--text-main);
-  line-height: 1.5;
+  line-height: 1.38;
   white-space: pre-wrap;
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .ttm-dating-action-dock {
@@ -2829,12 +3167,12 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 24px;
-  padding: 2px 0;
+  padding: 0;
 }
 
 .ttm-btn-circle-pass {
-  width: 56px;
-  height: 56px;
+  width: 50px;
+  height: 50px;
   border-radius: 50%;
   border: 1px solid var(--border-color);
   background-color: var(--bg-input);
@@ -2857,8 +3195,8 @@ html, body {
 }
 
 .ttm-btn-circle-like {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: none;
   background: linear-gradient(135deg, #fb7185, #f43f5e);
@@ -2889,9 +3227,9 @@ html, body {
 .ttm-dating-card-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 8px;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 4px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
@@ -2993,7 +3331,97 @@ html, body {
 }
 
 .ttm-dating-matches-card {
-  gap: 10px;
+  gap: 8px;
+}
+
+.ttm-dating-matches-card .ttm-connect-item {
+  flex-wrap: nowrap;
+}
+
+.ttm-match-row {
+  position: relative;
+}
+
+.ttm-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ttm-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ttm-more-btn:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+  color: var(--text-main);
+  border-color: rgba(148, 163, 184, 0.42);
+}
+
+.ttm-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  min-width: 172px;
+  background-color: #182030;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ttm-more-menu-item {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.ttm-more-menu-item:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.ttm-more-menu-item.is-danger {
+  color: #f85149;
+}
+
+.ttm-more-menu-item.is-danger:hover:not(:disabled) {
+  background-color: rgba(248, 81, 73, 0.14);
+}
+
+.ttm-more-menu-item.is-confirming {
+  background-color: rgba(248, 81, 73, 0.22);
+  color: #ff7b72;
+  font-weight: 700;
 }
 
 .ttm-dating-match-name-row {
@@ -3015,6 +3443,17 @@ html, body {
   background-color: rgba(248, 81, 73, 0.22);
   border-color: var(--error-color);
   font-weight: 700;
+}
+
+.ttm-discover-mode-tabs {
+  width: 100%;
+}
+
+.ttm-discover-people-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3063,17 +3502,17 @@ html, body {
   font-size: 11px;
   line-height: 1;
   padding: 2px 4px;
-  margin-left: 6px;
+  margin-left: 5px;
   cursor: pointer;
-  opacity: 0.45;
-  border-radius: 3px;
+  opacity: 0.28;
+  border-radius: 4px;
   vertical-align: middle;
   transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 
 .ttm-msg-report:hover,
 .ttm-msg-row:hover .ttm-msg-report {
-  opacity: 0.9;
+  opacity: 0.95;
   color: #d29922;
   background-color: rgba(210, 153, 34, 0.14);
 }
@@ -3246,37 +3685,72 @@ html, body {
   gap: 10px;
 }
 
+.ttm-invite-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.ttm-invite-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttm-invite-sublabel {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.ttm-link-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .ttm-referral-url {
-  padding: 8px 10px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 9px;
   border-radius: 7px;
   background-color: var(--bg-input);
   border: 1px solid var(--border-color);
   font-size: 12px;
   color: var(--accent-blue);
-  word-break: break-all;
   user-select: all;
+}
+
+.ttm-link-copy-btn {
+  flex-shrink: 0;
+  min-height: 31px;
+  padding: 4px 11px;
 }
 
 .ttm-referral-stats {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .ttm-referral-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.ttm-referral-actions .ttm-btn-secondary {
-  min-height: 44px;
-  flex: 1;
-  min-width: 120px;
+  padding-top: 2px;
 }
 
 .ttm-btn-whatsapp {
-  min-height: 44px;
+  min-height: 36px;
   flex: 1;
   min-width: 150px;
   display: inline-flex;
@@ -3286,9 +3760,10 @@ html, body {
   background-color: #1f883d;
   border: 1px solid #2ea043;
   color: #ffffff;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   border-radius: 8px;
-  padding: 10px 14px;
+  padding: 7px 12px;
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
@@ -3732,10 +4207,11 @@ html, body {
   gap: 8px;
 }
 
-.ttm-devices-card .ttm-connect-section-title {
-  color: var(--text-main);
-  font-size: 14px;
-  font-weight: 700;
+.ttm-devices-sublabel {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: -2px;
 }
 
 .ttm-devices-list {
@@ -3747,9 +4223,15 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 2px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.ttm-device-row:hover {
+  background-color: rgba(255, 255, 255, 0.035);
 }
 
 .ttm-device-row:last-child {
@@ -3759,7 +4241,7 @@ html, body {
 .ttm-device-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
 }
@@ -3772,7 +4254,7 @@ html, body {
 }
 
 .ttm-device-name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-main);
   white-space: nowrap;
@@ -3782,42 +4264,16 @@ html, body {
 
 .ttm-device-right {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.ttm-device-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-}
-
-.ttm-device-badge.is-active {
-  background: rgba(34, 197, 94, 0.18);
-  color: #86efac;
-  border: 1px solid rgba(34, 197, 94, 0.4);
-}
-
-.ttm-device-badge.is-local {
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--text-muted);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-}
-
-.ttm-device-badge.is-temp {
-  background: rgba(245, 158, 11, 0.2);
-  color: #fcd34d;
-  border: 1px solid rgba(245, 158, 11, 0.45);
-}
-
 .ttm-device-sub {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -3827,24 +4283,42 @@ html, body {
 .ttm-device-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.ttm-device-remove-btn {
+  border-color: transparent;
+  color: var(--text-muted);
+  padding: 3px 7px;
+}
+
+.ttm-device-remove-btn:hover:not(:disabled) {
+  color: #f85149;
+  border-color: rgba(248, 81, 73, 0.35);
+  background-color: rgba(248, 81, 73, 0.08);
+}
+
+.ttm-device-remove-btn.is-confirming {
+  color: #ffffff;
+  border-color: #f85149;
+  background-color: rgba(248, 81, 73, 0.25);
 }
 
 .ttm-devices-add-btn {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  min-height: 44px;
-  padding: 10px 4px 6px;
+  min-height: 36px;
+  padding: 8px 4px 4px;
   background: transparent;
   border: none;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
   color: var(--text-main);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -3868,19 +4342,19 @@ html, body {
    12. EXPLORAR PESSOAS, CONVITE POR @USER & PRIVACIDADE
    ========================================================= */
 .ttm-explore-card {
-  gap: 8px;
+  gap: 6px;
 }
 
 .ttm-explore-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-explore-title {
   font-family: var(--font-sans);
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 700;
   color: #ffffff;
   letter-spacing: -0.01em;
@@ -3890,9 +4364,9 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
   border: none;
   background: transparent;
   color: var(--accent-blue);
@@ -3916,10 +4390,10 @@ html, body {
 
 .ttm-explore-subtitle {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.4;
-  margin-bottom: 2px;
+  line-height: 1.35;
+  margin-bottom: 0;
 }
 
 .ttm-explore-list {
@@ -3929,10 +4403,18 @@ html, body {
 
 .ttm-explore-row {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.ttm-explore-row:hover {
+  background-color: rgba(255, 255, 255, 0.035);
 }
 
 .ttm-explore-row:last-child {
@@ -3943,8 +4425,9 @@ html, body {
 .ttm-explore-main {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 
 .ttm-avatar-circle.is-neutral-monogram {
@@ -3956,15 +4439,23 @@ html, body {
 .ttm-explore-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
 }
 
+.ttm-explore-name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .ttm-explore-name {
   font-family: var(--font-sans);
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 600;
   color: #ffffff;
   white-space: nowrap;
   overflow: hidden;
@@ -3973,7 +4464,7 @@ html, body {
 
 .ttm-explore-username {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -3982,12 +4473,12 @@ html, body {
 
 .ttm-explore-note {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   color: #cbd5e1;
-  line-height: 1.35;
-  margin-top: 2px;
+  line-height: 1.3;
+  margin-top: 1px;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -3995,38 +4486,48 @@ html, body {
 .ttm-explore-status-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
-  border-radius: 999px;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
   font-family: var(--font-sans);
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 600;
   flex-shrink: 0;
   white-space: nowrap;
 }
 
 .ttm-explore-status-badge.is-available {
-  background: rgba(16, 185, 129, 0.16);
   color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.28);
 }
 
 .ttm-explore-status-badge.is-muted {
-  background: rgba(148, 163, 184, 0.14);
   color: var(--text-muted);
-  border: 1px solid rgba(148, 163, 184, 0.28);
 }
 
 .ttm-explore-status-badge.is-connected {
-  background: rgba(88, 166, 255, 0.14);
   color: var(--accent-blue);
-  border: 1px solid rgba(88, 166, 255, 0.3);
 }
 
 .ttm-explore-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ttm-explore-action-btn,
+.ttm-explore-view-btn {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.ttm-explore-view-btn {
+  color: var(--text-muted);
+  border-color: rgba(148, 163, 184, 0.24);
 }
 
 .ttm-explore-text-link {
@@ -4034,11 +4535,11 @@ html, body {
   border: none;
   color: #3b82f6;
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  padding: 2px 0;
-  min-height: 28px;
+  padding: 2px 4px;
+  min-height: 26px;
 }
 
 .ttm-explore-text-link:hover:not(:disabled) {
@@ -4053,15 +4554,28 @@ html, body {
 
 .ttm-explore-status-text {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .ttm-explore-sep {
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   user-select: none;
+}
+
+@media (max-width: 380px) {
+  .ttm-explore-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ttm-explore-actions {
+    width: 100%;
+    padding-left: 50px;
+    justify-content: flex-start;
+  }
 }
 
 .ttm-explore-more-btn {
@@ -4072,21 +4586,21 @@ html, body {
 .ttm-segmented-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 10px;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
   background: var(--bg-input);
   border: 1px solid var(--border-color);
 }
 
 .ttm-segmented-btn {
-  min-height: 36px;
+  min-height: 32px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -4117,16 +4631,16 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
   background: rgba(59, 130, 246, 0.12);
   border: 1px solid rgba(88, 166, 255, 0.35);
 }
 
 .ttm-pending-direct-text {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: #e2e8f0;
   min-width: 0;
@@ -4142,7 +4656,7 @@ html, body {
 }
 
 .ttm-privacy-card {
-  gap: 10px;
+  gap: 8px;
 }
 
 .ttm-privacy-form {
@@ -4154,18 +4668,34 @@ html, body {
 .ttm-privacy-options {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+}
+
+.ttm-privacy-level-item {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.ttm-privacy-level-item:last-child {
+  border-bottom: none;
+}
+
+.ttm-privacy-level-item.is-active-level {
+  background: rgba(59, 130, 246, 0.06);
 }
 
 .ttm-privacy-option {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
   cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.ttm-privacy-option:hover {
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .ttm-privacy-option input[type='radio'] {
@@ -4177,30 +4707,73 @@ html, body {
 .ttm-privacy-option-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .ttm-privacy-option-title {
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--text-main);
 }
 
 .ttm-privacy-option-desc {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.35;
+}
+
+.ttm-privacy-disclosure-sub {
+  padding: 8px 10px 10px 30px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: opacity 0.15s ease;
+}
+
+.ttm-privacy-disclosure-sub.is-disabled {
+  opacity: 0.48;
+}
+
+.ttm-privacy-disclosure-sub.is-disabled input,
+.ttm-privacy-disclosure-sub.is-disabled .ttm-privacy-check-row {
+  cursor: not-allowed;
 }
 
 .ttm-privacy-subhead {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--text-main);
-  margin-top: 2px;
+}
+
+.ttm-privacy-blocked-hint {
+  color: #fbbf24;
+  font-style: italic;
+}
+
+.ttm-privacy-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ttm-privacy-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.ttm-privacy-check-row input[type='checkbox'] {
+  accent-color: #3b82f6;
+  flex-shrink: 0;
 }
 
 .ttm-privacy-note-input {
@@ -4208,6 +4781,8 @@ html, body {
   text-transform: none;
   letter-spacing: normal;
   width: 100%;
+  height: 36px;
+  font-size: 13px;
 }
 
 .ttm-privacy-legacy-hint {
@@ -4215,19 +4790,28 @@ html, body {
 }
 
 .ttm-direct-link-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+  margin-top: 4px;
   padding-top: 10px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
 
-.ttm-direct-link-label {
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--text-main);
+.ttm-account-danger-section {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.ttm-danger-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ttm-danger-row-desc {
+  flex: 1;
+  min-width: 160px;
+  margin-top: 0;
 }
 
 .ttm-public-profile-box {
@@ -4284,5 +4868,35 @@ html, body {
   justify-content: center;
   gap: 8px;
   width: 100%;
+}
+
+.ttm-connect-subtabs {
+  width: 100%;
+}
+
+.ttm-connect-subpane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.ttm-connect-empty.is-unavailable {
+  color: var(--text-muted);
+  font-style: normal;
+  border-style: dashed;
+}
+
+.ttm-build-version-footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  text-align: center;
+  opacity: 0.78;
+  user-select: text;
 }
 

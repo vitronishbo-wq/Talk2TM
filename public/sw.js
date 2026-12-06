@@ -1,5 +1,6 @@
-// Talk2TM Minimalist Shell Service Worker
-const CACHE_NAME = 'talk2tm-shell-v9';
+// Talk2TM Minimalist Shell Service Worker (auto-versioned on build)
+const BUILD_ID = '__TTM_BUILD_ID__';
+const CACHE_NAME = 'talk2tm-shell-' + BUILD_ID;
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -37,8 +38,19 @@ function sanitizeIncomingPushNotification(rawData) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(SHELL_ASSETS);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.all(
+        SHELL_ASSETS.map(async (assetUrl) => {
+          try {
+            const response = await fetch(new Request(assetUrl, { cache: 'no-store' }));
+            if (response && response.ok) {
+              await cache.put(assetUrl, response.clone());
+            }
+          } catch {
+            // Falha transitória num asset opcional não aborta instalação se rede oscilar
+          }
+        })
+      );
     }).then(() => self.skipWaiting())
   );
 });
@@ -84,10 +96,11 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Only handle GET navigation/shell requests. NEVER cache Firestore or backend calls.
+  // Only handle GET navigation/shell requests. NEVER cache Firestore, backend calls, or /sw.js.
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === '/sw.js') return;
 
   // 11.2 Para requisições de navegação (/ ou /index.html): Network-first com no-store e fallback para cache
   if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
@@ -126,7 +139,7 @@ self.addEventListener('fetch', (event) => {
 
   // Demais requisições estáticas locais
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200) {
           const copy = networkResponse.clone();
@@ -137,5 +150,3 @@ self.addEventListener('fetch', (event) => {
       .catch(() => caches.match(event.request).then((cached) => cached || new Response('Offline', { status: 503 })))
   );
 });
-
-

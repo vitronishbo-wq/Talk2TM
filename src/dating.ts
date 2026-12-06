@@ -424,11 +424,74 @@ export function doesProfileMatchFilters(
   return true;
 }
 
+export function scoreDiscoveryCandidate(
+  candidate: DatingProfile,
+  viewer: {
+    uid: string;
+    gender: DatingGender;
+    age?: number;
+    cityKey?: string;
+    countryCode?: string;
+    intent?: DatingIntent;
+  },
+  filters: DatingDiscoveryFilters
+): number {
+  let score = 0;
+  // 1. Perfis com fotografia carregada têm prioridade absoluta no topo da fila
+  if (shouldDisplayCandidatePhoto(candidate)) {
+    score += 10_000;
+    if (candidate.photoBlurDataUrl) {
+      score += 50;
+    }
+  }
+
+  // 2. Compatibilidade geográfica com filtros ativos e cidade/país do utilizador
+  const filterCityKey = normalizeCityKey(filters.city);
+  if (filterCityKey && candidate.cityKey === filterCityKey) {
+    score += 500;
+  } else if (viewer.cityKey && candidate.cityKey === viewer.cityKey) {
+    score += 400;
+  }
+
+  if (filters.countryCode && candidate.countryCode === filters.countryCode) {
+    score += 250;
+  } else if (viewer.countryCode && candidate.countryCode === viewer.countryCode) {
+    score += 180;
+  }
+
+  // 3. Compatibilidade de preferência, intenção e proximidade etária
+  if (filters.seeking !== 'all' && candidate.seeking !== 'all') {
+    score += 120;
+  }
+  if (viewer.intent && candidate.intent === viewer.intent) {
+    score += 150;
+  }
+
+  const minAge = Number.isFinite(filters.minAge) ? filters.minAge : DATING_MIN_AGE;
+  const maxAge = Number.isFinite(filters.maxAge) ? filters.maxAge : DATING_MAX_AGE;
+  const targetAge =
+    typeof viewer.age === 'number' && viewer.age >= minAge && viewer.age <= maxAge
+      ? viewer.age
+      : Math.round((minAge + maxAge) / 2);
+  const ageDiff = Math.abs((candidate.age || targetAge) - targetAge);
+  score += Math.max(0, 100 - ageDiff * 2);
+
+  if ((candidate.bio || '').trim().length >= 20) {
+    score += 30;
+  }
+
+  return score;
+}
+
 export function filterAndLimitDiscoveryCandidates(params: {
   rawCandidates: DatingProfile[];
   viewer: {
     uid: string;
     gender: DatingGender;
+    age?: number;
+    cityKey?: string;
+    countryCode?: string;
+    intent?: DatingIntent;
     blockedUids?: ReadonlySet<string>;
     evaluatedUids?: ReadonlySet<string>;
   };
@@ -438,19 +501,40 @@ export function filterAndLimitDiscoveryCandidates(params: {
   const limitCount = Math.max(0, Math.min(DATING_DAILY_DISCOVERY_LIMIT, params.remainingToday));
   if (limitCount === 0) return [];
 
-  const matched: DatingProfile[] = [];
+  const eligible: DatingProfile[] = [];
   const seenUids = new Set<string>();
 
   for (const candidate of params.rawCandidates) {
     if (!candidate?.uid || seenUids.has(candidate.uid)) continue;
     seenUids.add(candidate.uid);
     if (doesProfileMatchFilters(candidate, params.viewer, params.filters)) {
-      matched.push(candidate);
-      if (matched.length >= limitCount) break;
+      eligible.push(candidate);
     }
   }
 
-  return matched;
+  eligible.sort((a, b) => {
+    const scoreDiff =
+      scoreDiscoveryCandidate(b, params.viewer, params.filters) -
+      scoreDiscoveryCandidate(a, params.viewer, params.filters);
+    if (scoreDiff !== 0) return scoreDiff;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+
+  return eligible.slice(0, limitCount);
+}
+
+export function isActiveDatingProfile(profile: DatingProfile | null | undefined): boolean {
+  return Boolean(
+    profile &&
+      profile.adultConfirmed &&
+      profile.discoverable &&
+      !profile.paused &&
+      !profile.suspended
+  );
+}
+
+export function resolveInitialDiscoverMode(profile: DatingProfile | null | undefined): 'dating' | 'people' {
+  return isActiveDatingProfile(profile) ? 'dating' : 'people';
 }
 
 // ====================================================================
@@ -1235,9 +1319,20 @@ export async function discoverDatingProfiles(params: {
     ...loadBlockedUids(viewerProfile.uid),
     ...loadLocalBlockedUids(viewerProfile.uid),
   ]);
-  const collected: DatingProfile[] = [];
+  const pool: DatingProfile[] = [];
+  const seenPoolUids = new Set<string>();
   let cursor = params.cursorUpdatedAt;
   const filterCityKey = normalizeCityKey(filters.city);
+  const viewerScope = {
+    uid: viewerProfile.uid,
+    gender: viewerProfile.gender,
+    age: viewerProfile.age,
+    cityKey: viewerProfile.cityKey,
+    countryCode: viewerProfile.countryCode,
+    intent: viewerProfile.intent,
+    blockedUids,
+    evaluatedUids: refreshedQuota.evaluatedUids,
+  };
 
   for (let page = 0; page < DATING_MAX_PAGES_PER_DISCOVERY; page++) {
     const constraints: QueryConstraint[] = [
@@ -1278,31 +1373,33 @@ export async function discoverDatingProfiles(params: {
     });
     cursor = pageDocs[pageDocs.length - 1]?.updatedAt;
 
-    const filtered = filterAndLimitDiscoveryCandidates({
-      rawCandidates: pageDocs,
-      viewer: {
-        uid: viewerProfile.uid,
-        gender: viewerProfile.gender,
-        blockedUids,
-        evaluatedUids: refreshedQuota.evaluatedUids,
-      },
-      filters,
-      remainingToday: refreshedQuota.remainingToday - collected.length,
-    });
-
-    for (const item of filtered) {
-      if (shouldDisplayCandidatePhoto(item)) {
-        cacheCandidatePhotoUrl(item.uid, item.photoUrl);
+    for (const item of pageDocs) {
+      if (!item?.uid || seenPoolUids.has(item.uid)) continue;
+      if (doesProfileMatchFilters(item, viewerScope, filters)) {
+        seenPoolUids.add(item.uid);
+        pool.push(item);
       }
-      collected.push(item);
-      if (collected.length >= refreshedQuota.remainingToday) break;
     }
 
+    const withPhotoCount = pool.filter((item) => shouldDisplayCandidatePhoto(item)).length;
     if (
-      collected.length >= refreshedQuota.remainingToday ||
+      withPhotoCount >= refreshedQuota.remainingToday ||
       snap.size < DATING_FETCH_PAGE_SIZE
     ) {
       break;
+    }
+  }
+
+  const collected = filterAndLimitDiscoveryCandidates({
+    rawCandidates: pool,
+    viewer: viewerScope,
+    filters,
+    remainingToday: refreshedQuota.remainingToday,
+  });
+
+  for (const item of collected) {
+    if (shouldDisplayCandidatePhoto(item)) {
+      cacheCandidatePhotoUrl(item.uid, item.photoUrl);
     }
   }
 

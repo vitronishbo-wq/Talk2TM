@@ -165,6 +165,16 @@ import { normalizeCalculatorSequence, isAdminRouteSequence } from '../src/ui/cal
 import { formatAdminActivationDate } from '../src/ui/admin';
 import { ADMIN_PAGE_SIZE } from '../src/firebase/admin';
 import {
+  SW_BUILD_TOKEN,
+  RELOAD_DRAFT_STORAGE_KEY,
+  applySwBuildStamp,
+  clearReloadDraft,
+  getActiveBuildVersion,
+  loadReloadDraft,
+  sanitizeBuildId,
+  saveReloadDraft,
+} from '../src/utils/build-info';
+import {
   GLOBAL_FALLBACK_LOCALE,
   LOCALE_REGISTRY,
   SUPPORTED_LOCALES,
@@ -201,6 +211,7 @@ import {
   getOwnCachedPhotoUrl,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
+  isActiveDatingProfile,
   isGenderCompatible,
   loadLocalDatingMatches,
   loadSavedDatingFilters,
@@ -208,9 +219,11 @@ import {
   normalizeCityKey,
   recordLocalEvaluation,
   removeOwnDatingPhoto,
+  resolveInitialDiscoverMode,
   saveLocalDatingFilters,
   saveLocalDatingMatches,
   saveLocalDatingProfile,
+  scoreDiscoveryCandidate,
   shouldDisplayCandidatePhoto,
   updateOwnDatingPhoto,
   upsertOwnDatingProfileWithSyncMeta,
@@ -5774,6 +5787,245 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       rulesSrc.includes('existsAfter(/databases/$(database)/documents/conversationInvites/$(conversationId))') &&
         rulesSrc.includes('getAfter(/databases/$(database)/documents/conversationInvites/$(conversationId)).data'),
       'Cenário 8: firestore.rules deve validar existsAfter/getAfter para criação atómica de convite aceite + conversa'
+    );
+  });
+
+  // 16. Auto-Update Fiável do PWA (Versionamento SW, Anti-Cache, Rascunho Seguro) & Separação Real Conversas vs Convites/Explorar
+  await checkAsync('Auto-Update PWA (SW auto-versionado, no-store, rascunho seguro, headers Render/Firebase) e Separação UI Conversas vs Convites/Explorar', async () => {
+    // 1. Versionamento automático do Service Worker e build ID
+    const swTemplate = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf8');
+    const viteConfigSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+    assert(
+      swTemplate.includes(SW_BUILD_TOKEN) &&
+        swTemplate.includes("new Request(assetUrl, { cache: 'no-store' })") &&
+        swTemplate.includes('self.skipWaiting()') &&
+        swTemplate.includes('self.clients.claim()') &&
+        swTemplate.includes("url.pathname === '/sw.js'"),
+      'public/sw.js deve usar token __TTM_BUILD_ID__, cache: no-store no install, skipWaiting, clients.claim e ignorar /sw.js no fetch'
+    );
+
+    const stampedSw = applySwBuildStamp(swTemplate, '20261205-120000-abc1234');
+    assert(
+      !stampedSw.includes(SW_BUILD_TOKEN) &&
+        stampedSw.includes("const BUILD_ID = '20261205-120000-abc1234';") &&
+        sanitizeBuildId(' v1.0 /test! ') === 'v1.0test' &&
+        getActiveBuildVersion().length > 0,
+      'applySwBuildStamp deve substituir todos os tokens de build de forma determinística e segura'
+    );
+
+    assert(
+      viteConfigSrc.includes('__APP_BUILD_ID__') &&
+        viteConfigSrc.includes('talk2tmSwAutoVersionPlugin') &&
+        viteConfigSrc.includes('applySwBuildStamp') &&
+        viteConfigSrc.includes("res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')") &&
+        viteConfigSrc.includes('closeBundle'),
+      'vite.config.ts deve injetar __APP_BUILD_ID__ e gerar sw.js versionado em dev e produção'
+    );
+
+    // 2. Registo SW com updateViaCache: 'none', visibilitychange em document e preservação de rascunho no controllerchange
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    assert(
+      appSrc.includes(".register('/sw.js', { updateViaCache: 'none' })") &&
+        appSrc.includes("document.addEventListener('visibilitychange'") &&
+        appSrc.includes('this.ui.persistUnsentDraftBeforeReload()') &&
+        appSrc.includes('window.location.reload()'),
+      'app.ts deve registar /sw.js com updateViaCache: none, monitorizar visibilitychange no document e guardar rascunho antes do reload'
+    );
+
+    // Teste funcional de preservação de rascunho isolada por uid + channelId
+    const draftStore: Record<string, string> = {};
+    const mockSessionStorage = {
+      getItem: (k: string) => (Object.prototype.hasOwnProperty.call(draftStore, k) ? draftStore[k] : null),
+      setItem: (k: string, v: string) => { draftStore[k] = String(v); },
+      removeItem: (k: string) => { delete draftStore[k]; },
+    };
+    saveReloadDraft({ channelId: 'conv_a_b', uid: 'uid_a', text: 'Mensagem antes do reload' }, mockSessionStorage);
+    assert(
+      Boolean(draftStore[RELOAD_DRAFT_STORAGE_KEY]) &&
+        loadReloadDraft('conv_a_b', 'uid_a', mockSessionStorage) === 'Mensagem antes do reload' &&
+        loadReloadDraft('conv_other', 'uid_a', mockSessionStorage) === null &&
+        loadReloadDraft('conv_a_b', 'uid_b', mockSessionStorage) === null,
+      'Rascunho pré-reload deve restaurar apenas para o mesmo uid e canal sem vazar entre contas ou conversas'
+    );
+    clearReloadDraft(mockSessionStorage);
+    assert(
+      loadReloadDraft('conv_a_b', 'uid_a', mockSessionStorage) === null,
+      'clearReloadDraft deve limpar o rascunho após envio ou término de sessão'
+    );
+
+    // 3. Paridade de cabeçalhos anti-cache entre render.yaml e firebase.json
+    const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
+    const firebaseJson = fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8');
+    assert(
+      renderYaml.includes('path: /sw.js') &&
+        renderYaml.includes('path: /index.html') &&
+        renderYaml.includes('path: /manifest.json') &&
+        renderYaml.includes('no-cache, no-store, must-revalidate') &&
+        renderYaml.includes('path: /assets/*') &&
+        renderYaml.includes('immutable') &&
+        firebaseJson.includes('"/sw.js"') &&
+        firebaseJson.includes('"/index.html"') &&
+        firebaseJson.includes('no-cache, no-store, must-revalidate'),
+      'render.yaml e firebase.json devem garantir Cache-Control no-store para sw.js/index.html/manifest.json e immutable para assets'
+    );
+
+    // 4. Exibição da versão ativa nas Definições/Conta (nunca na Calculadora) e separação real UI Conversas vs Convites & Explorar
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const calcSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/calculator.ts'), 'utf8');
+    const privacySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
+    assert(
+      domSrc.includes('ttm-settings-build-version') &&
+        domSrc.includes('ttm-account-build-version') &&
+        domSrc.includes('getActiveBuildVersion()') &&
+        !calcSrc.includes('getActiveBuildVersion') &&
+        !calcSrc.includes('buildVersion'),
+      'Versão ativa deve aparecer apenas nas Definições e Conta, mantendo a Calculadora discreta limpa'
+    );
+    assert(
+      domSrc.includes('ttm-subtab-chats') &&
+        domSrc.includes('ttm-subtab-invites') &&
+        domSrc.includes('this.chatsOnlyWrapEl.appendChild(convCard)') &&
+        domSrc.includes('this.invitesExploreWrapEl.appendChild(inviteCard)') &&
+        domSrc.includes('this.datingPanel.getPublicPeopleSlot().appendChild(exploreCard)') &&
+        privacySrc.includes('unavailable: true') &&
+        domSrc.includes("t('explore.unavailableHint')"),
+      'Conversas (chatsOnlyWrapEl) devem operar em sub-aba separada de Pedidos, e Explorar Pessoas dentro de Descobrir -> Pessoas com isolamento explícito de erro do directório'
+    );
+  });
+
+  // 17. Arranque imediato em Descobrir -> Encontros (estilo Badoo), Prioridade de Foto/Compatibilidade & Preservação Legada/Direct-Link
+  await checkAsync('Arranque em Descobrir -> Encontros, priorização por foto/compatibilidade, cartão retrato imediato e preservação legada', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+
+    const makeCand = (uid: string, overrides: Partial<DatingProfile> = {}): DatingProfile => ({
+      uid,
+      talk2tmId: `TM-${uid.toUpperCase()}`,
+      displayName: `Perfil ${uid}`,
+      age: 28,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      intent: 'serious',
+      bio: 'Gosto de música ao vivo e passeios à beira-mar.',
+      photoUrl: null,
+      photoBlurDataUrl: null,
+      photoPath: null,
+      photoStatus: 'approved',
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-12-01T10:00:00.000Z',
+      termsVersion: '2026-11',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-05T10:00:00.000Z',
+      ...overrides,
+    });
+
+    const viewer = {
+      uid: 'viewer_main',
+      gender: 'man' as const,
+      age: 29,
+      cityKey: 'luanda',
+      countryCode: 'AO',
+      intent: 'serious' as const,
+    };
+    const filters = {
+      seeking: 'women' as const,
+      minAge: 22,
+      maxAge: 38,
+      countryCode: 'AO',
+      city: 'Luanda',
+    };
+
+    const noPhotoNewest = makeCand('no_photo_new', {
+      updatedAt: '2026-12-06T12:00:00.000Z',
+      photoUrl: null,
+    });
+    const photoWeakMatch = makeCand('photo_weak', {
+      age: 37,
+      intent: 'chat',
+      bio: 'Curta.',
+      photoUrl: 'https://cdn.talk2tm.test/p1.webp',
+      updatedAt: '2026-12-06T09:00:00.000Z',
+    });
+    const photoBestMatch = makeCand('photo_best', {
+      age: 29,
+      intent: 'serious',
+      photoUrl: 'https://cdn.talk2tm.test/p2.webp',
+      photoBlurDataUrl: 'data:image/webp;base64,AAAA',
+      updatedAt: '2026-12-06T08:00:00.000Z',
+    });
+
+    assert(
+      scoreDiscoveryCandidate(photoBestMatch, viewer, filters) >
+        scoreDiscoveryCandidate(photoWeakMatch, viewer, filters) &&
+        scoreDiscoveryCandidate(photoWeakMatch, viewer, filters) >
+          scoreDiscoveryCandidate(noPhotoNewest, viewer, filters),
+      'scoreDiscoveryCandidate deve colocar perfis com foto carregada no topo e desempatar por compatibilidade'
+    );
+
+    const ordered = filterAndLimitDiscoveryCandidates({
+      rawCandidates: [noPhotoNewest, photoWeakMatch, photoBestMatch],
+      viewer,
+      filters,
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+    });
+    assert(
+      ordered.length === 3 &&
+        ordered[0].uid === 'photo_best' &&
+        ordered[1].uid === 'photo_weak' &&
+        ordered[2].uid === 'no_photo_new',
+      'filterAndLimitDiscoveryCandidates deve ordenar primeiro foto + maior compatibilidade, deixando sem foto por último'
+    );
+
+    // Verifica arranque direto em Descobrir -> Encontros para Hub, preservando contas legadas e ?u=@username
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const unlockSlice = appSrc.slice(
+      appSrc.indexOf('private async unlockWithLocalIdentity('),
+      appSrc.indexOf('private async restoreExistingSession(')
+    );
+    assert(
+      unlockSlice.includes('const shouldResumeLegacyChannelOnly = !session.talk2tmId || isLegacyAccount;') &&
+        unlockSlice.includes("initialDest: hasPendingDirectInvite ? 'connections' : 'discover'") &&
+        !unlockSlice.includes("const lastConvId = !isEphemeral ? this.getSavedLastConversationId"),
+      'unlockWithLocalIdentity deve abrir contas Hub em discover (ou connections só com ?u=), mantendo retoma de lastConvId apenas para canais legados'
+    );
+
+    // Verifica regra de arranque em Descobrir: Pessoas sem perfil ativo, Encontros com perfil ativo, e formulário só após clique manual
+    assert(
+      resolveInitialDiscoverMode(null) === 'people' &&
+        resolveInitialDiscoverMode(undefined) === 'people' &&
+        resolveInitialDiscoverMode(makeCand('paused_p', { paused: true })) === 'people' &&
+        resolveInitialDiscoverMode(makeCand('hidden_p', { discoverable: false })) === 'people' &&
+        resolveInitialDiscoverMode(makeCand('susp_p', { suspended: true })) === 'people' &&
+        isActiveDatingProfile(makeCand('active_p')) === true &&
+        resolveInitialDiscoverMode(makeCand('active_p')) === 'dating',
+      'resolveInitialDiscoverMode deve abrir em people sem perfil Dating ativo e em dating apenas com perfil ativo'
+    );
+
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    assert(
+      panelSrc.includes("private discoverMode: 'dating' | 'people' = 'people';") &&
+        panelSrc.includes('public ensureDiscoverImmediateDefaults(uid?: string): \'dating\' | \'people\'') &&
+        panelSrc.includes('const targetMode = resolveInitialDiscoverMode(knownProfile);') &&
+        panelSrc.includes('this.hasManualDiscoverModeChoice = true;') &&
+        panelSrc.includes('this.showFilters = false;') &&
+        !panelSrc.includes('phase1NoteEl') &&
+        domSrc.includes("if (this.activeHubDest === 'discover')") &&
+        domSrc.includes('this.datingPanel.ensureDiscoverImmediateDefaults('),
+      'Entrada em Descobrir deve usar people sem perfil ativo, dating com perfil ativo, colapsar filtros e preservar troca manual para o formulário'
+    );
+    assert(
+      styleSrc.includes('aspect-ratio: 3 / 4;') &&
+        styleSrc.includes('height: clamp(340px, 53dvh, 470px);') &&
+        styleSrc.includes('max-width: 400px;'),
+      'CSS do cartão retrato deve manter proporção 3:4 em destaque imediato no mobile e coluna centrada de 400px no desktop'
     );
   });
 

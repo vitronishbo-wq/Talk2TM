@@ -103,6 +103,7 @@ import {
   savePendingInviteUsername,
   savePendingReferralCode,
 } from './referral';
+import { clearReloadDraft } from './utils/build-info';
 import { generateId, sanitizeMessageText } from './utils/sanitize';
 import {
   addToOutbox,
@@ -1149,6 +1150,7 @@ export class Talk2TMApp {
     this.resetSessionStateForSwitch();
 
     if (wasEphemeral) {
+      clearReloadDraft();
       const auth = getFirebaseAuth();
       if (auth) {
         void signOut(auth).catch(() => {});
@@ -2171,7 +2173,7 @@ export class Talk2TMApp {
   private registerServiceWorker(): void {
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
       navigator.serviceWorker
-        .register('/sw.js')
+        .register('/sw.js', { updateViaCache: 'none' })
         .then((reg) => {
           // Se já houver uma nova versão aguardando ativação, ativa imediatamente
           if (reg.waiting) {
@@ -2193,10 +2195,18 @@ export class Talk2TMApp {
           };
 
           // Auto-atualização transparente quando o usuário reabre ou foca no app
-          window.addEventListener('visibilitychange', () => {
+          document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
               reg.update().catch(() => {});
             }
+          });
+          window.addEventListener('focus', () => {
+            if (navigator.onLine) {
+              reg.update().catch(() => {});
+            }
+          });
+          window.addEventListener('online', () => {
+            reg.update().catch(() => {});
           });
 
           // Verificação periódica em segundo plano a cada 60 segundos
@@ -2212,6 +2222,7 @@ export class Talk2TMApp {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!refreshing) {
           refreshing = true;
+          this.ui.persistUnsentDraftBeforeReload();
           window.location.reload();
         }
       });
@@ -2526,7 +2537,11 @@ export class Talk2TMApp {
     const authPromise = authenticateVaultIdentity(identity, pin, {
       persistLocally: !isEphemeral,
     }).catch(() => null);
-    const lastConvId = isEphemeral ? null : this.getSavedLastConversationId(identity.uid);
+    const shouldResumeLegacyChannelOnly = !session.talk2tmId || isLegacyAccount;
+    const lastConvId =
+      !isEphemeral && shouldResumeLegacyChannelOnly
+        ? this.getSavedLastConversationId(identity.uid)
+        : null;
 
     if (lastConvId) {
       // Renderiza o chat imediatamente a partir do IndexedDB antes mesmo de aguardar Auth remoto
@@ -2586,12 +2601,19 @@ export class Talk2TMApp {
         await this.connectToConversation(lastConvId);
       }
     } else {
-      // Abre Hub de Conexões imediatamente com pré-carregamento do IndexedDB e consolida Auth/Firestore em segundo plano
+      // Abre diretamente no objetivo principal (Descobrir -> Encontros), preservando links diretos pendentes
+      const pendingDirectU = !isEphemeral ? getPendingInviteUsername() : null;
+      const hasPendingDirectInvite = Boolean(
+        pendingDirectU && pendingDirectU.toLowerCase() !== (session.username || '').toLowerCase()
+      );
       this.hubHasRemoteConversationsSnapshot = false;
       this.hubIncomingInvites = [];
       this.hubOutgoingInvites = [];
       this.hubConversations = [];
-      this.ui.showConnectView(session, { isEphemeral });
+      this.ui.showConnectView(session, {
+        isEphemeral,
+        initialDest: hasPendingDirectInvite ? 'connections' : 'discover',
+      });
       this.renderConnectHubData();
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
       if (!isEphemeral) {
@@ -3693,6 +3715,7 @@ export class Talk2TMApp {
       conversationIds: convIds,
     });
 
+    clearReloadDraft();
     this.resetSessionStateForSwitch();
 
     const monitor = getMonitorContext();

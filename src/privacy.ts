@@ -453,6 +453,7 @@ export async function fetchPublicDirectoryPeople(params: {
   entries: PublicDirectoryEntry[];
   hasMore: boolean;
   nextCursorUpdatedAt?: string;
+  unavailable?: boolean;
 }> {
   const pageSize = Math.min(30, Math.max(5, params.pageSize ?? 20));
   await initFirebase();
@@ -476,7 +477,7 @@ export async function fetchPublicDirectoryPeople(params: {
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
     if (!snap) {
-      return { entries: [], hasMore: false };
+      return { entries: [], hasMore: false, unavailable: true };
     }
 
     const rawDocs = snap.docs.map((d) => d.data() as PublicDirectoryEntry);
@@ -489,8 +490,9 @@ export async function fetchPublicDirectoryPeople(params: {
       entries: filtered,
       hasMore,
       nextCursorUpdatedAt: hasMore ? lastUpdatedAt : undefined,
+      unavailable: false,
     };
   } catch {
-    return { entries: [], hasMore: false };
+    return { entries: [], hasMore: false, unavailable: true };
   }
 }
