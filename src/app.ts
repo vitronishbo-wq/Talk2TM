@@ -407,8 +407,8 @@ export class Talk2TMApp {
       onCreateIdentity: async (params) => {
         return await this.handleCreateIdentity(params);
       },
-      onCheckEmailActivation: async () => {
-        return await this.handleCheckEmailActivation();
+      onCheckEmailActivation: async (options?: { silent?: boolean }) => {
+        return await this.handleCheckEmailActivation(options);
       },
       onResendActivationEmail: async () => {
         return await this.handleResendActivationEmail();
@@ -2497,25 +2497,6 @@ export class Talk2TMApp {
       }
     }
 
-    if (!isLegacyAccount && !identity.emailVerified) {
-      const authRes = await authenticateVaultIdentity(identity, pin, {
-        persistLocally: !isEphemeral,
-      }).catch(() => null);
-      if (this.activeSwitchNonce !== switchNonce) return false;
-      if (authRes && authRes.identity.emailVerified) {
-        identity = authRes.identity;
-      } else {
-        const pending = authRes?.identity || identity;
-        this.pendingActivationIdentity = pending;
-        this.pendingActivationPin = pin || null;
-        this.ui.showPendingActivationView(
-          pending.internalEmail,
-          pending.username || pending.displayName
-        );
-        return true;
-      }
-    }
-
     const session: UserSession = {
       userId: identity.uid,
       displayName: identity.displayName,
@@ -2616,6 +2597,20 @@ export class Talk2TMApp {
       });
       this.renderConnectHubData();
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
+
+      if (!isLegacyAccount && !session.emailVerified) {
+        this.pendingActivationIdentity = identity;
+        this.pendingActivationPin = pin || null;
+        this.ui.showEmailActivationGate(
+          session.email || identity.internalEmail,
+          session.username || session.displayName
+        );
+      } else {
+        this.pendingActivationIdentity = null;
+        this.pendingActivationPin = null;
+        this.ui.hideEmailActivationGate();
+      }
+
       if (!isEphemeral) {
         void this.preloadLocalHubConversations(session.userId);
       }
@@ -2642,6 +2637,11 @@ export class Talk2TMApp {
         if (syncedVerified !== session.emailVerified) {
           session.emailVerified = syncedVerified;
           changed = true;
+        }
+        if (syncedVerified) {
+          this.pendingActivationIdentity = null;
+          this.pendingActivationPin = null;
+          this.ui.hideEmailActivationGate();
         }
         if (changed && !isEphemeral) {
           saveSession(session);
@@ -2778,7 +2778,7 @@ export class Talk2TMApp {
 
   /**
    * Cadastro único (User + Tel + E-mail + PIN numérico local):
-   * Cria identidade, envia link de ativação e aguarda confirmação antes de liberar o Hub.
+   * Cria identidade em ~1s, abre o Hub imediatamente e exige confirmação discreta do link de ativação.
    */
   public async handleCreateIdentity(params: {
     username: string;
@@ -2790,16 +2790,15 @@ export class Talk2TMApp {
 
     const pendingRef = getPendingReferralCode();
     if (pendingRef) {
-      await attributeRegistrationReferral({
+      clearPendingReferralCode();
+      void attributeRegistrationReferral({
         newUid: result.identity.uid,
         newTalk2tmId: result.identity.talk2tmId,
         referralCode: pendingRef,
       }).catch(() => {});
-      clearPendingReferralCode();
     }
 
-    this.pendingActivationIdentity = result.identity;
-    this.pendingActivationPin = params.pin.trim();
+    await this.unlockWithLocalIdentity(result.identity, params.pin.trim());
 
     return {
       talk2tmId: result.identity.talk2tmId,
@@ -2809,16 +2808,35 @@ export class Talk2TMApp {
     };
   }
 
-  public async handleCheckEmailActivation(): Promise<{ verified: boolean }> {
+  public async handleCheckEmailActivation(_options?: { silent?: boolean }): Promise<{ verified: boolean }> {
+    const baseIdentity = this.pendingActivationIdentity || getLocalIdentity();
+    const pin = this.pendingActivationPin || undefined;
+    if (!getFirebaseAuth()?.currentUser && baseIdentity && pin) {
+      await authenticateVaultIdentity(baseIdentity, pin, {
+        persistLocally: !this.isEphemeralSession,
+      }).catch(() => null);
+    }
+
     const status = await checkCurrentEmailActivation();
     if (!status.verified) {
       return { verified: false };
     }
 
-    const baseIdentity = this.pendingActivationIdentity || getLocalIdentity();
-    const pin = this.pendingActivationPin || undefined;
     this.pendingActivationIdentity = null;
     this.pendingActivationPin = null;
+
+    if (this.currentSession) {
+      this.currentSession.emailVerified = true;
+      if (!this.isEphemeralSession) {
+        saveSession(this.currentSession);
+      }
+    }
+
+    if (this.ui.isConnectViewActive()) {
+      this.ui.hideEmailActivationGate();
+      this.ui.showTemporaryNotice(t('activation.confirmedInAppNotice'));
+      return { verified: true };
+    }
 
     if (baseIdentity) {
       await this.unlockWithLocalIdentity({ ...baseIdentity, emailVerified: true }, pin);
@@ -2832,7 +2850,7 @@ export class Talk2TMApp {
   public async handleResendActivationEmail(): Promise<{ alreadyVerified: boolean; email: string }> {
     const res = await resendEmailActivationLink();
     if (res.alreadyVerified) {
-      await this.handleCheckEmailActivation();
+      await this.handleCheckEmailActivation({ silent: false });
     }
     return res;
   }
@@ -2840,6 +2858,10 @@ export class Talk2TMApp {
   public async handleCancelPendingActivation(): Promise<void> {
     this.pendingActivationIdentity = null;
     this.pendingActivationPin = null;
+    this.ui.hideEmailActivationGate();
+    if (this.ui.isConnectViewActive()) {
+      await this.closeCurrentSessionBeforeAccountChange();
+    }
     this.ui.showLockView();
   }
 

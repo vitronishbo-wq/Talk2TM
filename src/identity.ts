@@ -370,6 +370,62 @@ export async function sealPhoneForVault(
   };
 }
 
+async function sealVaultCredentialsBundle(
+  authPassword: string,
+  e164Phone: string,
+  pin: string,
+  existingSalt?: string
+): Promise<{
+  pinSalt: string;
+  pinFastHash: string;
+  vaultIv: string;
+  vaultCiphertext: string;
+  pinLength: number;
+  vaultPhoneIv?: string;
+  vaultPhoneCiphertext?: string;
+}> {
+  const pinSalt = existingSalt || bytesToHex(getRandomBytes(16));
+  const authIv = getRandomBytes(12);
+  const cleanPhone = (e164Phone || '').trim();
+  const hasPhone = Boolean(cleanPhone && pinSalt);
+  const phoneIv = hasPhone ? getRandomBytes(12) : null;
+
+  const [aesKey, pinFastHash] = await Promise.all([
+    deriveVaultAesKey(pin, pinSalt),
+    hashPinFast(pin, pinSalt),
+  ]);
+
+  const encoder = new TextEncoder();
+  const [encryptedAuth, encryptedPhone] = await Promise.all([
+    getWebCrypto().subtle.encrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(authIv) },
+      aesKey,
+      toArrayBuffer(encoder.encode(authPassword))
+    ),
+    phoneIv
+      ? getWebCrypto().subtle.encrypt(
+          { name: 'AES-GCM', iv: toArrayBuffer(phoneIv) },
+          aesKey,
+          toArrayBuffer(encoder.encode(cleanPhone))
+        )
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    pinSalt,
+    pinFastHash,
+    vaultIv: bytesToHex(authIv),
+    vaultCiphertext: bytesToHex(new Uint8Array(encryptedAuth)),
+    pinLength: pin.length,
+    ...(phoneIv && encryptedPhone
+      ? {
+          vaultPhoneIv: bytesToHex(phoneIv),
+          vaultPhoneCiphertext: bytesToHex(new Uint8Array(encryptedPhone)),
+        }
+      : {}),
+  };
+}
+
 export async function unsealPhoneFromVault(
   identity: Pick<LocalIdentity, 'pinSalt' | 'vaultPhoneIv' | 'vaultPhoneCiphertext'>,
   pin: string
@@ -1145,23 +1201,26 @@ export async function registerAccountWithEmail(
   }
 
   const e164Phone = phoneCheck.e164;
-  const phoneHash = await hashPhoneNumber(e164Phone);
   const phoneMasked = maskPhoneNumber(e164Phone);
   const cleanEmail = emailCheck.email;
   const talk2tmId = generateTalk2TMId();
   const cleanPin = params.pin.trim();
   const accountSalt = bytesToHex(getRandomBytes(16));
-  // Credencial Auth portável derivada com PBKDF2(PIN, sal por conta) — o PIN puro nunca é enviado ao Firebase Auth
-  const authPassword = await derivePortableAuthCredential(cleanPin, accountSalt);
 
-  await initFirebase();
+  checkAccountCreationThrottle();
+
+  // Paraleliza hash do telefone, derivação da credencial Auth (150k PBKDF2) e inicialização do Firebase
+  const [phoneHash, authPassword] = await Promise.all([
+    hashPhoneNumber(e164Phone),
+    derivePortableAuthCredential(cleanPin, accountSalt),
+    initFirebase(),
+  ]);
+
   const auth = getFirebaseAuth();
   const db = getFirebaseDB();
   if (!auth || !db) {
     throw new Error(t('err.firebaseUnavailable'));
   }
-
-  checkAccountCreationThrottle();
 
   let user: User;
   try {
@@ -1184,9 +1243,6 @@ export async function registerAccountWithEmail(
   syncAuthState(user);
 
   try {
-    await updateProfile(user, { displayName: usernameCheck.username }).catch(() => {});
-    await user.getIdToken(true).catch(() => {});
-
     let usernameTakenPrivate = false;
     const [existingUsernameSnap, existingPhoneSnap] = await Promise.all([
       getDoc(doc(db, 'usernames', usernameCheck.usernameLower)).catch((err: any) => {
@@ -1219,7 +1275,6 @@ export async function registerAccountWithEmail(
       phoneHash,
       phoneMasked,
     };
-    await setDoc(doc(db, 'users', user.uid), userAccount);
 
     const userProfile: UserProfile = {
       talk2tmId,
@@ -1229,7 +1284,6 @@ export async function registerAccountWithEmail(
       active: true,
       createdAt: now,
     };
-    await setDoc(doc(db, 'userProfiles', talk2tmId), userProfile);
 
     const directoryEntry: PhoneDirectoryEntry = {
       phoneHash,
@@ -1239,7 +1293,6 @@ export async function registerAccountWithEmail(
       active: true,
       createdAt: now,
     };
-    await setDoc(doc(db, 'phoneLookup', phoneHash), directoryEntry);
 
     const usernameEntry: UsernameDirectoryEntry = {
       usernameLower: usernameCheck.usernameLower,
@@ -1249,7 +1302,21 @@ export async function registerAccountWithEmail(
       visibility: 'public',
       createdAt: now,
     };
-    await setDoc(doc(db, 'usernames', usernameCheck.usernameLower), usernameEntry);
+
+    // Paraleliza a selagem local do cofre (1 única derivação PBKDF2 de 100k para Auth + Telefone) com a escrita de users/{uid}
+    const [sealedBundle] = await Promise.all([
+      sealVaultCredentialsBundle(authPassword, e164Phone, cleanPin),
+      setDoc(doc(db, 'users', user.uid), userAccount),
+    ]);
+
+    // userProfiles e usernames dependem apenas de users/{uid}; correm em paralelo
+    await Promise.all([
+      setDoc(doc(db, 'userProfiles', talk2tmId), userProfile),
+      setDoc(doc(db, 'usernames', usernameCheck.usernameLower), usernameEntry),
+    ]);
+
+    // phoneLookup valida exists(userProfiles/{talk2tmId}) nas Firestore Rules
+    await setDoc(doc(db, 'phoneLookup', phoneHash), directoryEntry);
 
     const initialPrivacy: UserPrivacySettings = {
       uid: user.uid,
@@ -1259,7 +1326,6 @@ export async function registerAccountWithEmail(
       publicNote: '',
       updatedAt: now,
     };
-    await setDoc(doc(db, 'userPrivacy', user.uid), initialPrivacy);
     saveLocalCachedUserPrivacy(initialPrivacy);
 
     const initialPublicDir: PublicDirectoryEntry = {
@@ -1273,24 +1339,7 @@ export async function registerAccountWithEmail(
       active: true,
       updatedAt: now,
     };
-    await setDoc(doc(db, 'publicDirectory', user.uid), initialPublicDir);
 
-    await writeLoginDirectoryEntries(db, {
-      uid: user.uid,
-      email: cleanEmail,
-      pin: cleanPin,
-      accountSalt,
-      usernameLower: usernameCheck.usernameLower,
-      e164Phone,
-    });
-
-    // Envia link de ativação da conta (fluxo distinto do link de recuperação)
-    await sendEmailVerification(user, {
-      url: getAuthActionContinueUrl('verifyEmail'),
-    });
-
-    const sealed = await sealAuthSecretWithPin(authPassword, cleanPin);
-    const sealedPhone = await sealPhoneForVault(e164Phone, cleanPin, sealed.pinSalt);
     const identity: LocalIdentity = {
       uid: user.uid,
       talk2tmId,
@@ -1301,17 +1350,62 @@ export async function registerAccountWithEmail(
       phoneHash,
       phoneMasked,
       accountSalt,
-      portableAuthSynced: true,
-      pendingAuthSync: false,
-      ...(sealedPhone || {}),
-      pinLength: sealed.pinLength,
-      pinSalt: sealed.pinSalt,
-      pinFastHash: sealed.pinFastHash,
-      vaultIv: sealed.vaultIv,
-      vaultCiphertext: sealed.vaultCiphertext,
+      portableAuthSynced: false,
+      pendingAuthSync: true,
+      ...(sealedBundle.vaultPhoneIv && sealedBundle.vaultPhoneCiphertext
+        ? {
+            vaultPhoneIv: sealedBundle.vaultPhoneIv,
+            vaultPhoneCiphertext: sealedBundle.vaultPhoneCiphertext,
+          }
+        : {}),
+      pinLength: sealedBundle.pinLength,
+      pinSalt: sealedBundle.pinSalt,
+      pinFastHash: sealedBundle.pinFastHash,
+      vaultIv: sealedBundle.vaultIv,
+      vaultCiphertext: sealedBundle.vaultCiphertext,
       createdAt: now,
     };
     upsertLocalIdentity(identity, true);
+
+    // Sincronização não bloqueante em segundo plano após liberação imediata da interface:
+    // - updateProfile no Auth
+    // - userPrivacy e publicDirectory no Firestore
+    // - loginDirectory (3x 150k PBKDF2 + 3 writes para login em novos aparelhos)
+    // - envio do link discreto de confirmação por e-mail
+    const verifyUrl = getAuthActionContinueUrl('verifyEmail');
+    void (async () => {
+      if (auth.currentUser?.uid !== user.uid) return;
+      await Promise.allSettled([
+        updateProfile(user, { displayName: usernameCheck.username }),
+        setDoc(doc(db, 'userPrivacy', user.uid), initialPrivacy),
+        setDoc(doc(db, 'publicDirectory', user.uid), initialPublicDir),
+        sendEmailVerification(user, { url: verifyUrl }),
+      ]);
+      if (auth.currentUser?.uid !== user.uid) return;
+      try {
+        await writeLoginDirectoryEntries(db, {
+          uid: user.uid,
+          email: cleanEmail,
+          pin: cleanPin,
+          accountSalt,
+          usernameLower: usernameCheck.usernameLower,
+          e164Phone,
+        });
+        const stored = getAllLocalIdentities().find((a) => a.uid === user.uid);
+        if (stored) {
+          upsertLocalIdentity(
+            {
+              ...stored,
+              portableAuthSynced: true,
+              pendingAuthSync: false,
+            },
+            stored.uid === getLocalIdentity()?.uid
+          );
+        }
+      } catch {
+        // pendingAuthSync = true mantém garantia de retentativa no próximo desbloqueio
+      }
+    })();
 
     return {
       identity,

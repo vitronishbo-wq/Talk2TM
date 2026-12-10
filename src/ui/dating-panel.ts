@@ -2235,14 +2235,19 @@ export class DatingPanel {
     this.discoveryFeedbackEl.textContent = '';
     this.discoveryFeedbackEl.classList.remove('is-error');
 
+    const selectedCountry = getCountryByIso(this.countrySelect.value);
+    const fallbackCity = getCountryDisplayName(selectedCountry) || this.countrySelect.value || 'Global';
+    const rawCity = (this.cityInput.value || '').trim();
+    const rawBio = (this.bioTextarea.value || '').trim();
+
     const input: DatingProfileInput = {
       displayName: this.nameInput.value,
       age: Number(this.ageInput.value),
       gender: this.genderSelect.value as DatingGender,
       seeking: this.seekingSelect.value as DatingSeeking,
       countryCode: this.countrySelect.value,
-      city: this.cityInput.value,
-      bio: this.bioTextarea.value,
+      city: rawCity || fallbackCity,
+      bio: rawBio || t('dating.defaultBio'),
       intent: this.intentSelect.value as DatingIntent,
       adultConfirmed: this.adultCheckbox.checked,
       termsAccepted: this.termsCheckbox.checked,
@@ -2995,8 +3000,12 @@ export class DatingPanel {
 
       const country = getCountryByIso(activeCandidate.countryCode);
       const countryLabel = getCountryDisplayName(country);
+      const cityText = (activeCandidate.city || '').trim();
       this.candidateNameAgeEl.textContent = `${activeCandidate.displayName}, ${activeCandidate.age}`;
-      this.candidateLocationEl.textContent = `${country.flag} ${activeCandidate.city}, ${countryLabel}`;
+      this.candidateLocationEl.textContent =
+        cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()
+          ? `${country.flag} ${cityText}, ${countryLabel}`
+          : `${country.flag} ${countryLabel}`;
       this.candidateIntentEl.textContent = this.formatIntentLabel(activeCandidate.intent);
       this.candidateBioEl.textContent = activeCandidate.bio;
       this.candidateBioEl.title = activeCandidate.bio;

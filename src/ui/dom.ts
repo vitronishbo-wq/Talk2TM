@@ -91,7 +91,7 @@ export interface UIEvents {
     email: string;
     emailVerified: boolean;
   }>;
-  onCheckEmailActivation?: () => Promise<{ verified: boolean }>;
+  onCheckEmailActivation?: (options?: { silent?: boolean }) => Promise<{ verified: boolean }>;
   onResendActivationEmail?: () => Promise<{ alreadyVerified: boolean; email: string }>;
   onCancelPendingActivation?: () => Promise<void>;
   onSendPasswordResetEmail?: (email: string) => Promise<{ email: string }>;
@@ -237,8 +237,6 @@ export class ChatUI {
   private onboardingEmailHintEl!: HTMLElement;
   private onboardingPinInput!: HTMLInputElement;
   private onboardingPinToggleBtn1El!: HTMLButtonElement;
-  private onboardingPinConfirmInput!: HTMLInputElement;
-  private onboardingPinToggleBtn2El!: HTMLButtonElement;
   private onboardingErrorEl!: HTMLElement;
   private onboardingSubmitBtn!: HTMLButtonElement;
   private onboardingBackBtnEl!: HTMLButtonElement;
@@ -470,6 +468,18 @@ export class ChatUI {
   private isConfirmPending: boolean = false;
   private confirmTimerId: ReturnType<typeof setTimeout> | null = null;
 
+  // Notificação discreta bloqueante sobre o Hub aberto exigindo confirmação do e-mail
+  private emailGateModalEl!: HTMLElement;
+  private emailGateTitleEl!: HTMLElement;
+  private emailGateDescEl!: HTMLElement;
+  private emailGateFeedbackEl!: HTMLElement;
+  private emailGateCheckBtnEl!: HTMLButtonElement;
+  private emailGateResendBtnEl!: HTMLButtonElement;
+  private emailGateSwitchBtnEl!: HTMLButtonElement;
+  private emailGateEmail: string = '';
+  private emailGateFocusHandler: (() => void) | null = null;
+  private emailGateCheckInFlight = false;
+
   // Modal de Definições Mínimas
   private settingsModalEl!: HTMLElement;
   private settingsModalTitleEl!: HTMLElement;
@@ -692,6 +702,7 @@ export class ChatUI {
     this.buildBlockedDoneModal();
     this.buildAccountPickerModal();
     this.buildPublicProfileModal();
+    this.buildEmailActivationGateModal();
 
     this.mainEl.appendChild(this.passViewEl);
     this.mainEl.appendChild(this.landingViewEl);
@@ -706,6 +717,7 @@ export class ChatUI {
     this.appWrapper.appendChild(this.blockedDoneModalEl);
     this.appWrapper.appendChild(this.accountPickerModalEl);
     this.appWrapper.appendChild(this.publicProfileModalEl);
+    this.appWrapper.appendChild(this.emailGateModalEl);
 
     this.container.appendChild(this.appWrapper);
 
@@ -1106,15 +1118,6 @@ export class ChatUI {
     this.onboardingPinInput = pin1.input;
     this.onboardingPinToggleBtn1El = pin1.toggleBtn;
 
-    const pin2 = this.createPinInputWithToggle(
-      'ttm-onboarding-pin-confirm',
-      t('onboarding.pinConfirmPlaceholder'),
-      128,
-      'off'
-    );
-    this.onboardingPinConfirmInput = pin2.input;
-    this.onboardingPinToggleBtn2El = pin2.toggleBtn;
-
     this.onboardingErrorEl = document.createElement('div');
     this.onboardingErrorEl.className = 'ttm-error';
     this.onboardingErrorEl.textContent = '';
@@ -1140,7 +1143,6 @@ export class ChatUI {
     this.onboardingFormEl.appendChild(this.onboardingEmailInput);
     this.onboardingFormEl.appendChild(this.onboardingEmailHintEl);
     this.onboardingFormEl.appendChild(pin1.wrapper);
-    this.onboardingFormEl.appendChild(pin2.wrapper);
     this.onboardingFormEl.appendChild(this.onboardingErrorEl);
     this.onboardingFormEl.appendChild(this.onboardingSubmitBtn);
     this.onboardingFormEl.appendChild(backBtn);
@@ -1252,14 +1254,9 @@ export class ChatUI {
       }
 
       const pin = this.onboardingPinInput.value.trim();
-      const pinConfirm = this.onboardingPinConfirmInput.value.trim();
 
       if (!/^\d{6,}$/.test(pin)) {
         this.onboardingErrorEl.textContent = t('onboarding.errPinFormat');
-        return;
-      }
-      if (pin !== pinConfirm) {
-        this.onboardingErrorEl.textContent = t('onboarding.errPinMismatch');
         return;
       }
       const pinValid = await validateLocalPin(pin, true);
@@ -1272,17 +1269,12 @@ export class ChatUI {
       this.onboardingSubmitBtn.disabled = true;
       this.onboardingSubmitBtn.textContent = t('onboarding.creatingBtn');
       try {
-        const res = await this.events.onCreateIdentity({
+        await this.events.onCreateIdentity({
           username: userCheck.username,
           phone: phoneCheck.e164,
           email: emailCheck.email,
           pin,
         });
-        if (res.emailVerified) {
-          await this.events.onCheckEmailActivation?.();
-        } else {
-          this.showPendingActivationView(res.email, userCheck.username);
-        }
       } catch (err: any) {
         this.onboardingErrorEl.textContent = this.extractReadableError(err);
       } finally {
@@ -3640,6 +3632,156 @@ export class ChatUI {
     this.blockedDoneModalEl.style.display = 'flex';
   }
 
+  private buildEmailActivationGateModal(): void {
+    this.emailGateModalEl = document.createElement('div');
+    this.emailGateModalEl.id = 'ttm-email-gate-modal';
+    this.emailGateModalEl.className = 'ttm-modal-backdrop ttm-email-gate-backdrop';
+    this.emailGateModalEl.setAttribute('role', 'dialog');
+    this.emailGateModalEl.setAttribute('aria-modal', 'true');
+    this.emailGateModalEl.style.display = 'none';
+
+    const box = document.createElement('div');
+    box.className = 'ttm-modal-box ttm-commercial-sheet ttm-email-gate-box';
+
+    const emblem = document.createElement('div');
+    emblem.className = 'ttm-sheet-emblem is-email';
+    emblem.innerHTML =
+      '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><polyline points="3 7 12 13 21 7"/></svg>';
+
+    this.emailGateTitleEl = document.createElement('h2');
+    this.emailGateTitleEl.className = 'ttm-sheet-title';
+    this.emailGateTitleEl.textContent = t('activation.gateTitle');
+
+    this.emailGateDescEl = document.createElement('p');
+    this.emailGateDescEl.className = 'ttm-sheet-desc';
+
+    this.emailGateFeedbackEl = document.createElement('div');
+    this.emailGateFeedbackEl.className = 'ttm-field-hint ttm-email-gate-feedback';
+    this.emailGateFeedbackEl.textContent = '';
+
+    this.emailGateCheckBtnEl = document.createElement('button');
+    this.emailGateCheckBtnEl.type = 'button';
+    this.emailGateCheckBtnEl.className = 'ttm-btn ttm-btn-primary';
+    this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
+    this.emailGateCheckBtnEl.addEventListener('click', async () => {
+      if (!this.events.onCheckEmailActivation || this.emailGateCheckInFlight) return;
+      this.emailGateCheckInFlight = true;
+      this.emailGateFeedbackEl.textContent = '';
+      this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
+      this.emailGateCheckBtnEl.disabled = true;
+      this.emailGateCheckBtnEl.textContent = t('activation.checkingBtn');
+      try {
+        const res = await this.events.onCheckEmailActivation({ silent: false });
+        if (!res.verified) {
+          this.emailGateFeedbackEl.textContent = t('activation.notYetConfirmed');
+          this.emailGateFeedbackEl.classList.add('is-invalid');
+        }
+      } catch (err: any) {
+        this.emailGateFeedbackEl.textContent = this.extractReadableError(err);
+        this.emailGateFeedbackEl.classList.add('is-invalid');
+      } finally {
+        this.emailGateCheckInFlight = false;
+        this.emailGateCheckBtnEl.disabled = false;
+        this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
+      }
+    });
+
+    this.emailGateResendBtnEl = document.createElement('button');
+    this.emailGateResendBtnEl.type = 'button';
+    this.emailGateResendBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
+    this.emailGateResendBtnEl.addEventListener('click', async () => {
+      if (!this.events.onResendActivationEmail) return;
+      this.emailGateFeedbackEl.textContent = '';
+      this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
+      this.emailGateResendBtnEl.disabled = true;
+      this.emailGateResendBtnEl.textContent = t('activation.resendingBtn');
+      try {
+        const res = await this.events.onResendActivationEmail();
+        if (!res.alreadyVerified) {
+          this.emailGateFeedbackEl.textContent = t('activation.resentNotice', {
+            email: res.email || this.emailGateEmail,
+          });
+          this.emailGateFeedbackEl.classList.add('is-valid');
+        }
+      } catch (err: any) {
+        this.emailGateFeedbackEl.textContent = this.extractReadableError(err);
+        this.emailGateFeedbackEl.classList.add('is-invalid');
+      } finally {
+        this.emailGateResendBtnEl.disabled = false;
+        this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
+      }
+    });
+
+    this.emailGateSwitchBtnEl = document.createElement('button');
+    this.emailGateSwitchBtnEl.type = 'button';
+    this.emailGateSwitchBtnEl.className = 'ttm-link-btn ttm-email-gate-switch-btn';
+    this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
+    this.emailGateSwitchBtnEl.addEventListener('click', () => {
+      void this.events.onCancelPendingActivation?.();
+    });
+
+    box.appendChild(emblem);
+    box.appendChild(this.emailGateTitleEl);
+    box.appendChild(this.emailGateDescEl);
+    box.appendChild(this.emailGateFeedbackEl);
+    box.appendChild(this.emailGateCheckBtnEl);
+    box.appendChild(this.emailGateResendBtnEl);
+    box.appendChild(this.emailGateSwitchBtnEl);
+    this.emailGateModalEl.appendChild(box);
+  }
+
+  public showEmailActivationGate(email: string, _username?: string): void {
+    this.emailGateEmail = email;
+    this.emailGateTitleEl.textContent = t('activation.gateTitle');
+    this.emailGateDescEl.textContent = t('activation.gateDesc', { email });
+    this.emailGateFeedbackEl.textContent = '';
+    this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
+    this.emailGateCheckBtnEl.disabled = false;
+    this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
+    this.emailGateResendBtnEl.disabled = false;
+    this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
+    this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
+    this.emailGateModalEl.style.display = 'flex';
+
+    if (!this.emailGateFocusHandler && typeof window !== 'undefined') {
+      this.emailGateFocusHandler = () => {
+        if (
+          this.emailGateModalEl.style.display === 'flex' &&
+          typeof document !== 'undefined' &&
+          document.visibilityState !== 'hidden' &&
+          !this.emailGateCheckInFlight &&
+          this.events.onCheckEmailActivation
+        ) {
+          this.emailGateCheckInFlight = true;
+          void this.events.onCheckEmailActivation({ silent: true })
+            .catch(() => {})
+            .finally(() => {
+              this.emailGateCheckInFlight = false;
+            });
+        }
+      };
+      window.addEventListener('focus', this.emailGateFocusHandler);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.emailGateFocusHandler);
+      }
+    }
+  }
+
+  public hideEmailActivationGate(): void {
+    this.emailGateEmail = '';
+    if (this.emailGateModalEl) {
+      this.emailGateModalEl.style.display = 'none';
+    }
+    if (this.emailGateFocusHandler && typeof window !== 'undefined') {
+      window.removeEventListener('focus', this.emailGateFocusHandler);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.emailGateFocusHandler);
+      }
+      this.emailGateFocusHandler = null;
+    }
+  }
+
   private buildAccountPickerModal(): void {
     this.accountPickerModalEl = document.createElement('div');
     this.accountPickerModalEl.id = 'ttm-account-picker-modal';
@@ -4301,6 +4443,7 @@ export class ChatUI {
     this.closeReportModal();
     this.closeAccountPickerModal();
     this.closePublicProfileModal();
+    this.hideEmailActivationGate();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
@@ -4347,6 +4490,7 @@ export class ChatUI {
     this.activeChatConvId = null;
     this.closeSettingsModal();
     this.closeReportModal();
+    this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.calculator.hide();
     this.headerEl.style.display = 'none';
@@ -4385,6 +4529,7 @@ export class ChatUI {
     this.activeChatConvId = null;
     this.closeSettingsModal();
     this.closeReportModal();
+    this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.calculator.hide();
     this.headerEl.style.display = 'none';
@@ -4409,11 +4554,8 @@ export class ChatUI {
     this.onboardingEmailHintEl.style.display = 'none';
     this.onboardingEmailHintEl.classList.remove('is-valid', 'is-invalid');
     this.onboardingPinInput.value = '';
-    this.onboardingPinConfirmInput.value = '';
     this.onboardingPinInput.type = 'password';
-    this.onboardingPinConfirmInput.type = 'password';
     this.onboardingPinToggleBtn1El.textContent = t('common.show');
-    this.onboardingPinToggleBtn2El.textContent = t('common.show');
     this.onboardingErrorEl.textContent = '';
     this.onboardingSubmitBtn.disabled = false;
     this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
@@ -4456,6 +4598,7 @@ export class ChatUI {
     this.activeChatConvId = null;
     this.closeSettingsModal();
     this.closeReportModal();
+    this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.calculator.hide();
     this.headerEl.style.display = 'none';
@@ -6485,13 +6628,9 @@ export class ChatUI {
       this.onboardingEmailHintEl.style.display = 'none';
     }
     this.onboardingPinInput.placeholder = t('onboarding.pinPlaceholder');
-    this.onboardingPinConfirmInput.placeholder = t('onboarding.pinConfirmPlaceholder');
     this.onboardingPinToggleBtn1El.textContent =
       this.onboardingPinInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.onboardingPinToggleBtn2El.textContent =
-      this.onboardingPinConfirmInput.type === 'text' ? t('common.hide') : t('common.show');
     this.onboardingPinToggleBtn1El.setAttribute('aria-label', t('pass.pinVisToggleAria'));
-    this.onboardingPinToggleBtn2El.setAttribute('aria-label', t('pass.pinVisToggleAria'));
     this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
     this.onboardingBackBtnEl.textContent = t('common.back');
     this.pendingActivationTitleEl.textContent = t('activation.title');
@@ -6503,6 +6642,18 @@ export class ChatUI {
     this.pendingActivationCheckBtn.textContent = t('activation.checkBtn');
     this.pendingActivationResendBtn.textContent = t('activation.resendBtn');
     this.pendingActivationBackBtn.textContent = t('common.back');
+
+    if (this.emailGateTitleEl) {
+      this.emailGateTitleEl.textContent = t('activation.gateTitle');
+      if (this.emailGateEmail) {
+        this.emailGateDescEl.textContent = t('activation.gateDesc', {
+          email: this.emailGateEmail,
+        });
+      }
+      this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
+      this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
+      this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
+    }
 
     // Recuperação
     this.recoveryTitleEl.textContent = t('recovery.title');

@@ -1707,7 +1707,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     assert(appSrc.includes("mode === 'verifyEmail'") && appSrc.includes("mode === 'resetPassword'"), 'app.ts deve rotear mode=verifyEmail e mode=resetPassword separadamente');
     assert(appSrc.includes("authFlow === 'verifyEmail'") && appSrc.includes("authFlow === 'resetPassword'"), 'app.ts deve tratar o retorno authFlow para ativação e recuperação');
-    assert(appSrc.includes('!identity.emailVerified') && appSrc.includes('showPendingActivationView'), 'app.ts deve bloquear desbloqueio enquanto e-mail não estiver verificado');
+    assert(appSrc.includes('!session.emailVerified') && appSrc.includes('showEmailActivationGate'), 'app.ts deve abrir imediatamente o Hub com notificação bloqueante discreta enquanto e-mail não estiver verificado');
     assert(!domSrc.includes('connectRecoveryPanelEl') && !domSrc.includes('connectEmailPanelEl'), 'Painéis duplicados de chave/e-mail de recuperação devem ser removidos da conta');
     assert(!identitySrc.includes('generateRecoveryCode') && !identitySrc.includes('recoverPhoneIdentity') && !identitySrc.includes('deriveAuthPassword'), 'Funções legadas de chave de recuperação/derivação de senha pelo PIN devem permanecer removidas');
   });
@@ -6156,6 +6156,45 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       panelSrc.includes('if (this.inFlightLoadPromise && this.inFlightLoadUid === targetUid)'),
       'DatingPanel.loadForSession deve coalescer chamadas concorrentes durante o desbloqueio'
+    );
+  });
+
+  // 102. Cadastro ~1s + Abertura Imediata com Notificação Discreta Bloqueante + Dating Simplificado
+  await checkAsync('Onboarding 1s: cofre unificado, abertura imediata com gate discreto de e-mail, sem Confirmar PIN e cidade/bio opcionais no Dating', async () => {
+    const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+
+    assert(
+      idSrc.includes('async function sealVaultCredentialsBundle') &&
+        idSrc.includes('sealVaultCredentialsBundle(authPassword, e164Phone, cleanPin)'),
+      'identity.ts deve derivar 1 única chave AES-GCM para selar credencial Auth e telefone em paralelo'
+    );
+    assert(
+      idSrc.includes('setDoc(doc(db, \'userProfiles\', talk2tmId), userProfile)') &&
+        idSrc.includes('setDoc(doc(db, \'usernames\', usernameCheck.usernameLower), usernameEntry)') &&
+        idSrc.includes('pendingAuthSync: true'),
+      'registerAccountWithEmail deve paralelizar userProfiles/usernames e delegar loginDirectory/privacy/publicDirectory/email para segundo plano'
+    );
+    assert(
+      !domSrc.includes('onboardingPinConfirmInput') && domSrc.includes('onboardingPhoneField'),
+      'Formulário de cadastro deve manter telefone obrigatório e remover redundância de Confirmar PIN'
+    );
+    assert(
+      domSrc.includes('showEmailActivationGate') &&
+        domSrc.includes('hideEmailActivationGate') &&
+        domSrc.includes('visibilitychange'),
+      'dom.ts deve exibir gate discreto bloqueante sobre o Hub aberto com autoverificação ao retornar do e-mail'
+    );
+    assert(
+      appSrc.includes('await this.unlockWithLocalIdentity(result.identity, params.pin.trim())') &&
+        appSrc.includes('this.ui.showEmailActivationGate'),
+      'app.ts deve abrir Discover imediatamente após cadastro e exibir confirmação discreta bloqueante'
+    );
+    assert(
+      panelSrc.includes("t('dating.defaultBio')") && panelSrc.includes('fallbackCity'),
+      'DatingPanel deve preencher cidade/bio por defeito quando deixados em branco mantendo regras do Firestore e +18 intactos'
     );
   });
 
