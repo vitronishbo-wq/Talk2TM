@@ -619,6 +619,15 @@ export const es: TranslationDictionary = {
 
   'notifications.discreetMessageBody': 'Nueva actividad en la cuenta',
   'notifications.discreetMatchBody': 'Nuevo Match',
+  'notifications.pillInviteAction': 'Aceptar',
+  'notifications.pillMatchTitle': 'Nuevo Match con {name}',
+  'notifications.pillMatchSubtitle': 'Interés mutuo — entra ya al chat',
+  'notifications.pillMatchAction': 'Chatear',
+  'notifications.pillMessageSubtitle': 'Nuevo mensaje privado',
+  'notifications.pillMessageAction': 'Responder',
+  'notifications.pillJitTitle': '¿Activar alertas discretas?',
+  'notifications.pillJitSubtitle': 'Entérate de respuestas sin exponer datos.',
+  'notifications.pillJitAction': 'Activar',
 
   'lock.subtitleForAccount': 'Introduce el PIN para {name}',
   'lock.allAccountsChip': 'Todas',

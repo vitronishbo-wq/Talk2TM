@@ -303,6 +303,8 @@ import {
   isNotificationKindEnabled,
   markDiscreetNotificationSent,
   shouldNotifyDiscreetly,
+  shouldShowJitPermissionPrompt,
+  syncAppBadge,
 } from '../src/notifications';
 import {
   computeGrowthMetricsSummary,
@@ -2704,6 +2706,51 @@ export function runTalk2TMTests(): { passed: number; total: number } {
         }) === true,
         'Novo evento após cooldown deve voltar a notificar'
       );
+
+      // 3b. Convite recebido discreto + Just-in-Time permission + App Badge seguro
+      const invitePayload = buildDiscreetNotificationPayload('invite', {
+        messageBody: 'Nova atividade na conta',
+        matchBody: 'Novo Match',
+      });
+      assert(
+        invitePayload.title === 'Talk2TM' &&
+          invitePayload.body === 'Nova atividade na conta' &&
+          invitePayload.tag === 'talk2tm-activity' &&
+          isNotificationKindEnabled(loadedPrefs, 'invite') === false &&
+          isNotificationKindEnabled(fullOnSettings, 'invite') === true,
+        'Notificação de convite deve usar texto genérico seguro e respeitar preferências'
+      );
+      assert(
+        shouldShowJitPermissionPrompt({
+          permission: 'default',
+          alreadyPrompted: false,
+          pushEnabled: false,
+        }) === true &&
+          shouldShowJitPermissionPrompt({
+            permission: 'default',
+            alreadyPrompted: true,
+            pushEnabled: false,
+          }) === false &&
+          shouldShowJitPermissionPrompt({
+            permission: 'granted',
+            alreadyPrompted: false,
+            pushEnabled: false,
+          }) === false,
+        'Prompt JIT de permissão deve aparecer apenas quando default e nunca solicitado antes'
+      );
+      const prevDocument = (globalThis as Record<string, unknown>).document;
+      const fakeDoc = { title: 'Talk2TM' };
+      (globalThis as Record<string, unknown>).document = fakeDoc;
+      try {
+        syncAppBadge(3, { isDiscreetLock: false });
+        assert(fakeDoc.title === '(3) Talk2TM', 'App badge deve refletir contador ativo no título quando desbloqueado');
+        syncAppBadge(3, { isDiscreetLock: true });
+        assert(fakeDoc.title === 'Calculator', 'Modo Calculadora bloqueado nunca deve expor Talk2TM ou contador no título');
+        syncAppBadge(0, { isDiscreetLock: false });
+        assert(fakeDoc.title === 'Talk2TM', 'Título deve limpar contador quando pendências zeram');
+      } finally {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
 
       // 4. Service Worker push handler + clique seguro
       const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf8');

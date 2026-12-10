@@ -28,10 +28,12 @@ export interface DiscreetNotificationPayload {
 
 const NOTIF_COOLDOWN_MS = 12_000;
 const NOTIF_STORAGE_PREFIX = 'talk2tm_notif_last_';
+const NOTIF_JIT_PROMPTED_KEY = 'ttm_notif_jit_prompted_v1';
 const dispatchedEventKeys = new Set<string>();
 const lastKindSentAtMs: Record<DiscreetNotificationKind, number> = {
   message: 0,
   match: 0,
+  invite: 0,
 };
 
 export function canUseWebNotifications(): boolean {
@@ -49,6 +51,72 @@ export async function requestWebNotificationPermission(): Promise<WebNotificatio
     return await Notification.requestPermission();
   } catch {
     return getWebNotificationPermission();
+  }
+}
+
+export function hasJitPermissionPrompted(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(NOTIF_JIT_PROMPTED_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function markJitPermissionPrompted(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(NOTIF_JIT_PROMPTED_KEY, '1');
+    }
+  } catch {
+    // Ignora em contexto restrito
+  }
+}
+
+export function shouldShowJitPermissionPrompt(params: {
+  permission: WebNotificationPermissionState;
+  alreadyPrompted: boolean;
+  pushEnabled: boolean;
+}): boolean {
+  if (params.permission !== 'default') return false;
+  if (params.alreadyPrompted) return false;
+  if (params.pushEnabled) return false;
+  return true;
+}
+
+export function syncAppBadge(
+  count: number,
+  options?: { isDiscreetLock?: boolean; discreetTitle?: string }
+): void {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  try {
+    if (typeof document !== 'undefined') {
+      if (options?.isDiscreetLock) {
+        document.title = options.discreetTitle || 'Calculator';
+      } else {
+        document.title = safeCount > 0 ? `(${safeCount}) Talk2TM` : 'Talk2TM';
+      }
+    }
+  } catch {
+    // Ignora falha ao atualizar título
+  }
+  try {
+    if (typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & {
+        setAppBadge?: (contents?: number) => Promise<void>;
+        clearAppBadge?: () => Promise<void>;
+      };
+      if (options?.isDiscreetLock || safeCount === 0) {
+        if (typeof nav.clearAppBadge === 'function') {
+          void nav.clearAppBadge().catch(() => {});
+        } else if (typeof nav.setAppBadge === 'function') {
+          void nav.setAppBadge(0).catch(() => {});
+        }
+      } else if (typeof nav.setAppBadge === 'function') {
+        void nav.setAppBadge(safeCount).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignora se App Badging API não for suportada
   }
 }
 
@@ -151,6 +219,7 @@ export function clearNotificationMemoryStateForTests(): void {
   dispatchedEventKeys.clear();
   lastKindSentAtMs.message = 0;
   lastKindSentAtMs.match = 0;
+  lastKindSentAtMs.invite = 0;
 }
 
 export async function dispatchDiscreetNotification(params: {

@@ -82,7 +82,16 @@ import {
   validateDatingFilters,
 } from './dating';
 import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
-import { dispatchDiscreetNotification } from './notifications';
+import {
+  canUseWebNotifications,
+  dispatchDiscreetNotification,
+  getWebNotificationPermission,
+  hasJitPermissionPrompted,
+  markJitPermissionPrompted,
+  requestWebNotificationPermission,
+  shouldShowJitPermissionPrompt,
+  syncAppBadge,
+} from './notifications';
 import { recordUserWeeklyActivityIfNeeded } from './growth';
 import {
   attributeRegistrationReferral,
@@ -338,6 +347,9 @@ export class Talk2TMApp {
   private blockedPeerUids: Set<string> = new Set();
   private hubDatingMatches: DatingMatch[] = [];
   private notifiedUnseenMatchIds: Set<string> = new Set();
+  private knownIncomingInviteIds: Set<string> = new Set();
+  private hasInitializedIncomingInvites: boolean = false;
+  private notifiedLivePillKeys: Set<string> = new Set();
   private knownMonitorMsgIds: Set<string> = new Set();
   private hasInitializedMonitorMsgs: boolean = false;
   private lastMonitorChannelId: string | null = null;
@@ -1113,6 +1125,9 @@ export class Talk2TMApp {
     this.hubHasRemoteConversationsSnapshot = false;
     this.knownAcceptedInviteIds.clear();
     this.notifiedUnseenMatchIds.clear();
+    this.knownIncomingInviteIds?.clear();
+    this.hasInitializedIncomingInvites = false;
+    this.notifiedLivePillKeys?.clear();
     this.knownRealtimeMsgIds.clear();
     this.hasInitializedRealtimeMsgs = false;
     this.knownMonitorMsgIds.clear();
@@ -1135,6 +1150,7 @@ export class Talk2TMApp {
     clearSession();
     clearInMemoryHiddenMessageCache();
     this.ui.resetSessionCaches();
+    this.syncUnifiedAppBadge?.();
   }
 
   public leaveSession(): void {
@@ -1439,6 +1455,7 @@ export class Talk2TMApp {
 
     void setAppLocale(normalizedLanguage).then(() => {
       this.ui.refreshLocale();
+      this.syncUnifiedAppBadge();
       this.ui.showTemporaryNotice(t('settings.updated'));
     });
   }
@@ -1872,12 +1889,20 @@ export class Talk2TMApp {
       }
       const latestNew = newlyArrived[newlyArrived.length - 1];
       if (latestNew) {
+        const isForegroundSameChat =
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          this.ui.isChatActive() &&
+          (this.currentSession?.conversationId || this.currentSession?.roomId) === latestNew.room;
         void dispatchDiscreetNotification({
           kind: 'message',
           settings: this.appSettings,
           eventKey: latestNew.messageId,
-          isAppForegroundContext: false,
+          isAppForegroundContext: isForegroundSameChat,
         });
+        if (!isForegroundSameChat && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          this.maybePresentMessageLivePill(latestNew);
+        }
       }
     }
 
@@ -1921,12 +1946,25 @@ export class Talk2TMApp {
 
     const latest = newIncoming[newIncoming.length - 1];
     if (latest) {
+      const isForegroundSameChat =
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        this.ui.isChatActive() &&
+        (this.currentSession?.conversationId || this.currentSession?.roomId) === channelId;
       void dispatchDiscreetNotification({
         kind: 'message',
         settings: this.appSettings,
         eventKey: latest.messageId,
-        isAppForegroundContext: false,
+        isAppForegroundContext: isForegroundSameChat,
       });
+      if (
+        this.currentSession &&
+        !isForegroundSameChat &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible'
+      ) {
+        this.maybePresentMessageLivePill(latest);
+      }
     }
   }
 
@@ -2835,6 +2873,8 @@ export class Talk2TMApp {
     if (this.ui.isConnectViewActive()) {
       this.ui.hideEmailActivationGate();
       this.ui.showTemporaryNotice(t('activation.confirmedInAppNotice'));
+      this.surfacePendingAlertsAfterGate();
+      this.syncUnifiedAppBadge();
       return { verified: true };
     }
 
@@ -2952,6 +2992,136 @@ export class Talk2TMApp {
         const partnerUid = this.getConversationPartnerUid(c, myUid);
         return !this.isPeerBlocked(myUid, partnerUid);
       }),
+    });
+    this.syncUnifiedAppBadge();
+  }
+
+  private syncUnifiedAppBadge(): void {
+    if (!this.currentSession) {
+      const isDiscreetLock = this.appSettings?.appearance === 'calculator';
+      syncAppBadge(0, { isDiscreetLock });
+      return;
+    }
+    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const incomingCount = this.hubIncomingInvites.filter(
+      (inv) => !this.isPeerBlocked(myUid, inv.fromUid)
+    ).length;
+    const visibleMatches = this.filterUnblockedDatingMatches(this.hubDatingMatches, myUid);
+    const unseenMatchCount = getUnseenDatingMatches(visibleMatches, myUid).length;
+    syncAppBadge(incomingCount + unseenMatchCount, { isDiscreetLock: false });
+  }
+
+  private isInviteVisibleInCurrentView(): boolean {
+    return (
+      this.ui.isConnectViewActive() &&
+      this.ui.getActiveHubDest() === 'connections' &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    );
+  }
+
+  private maybePresentIncomingInvitePill(invite: ConversationInvite): void {
+    const key = `invite:${invite.inviteId}`;
+    if (this.notifiedLivePillKeys.has(key)) return;
+    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
+    if (this.isInviteVisibleInCurrentView()) return;
+
+    this.notifiedLivePillKeys.add(key);
+    const senderName = invite.fromDisplayName || t('connect.defaultContact');
+    this.ui.showLiveNotificationPill({
+      key,
+      kind: 'invite',
+      title: senderName,
+      subtitle: t('connect.wantsToChat', { name: senderName }),
+      actionLabel: t('notifications.pillInviteAction'),
+      avatarName: senderName,
+      avatarSeed: invite.fromUid || senderName,
+      avatarPhotoUrl: this.ui.getPeerAvatarPhoto(invite.fromUid || ''),
+      durationMs: 10_000,
+      onAction: async () => {
+        await this.handleAcceptInvite(invite);
+      },
+    });
+  }
+
+  private maybePresentMessageLivePill(msg: Message): void {
+    const key = `msg:${msg.messageId}`;
+    if (this.notifiedLivePillKeys.has(key)) return;
+    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
+    const isConv = this.hubConversations.some((c) => c.conversationId === msg.room);
+    if (!isConv) return;
+
+    this.notifiedLivePillKeys.add(key);
+    const senderName = msg.sender || t('connect.defaultContact');
+    this.ui.showLiveNotificationPill({
+      key,
+      kind: 'message',
+      title: senderName,
+      subtitle: t('notifications.pillMessageSubtitle'),
+      actionLabel: t('notifications.pillMessageAction'),
+      avatarName: senderName,
+      avatarSeed: msg.senderId || senderName,
+      avatarPhotoUrl: this.ui.getPeerAvatarPhoto(msg.senderId || ''),
+      durationMs: 8_500,
+      onAction: async () => {
+        await this.connectToConversation(msg.room);
+      },
+    });
+  }
+
+  private surfacePendingAlertsAfterGate(): void {
+    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
+    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const firstPending = this.hubIncomingInvites.find((inv) => !this.isPeerBlocked(myUid, inv.fromUid));
+    if (firstPending) {
+      this.maybePresentIncomingInvitePill(firstPending);
+    }
+  }
+
+  private maybePromptJitNotifications(): void {
+    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
+    if (!canUseWebNotifications()) return;
+    if (
+      !shouldShowJitPermissionPrompt({
+        permission: getWebNotificationPermission(),
+        alreadyPrompted: hasJitPermissionPrompted(),
+        pushEnabled: Boolean(this.appSettings.pushEnabled),
+      })
+    ) {
+      return;
+    }
+
+    const key = 'jit:permission';
+    if (this.notifiedLivePillKeys.has(key)) return;
+    this.notifiedLivePillKeys.add(key);
+
+    this.ui.showLiveNotificationPill({
+      key,
+      kind: 'jit',
+      title: t('notifications.pillJitTitle'),
+      subtitle: t('notifications.pillJitSubtitle'),
+      actionLabel: t('notifications.pillJitAction'),
+      durationMs: 11_000,
+      onAction: async () => {
+        markJitPermissionPrompted();
+        const perm = await requestWebNotificationPermission();
+        if (perm === 'granted') {
+          this.appSettings = {
+            ...this.appSettings,
+            pushEnabled: true,
+            pushMatchEnabled: true,
+            pushMessageEnabled: true,
+          };
+          saveSettings(this.appSettings);
+          this.ui.syncSettingsValue(this.appSettings);
+          this.ui.showTemporaryNotice(t('settings.pushPermissionGrantedNotice'));
+        } else if (perm === 'denied') {
+          this.ui.showTemporaryNotice(t('settings.pushPermissionDeniedNotice'));
+        }
+      },
+      onDismiss: () => {
+        markJitPermissionPrompted();
+      },
     });
   }
 
@@ -3168,6 +3338,31 @@ export class Talk2TMApp {
     this.unsubscribeIncomingInvites = subscribeToIncomingInvites(myUid, (invites) => {
       this.hubIncomingInvites = invites;
       this.renderConnectHubData();
+
+      const visibleIncoming = invites.filter((inv) => !this.isPeerBlocked(myUid, inv.fromUid));
+      const isInitial = !this.hasInitializedIncomingInvites;
+      this.hasInitializedIncomingInvites = true;
+      const newlyArrived = isInitial
+        ? visibleIncoming
+        : visibleIncoming.filter((inv) => !this.knownIncomingInviteIds.has(inv.inviteId));
+      visibleIncoming.forEach((inv) => this.knownIncomingInviteIds.add(inv.inviteId));
+
+      if (newlyArrived.length > 0) {
+        const latestInvite = newlyArrived[0];
+        this.maybePresentIncomingInvitePill(latestInvite);
+        if (!isInitial) {
+          const isInviteForeground =
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible' &&
+            this.isInviteVisibleInCurrentView();
+          void dispatchDiscreetNotification({
+            kind: 'invite',
+            settings: this.appSettings,
+            eventKey: latestInvite.inviteId,
+            isAppForegroundContext: isInviteForeground,
+          });
+        }
+      }
     });
 
     this.unsubscribeOutgoingInvites = subscribeToOutgoingInvites(myUid, (invites) => {
@@ -3213,27 +3408,45 @@ export class Talk2TMApp {
       this.ui.updateDatingMatches(visibleMatches, myUid);
 
       const unseen = getUnseenDatingMatches(visibleMatches, myUid);
-      const isDatingForeground =
+      const isMatchesForeground =
         this.ui.isConnectViewActive() &&
-        this.ui.getActiveConnectTab() === 'dating' &&
+        this.ui.getActiveHubDest() === 'matches' &&
+        typeof document !== 'undefined' &&
         document.visibilityState === 'visible';
       for (const m of unseen) {
         if (!this.notifiedUnseenMatchIds.has(m.matchId)) {
           this.notifiedUnseenMatchIds.add(m.matchId);
-          if (this.ui.getActiveConnectTab() === 'connections') {
+          if (!isMatchesForeground && !this.ui.isEmailGateOpen()) {
             const partner = getDatingMatchPartner(m, myUid);
-            this.ui.showTemporaryNotice(
-              t('dating.matchToastNotice', { name: partner.displayName || partner.talk2tmId })
-            );
+            const partnerName = partner.displayName || partner.talk2tmId;
+            const pillKey = `match:${m.matchId}`;
+            if (!this.notifiedLivePillKeys.has(pillKey)) {
+              this.notifiedLivePillKeys.add(pillKey);
+              this.ui.showLiveNotificationPill({
+                key: pillKey,
+                kind: 'match',
+                title: t('notifications.pillMatchTitle', { name: partnerName }),
+                subtitle: t('notifications.pillMatchSubtitle'),
+                actionLabel: t('notifications.pillMatchAction'),
+                avatarName: partnerName,
+                avatarSeed: partner.uid || partnerName,
+                avatarPhotoUrl: this.ui.getPeerAvatarPhoto(partner.uid || ''),
+                durationMs: 10_000,
+                onAction: async () => {
+                  await this.handleOpenDatingMatchChat(m);
+                },
+              });
+            }
           }
           void dispatchDiscreetNotification({
             kind: 'match',
             settings: this.appSettings,
             eventKey: m.matchId,
-            isAppForegroundContext: isDatingForeground,
+            isAppForegroundContext: isMatchesForeground,
           });
         }
       }
+      this.syncUnifiedAppBadge();
     });
   }
 
@@ -3301,6 +3514,7 @@ export class Talk2TMApp {
         this.ui.cacheOutgoingInviteTargetName(res.invite.inviteId, res.targetDisplayName);
       }
       this.ui.showConnectFeedback(t('connect.inviteSentTo', { name: res.targetDisplayName || '' }));
+      this.maybePromptJitNotifications();
     }
   }
 
@@ -3338,6 +3552,7 @@ export class Talk2TMApp {
       this.ui.showConnectFeedback(
         t('connect.inviteSentTo', { name: res.targetDisplayName || person.displayName })
       );
+      this.maybePromptJitNotifications();
     }
   }
 
@@ -3642,6 +3857,8 @@ export class Talk2TMApp {
       }
       this.ui.updateDatingMatches(nextMatches, uid);
       this.renderConnectHubData();
+    } else {
+      this.maybePromptJitNotifications();
     }
     return res;
   }

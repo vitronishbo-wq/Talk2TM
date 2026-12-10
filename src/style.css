@@ -4938,3 +4938,242 @@ html, body {
 .ttm-email-gate-switch-btn:hover {
   color: var(--text-main);
 }
+
+/* Convite Recebido Compacto com CTA Sólido de Alta Prioridade */
+.ttm-chats-incoming-section {
+  padding: 6px 2px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.ttm-invite-card {
+  background: rgba(59, 130, 246, 0.06);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  border-radius: 12px;
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+.ttm-invite-card:hover {
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.ttm-invite-card-title {
+  white-space: normal;
+  line-height: 1.3;
+  font-size: 13.5px;
+}
+
+.ttm-invite-card-actions {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.ttm-btn-accept-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 10px;
+  background-color: #2563eb;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ttm-btn-accept-cta:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.ttm-btn-accept-cta:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ttm-btn-accept-cta:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.ttm-btn-decline-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.ttm-btn-decline-quiet:hover:not(:disabled) {
+  background-color: rgba(248, 81, 73, 0.12);
+  border-color: rgba(248, 81, 73, 0.3);
+  color: #f87171;
+}
+
+/* Barra Acionável In-App (Smart Live Pill) */
+@keyframes ttm-live-pill-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, -12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ttm-live-pill {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+  width: min(calc(100% - 20px), 460px);
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background-color: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  z-index: 110;
+  animation: ttm-live-pill-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ttm-live-pill.is-match {
+  border-color: rgba(244, 63, 94, 0.42);
+}
+
+.ttm-live-pill-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(59, 130, 246, 0.14);
+  color: #60a5fa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ttm-live-pill.is-match .ttm-live-pill-icon {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
+.ttm-live-pill-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.ttm-live-pill-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ttm-live-pill-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ttm-live-pill-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ttm-live-pill-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 9px;
+  background-color: #2563eb;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, transform 0.14s ease;
+}
+
+.ttm-live-pill-cta:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.ttm-live-pill-cta.is-match {
+  background-color: #e11d48;
+}
+
+.ttm-live-pill-cta.is-match:hover:not(:disabled) {
+  background-color: #be123c;
+}
+
+.ttm-live-pill-cta:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.ttm-live-pill-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ttm-live-pill-close:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttm-live-pill {
+    animation: none;
+  }
+}
+

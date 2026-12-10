@@ -65,6 +65,20 @@ import {
   validateUsername,
 } from '../identity';
 
+export interface LiveNotificationPillOptions {
+  key: string;
+  kind: 'invite' | 'match' | 'message' | 'jit';
+  title: string;
+  subtitle: string;
+  actionLabel: string;
+  avatarName?: string;
+  avatarSeed?: string;
+  avatarPhotoUrl?: string | null;
+  durationMs?: number;
+  onAction: () => void | Promise<void>;
+  onDismiss?: () => void;
+}
+
 export interface UIEvents {
   onUnlockByPin: (pin: string) => void;
   onCheckCustomPin?: (
@@ -293,6 +307,9 @@ export class ChatUI {
   private subtabChatsBtnEl!: HTMLButtonElement;
   private subtabInvitesBtnEl!: HTMLButtonElement;
   private chatsOnlyWrapEl!: HTMLElement;
+  private chatsIncomingSectionEl!: HTMLElement;
+  private chatsIncomingTitleEl!: HTMLElement;
+  private chatsIncomingListEl!: HTMLElement;
   private invitesExploreWrapEl!: HTMLElement;
   private incomingSectionCardEl!: HTMLElement;
   private outgoingSectionCardEl!: HTMLElement;
@@ -553,6 +570,9 @@ export class ChatUI {
   private selfPhotoOverrideByUid: Map<string, string | null> = new Map();
   private currentRoom: Room | null = null;
   private currentSession: UserSession | null = null;
+  private livePillEl: HTMLElement | null = null;
+  private livePillKey: string | null = null;
+  private livePillTimerId: ReturnType<typeof setTimeout> | null = null;
 
   constructor(container: HTMLElement, settings: AppSettings, events: UIEvents) {
     this.container = container;
@@ -2631,9 +2651,21 @@ export class ChatUI {
     this.connectSubtabsEl.appendChild(this.subtabChatsBtnEl);
     this.connectSubtabsEl.appendChild(this.subtabInvitesBtnEl);
 
+    this.chatsIncomingSectionEl = document.createElement('div');
+    this.chatsIncomingSectionEl.className = 'ttm-section ttm-chats-incoming-section';
+    this.chatsIncomingSectionEl.style.display = 'none';
+    this.chatsIncomingTitleEl = document.createElement('div');
+    this.chatsIncomingTitleEl.className = 'ttm-section-head';
+    this.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
+    this.chatsIncomingListEl = document.createElement('div');
+    this.chatsIncomingListEl.className = 'ttm-connect-list';
+    this.chatsIncomingSectionEl.appendChild(this.chatsIncomingTitleEl);
+    this.chatsIncomingSectionEl.appendChild(this.chatsIncomingListEl);
+
     this.chatsOnlyWrapEl = document.createElement('div');
     this.chatsOnlyWrapEl.className = 'ttm-connect-subpane';
     this.chatsOnlyWrapEl.style.display = 'flex';
+    this.chatsOnlyWrapEl.appendChild(this.chatsIncomingSectionEl);
     this.chatsOnlyWrapEl.appendChild(convCard);
 
     this.requestsEmptyCardEl = document.createElement('div');
@@ -2758,6 +2790,10 @@ export class ChatUI {
     return this.activeHubDest === 'discover' || this.activeHubDest === 'matches'
       ? 'dating'
       : 'connections';
+  }
+
+  public getActiveHubDest(): 'discover' | 'matches' | 'connections' | 'account' {
+    return this.activeHubDest;
   }
 
   public setConnectSubtab(tab: 'chats' | 'invites'): void {
@@ -3405,6 +3441,17 @@ export class ChatUI {
     });
   }
 
+  public syncSettingsValue(settings: AppSettings): void {
+    this.settings = settings;
+    if (this.settingsModalEl && this.settingsModalEl.style.display === 'flex') {
+      const notif = normalizeNotificationSettings(this.settings);
+      this.pushEnabledCheckboxEl.checked = notif.pushEnabled;
+      this.pushMatchCheckboxEl.checked = notif.pushMatchEnabled;
+      this.pushMessageCheckboxEl.checked = notif.pushMessageEnabled;
+      this.syncNotificationControlsUI();
+    }
+  }
+
   public openSettingsModal(): void {
     this.sessionSelectEl.value = String(this.settings.sessionTimeoutMinutes);
     this.inactivitySelectEl.value = String(this.settings.inactivityLockSeconds);
@@ -3766,6 +3813,10 @@ export class ChatUI {
         document.addEventListener('visibilitychange', this.emailGateFocusHandler);
       }
     }
+  }
+
+  public isEmailGateOpen(): boolean {
+    return Boolean(this.emailGateModalEl && this.emailGateModalEl.style.display === 'flex');
   }
 
   public hideEmailActivationGate(): void {
@@ -4169,9 +4220,16 @@ export class ChatUI {
     if (this.roomInfoEl) this.roomInfoEl.innerHTML = '';
     if (this.publicDirListEl) this.publicDirListEl.innerHTML = '';
     if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
+    if (this.chatsIncomingListEl) this.chatsIncomingListEl.innerHTML = '';
+    if (this.chatsIncomingSectionEl) this.chatsIncomingSectionEl.style.display = 'none';
     if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
     if (this.outgoingInvitesListEl) this.outgoingInvitesListEl.innerHTML = '';
     if (this.conversationsListEl) this.conversationsListEl.innerHTML = '';
+    this.dismissLiveNotificationPill();
+  }
+
+  public getPeerAvatarPhoto(uid: string): string | undefined {
+    return this.resolveAccountAvatarPhoto(uid);
   }
 
   private resolveAccountAvatarPhoto(uid: string): string | undefined {
@@ -4444,6 +4502,7 @@ export class ChatUI {
     this.closeAccountPickerModal();
     this.closePublicProfileModal();
     this.hideEmailActivationGate();
+    this.dismissLiveNotificationPill();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
@@ -4904,6 +4963,67 @@ export class ChatUI {
     });
   }
 
+  private createIncomingInviteCard(inv: ConversationInvite): HTMLElement {
+    const item = document.createElement('div');
+    item.className = 'ttm-connect-item ttm-invite-card';
+
+    const senderName = inv.fromDisplayName || t('connect.defaultContact');
+    item.appendChild(
+      createMonogramAvatar(
+        senderName,
+        inv.fromUid || senderName,
+        'md',
+        this.resolveAccountAvatarPhoto(inv.fromUid || '')
+      )
+    );
+
+    const meta = document.createElement('div');
+    meta.className = 'ttm-connect-item-meta';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'ttm-connect-item-name ttm-invite-card-title';
+    nameEl.textContent = t('connect.wantsToChat', { name: senderName });
+    meta.appendChild(nameEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'ttm-connect-item-actions ttm-invite-card-actions';
+
+    const acceptBtn = document.createElement('button');
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'ttm-btn-accept-cta';
+    acceptBtn.textContent = t('connect.acceptBtn');
+    acceptBtn.addEventListener('click', async () => {
+      acceptBtn.disabled = true;
+      try {
+        await this.events.onAcceptInvite?.(inv);
+      } catch (err) {
+        this.showConnectFeedback(this.extractReadableError(err), true);
+        acceptBtn.disabled = false;
+      }
+    });
+
+    const declineBtn = document.createElement('button');
+    declineBtn.type = 'button';
+    declineBtn.className = 'ttm-btn-decline-quiet';
+    declineBtn.textContent = '×';
+    declineBtn.title = t('connect.declineBtn');
+    declineBtn.setAttribute('aria-label', t('connect.declineBtn'));
+    declineBtn.addEventListener('click', async () => {
+      declineBtn.disabled = true;
+      try {
+        await this.events.onDeclineInvite?.(inv.inviteId);
+      } catch (err) {
+        this.showConnectFeedback(this.extractReadableError(err), true);
+        declineBtn.disabled = false;
+      }
+    });
+
+    actions.appendChild(acceptBtn);
+    actions.appendChild(declineBtn);
+    item.appendChild(meta);
+    item.appendChild(actions);
+    return item;
+  }
+
   public updateConnectHubData(data: {
     incoming: ConversationInvite[];
     outgoing: ConversationInvite[];
@@ -4911,75 +5031,36 @@ export class ChatUI {
   }): void {
     this.lastHubData = data;
     this.syncConnectSubtabLabels();
+    if (this.livePillKey && this.livePillKey.startsWith('invite:')) {
+      const stillPending = data.incoming.some((inv) => `invite:${inv.inviteId}` === this.livePillKey);
+      if (!stillPending) {
+        this.dismissLiveNotificationPill(this.livePillKey);
+      }
+    }
     if (!this.incomingInvitesListEl || !this.outgoingInvitesListEl || !this.conversationsListEl) return;
 
-    // 1. Convites recebidos — formato minimalista obrigatório: «[Nome] quer conversar contigo»
+    // 1. Convites recebidos — formato compacto com CTA sólido primário (em Chats e Convites)
     this.incomingInvitesListEl.innerHTML = '';
+    if (this.chatsIncomingListEl) this.chatsIncomingListEl.innerHTML = '';
     if (data.incoming.length === 0) {
       if (this.incomingSectionCardEl) {
         this.incomingSectionCardEl.style.display = 'none';
+      }
+      if (this.chatsIncomingSectionEl) {
+        this.chatsIncomingSectionEl.style.display = 'none';
       }
     } else {
       if (this.incomingSectionCardEl) {
         this.incomingSectionCardEl.style.display = 'flex';
       }
+      if (this.chatsIncomingSectionEl) {
+        this.chatsIncomingSectionEl.style.display = 'flex';
+      }
       data.incoming.forEach((inv) => {
-        const item = document.createElement('div');
-        item.className = 'ttm-connect-item';
-
-        const senderName = inv.fromDisplayName || t('connect.defaultContact');
-        item.appendChild(
-          createMonogramAvatar(
-            senderName,
-            inv.fromUid || senderName,
-            'md',
-            this.resolveAccountAvatarPhoto(inv.fromUid || '')
-          )
-        );
-
-        const meta = document.createElement('div');
-        meta.className = 'ttm-connect-item-meta';
-        const nameEl = document.createElement('div');
-        nameEl.className = 'ttm-connect-item-name';
-        nameEl.textContent = t('connect.wantsToChat', { name: senderName });
-        meta.appendChild(nameEl);
-
-        const actions = document.createElement('div');
-        actions.className = 'ttm-connect-item-actions';
-
-        const acceptBtn = document.createElement('button');
-        acceptBtn.type = 'button';
-        acceptBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-        acceptBtn.textContent = t('connect.acceptBtn');
-        acceptBtn.addEventListener('click', async () => {
-          acceptBtn.disabled = true;
-          try {
-            await this.events.onAcceptInvite?.(inv);
-          } catch (err) {
-            this.showConnectFeedback(this.extractReadableError(err), true);
-            acceptBtn.disabled = false;
-          }
-        });
-
-        const declineBtn = document.createElement('button');
-        declineBtn.type = 'button';
-        declineBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
-        declineBtn.textContent = t('connect.declineBtn');
-        declineBtn.addEventListener('click', async () => {
-          declineBtn.disabled = true;
-          try {
-            await this.events.onDeclineInvite?.(inv.inviteId);
-          } catch (err) {
-            this.showConnectFeedback(this.extractReadableError(err), true);
-            declineBtn.disabled = false;
-          }
-        });
-
-        actions.appendChild(acceptBtn);
-        actions.appendChild(declineBtn);
-        item.appendChild(meta);
-        item.appendChild(actions);
-        this.incomingInvitesListEl.appendChild(item);
+        this.incomingInvitesListEl.appendChild(this.createIncomingInviteCard(inv));
+        if (this.chatsIncomingListEl) {
+          this.chatsIncomingListEl.appendChild(this.createIncomingInviteCard(inv));
+        }
       });
     }
 
@@ -6774,6 +6855,9 @@ export class ChatUI {
     this.connectTargetField.refreshLocale();
     this.connectInviteBtn.textContent = t('connect.inviteBtn');
     this.connectIncomingTitleEl.textContent = t('connect.incomingTitle');
+    if (this.chatsIncomingTitleEl) {
+      this.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
+    }
     this.connectOutgoingTitleEl.textContent = t('connect.outgoingTitle');
     this.connectConvTitleEl.textContent = t('connect.conversationsTitle');
     if (this.chatSearchInputEl) {
@@ -6956,5 +7040,124 @@ export class ChatUI {
     setTimeout(() => {
       notice.remove();
     }, 3000);
+  }
+
+  public showLiveNotificationPill(opts: LiveNotificationPillOptions): void {
+    if (this.isEmailGateOpen()) return;
+    this.dismissLiveNotificationPill();
+
+    const pill = document.createElement('div');
+    pill.id = 'ttm-live-pill';
+    pill.className = `ttm-live-pill is-${opts.kind}`;
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+
+    if (opts.avatarName) {
+      pill.appendChild(
+        createMonogramAvatar(
+          opts.avatarName,
+          opts.avatarSeed || opts.avatarName,
+          'sm',
+          opts.avatarPhotoUrl ?? null
+        )
+      );
+    } else {
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'ttm-live-pill-icon';
+      iconWrap.setAttribute('aria-hidden', 'true');
+      iconWrap.innerHTML =
+        opts.kind === 'match'
+          ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>'
+          : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+      pill.appendChild(iconWrap);
+    }
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'ttm-live-pill-body';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'ttm-live-pill-title';
+    titleEl.textContent = opts.title;
+    const subEl = document.createElement('div');
+    subEl.className = 'ttm-live-pill-sub';
+    subEl.textContent = opts.subtitle;
+    bodyEl.appendChild(titleEl);
+    bodyEl.appendChild(subEl);
+
+    const actionsEl = document.createElement('div');
+    actionsEl.className = 'ttm-live-pill-actions';
+
+    const ctaBtn = document.createElement('button');
+    ctaBtn.type = 'button';
+    ctaBtn.className =
+      opts.kind === 'match' ? 'ttm-live-pill-cta is-match' : 'ttm-live-pill-cta';
+    ctaBtn.textContent = opts.actionLabel;
+    ctaBtn.addEventListener('click', () => {
+      ctaBtn.disabled = true;
+      const result = opts.onAction();
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        void (result as Promise<void>)
+          .then(() => {
+            this.dismissLiveNotificationPill(opts.key);
+          })
+          .catch((err) => {
+            ctaBtn.disabled = false;
+            this.showTemporaryNotice(this.extractReadableError(err));
+          });
+      } else {
+        this.dismissLiveNotificationPill(opts.key);
+      }
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ttm-live-pill-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', t('common.close'));
+    closeBtn.addEventListener('click', () => {
+      opts.onDismiss?.();
+      this.dismissLiveNotificationPill(opts.key);
+    });
+
+    actionsEl.appendChild(ctaBtn);
+    actionsEl.appendChild(closeBtn);
+    pill.appendChild(bodyEl);
+    pill.appendChild(actionsEl);
+
+    const duration = typeof opts.durationMs === 'number' ? opts.durationMs : 9000;
+    const scheduleTimer = () => {
+      if (this.livePillTimerId) clearTimeout(this.livePillTimerId);
+      if (duration > 0) {
+        this.livePillTimerId = setTimeout(() => {
+          opts.onDismiss?.();
+          this.dismissLiveNotificationPill(opts.key);
+        }, duration);
+      }
+    };
+
+    pill.addEventListener('mouseenter', () => {
+      if (this.livePillTimerId) {
+        clearTimeout(this.livePillTimerId);
+        this.livePillTimerId = null;
+      }
+    });
+    pill.addEventListener('mouseleave', scheduleTimer);
+
+    this.livePillEl = pill;
+    this.livePillKey = opts.key;
+    this.container.appendChild(pill);
+    scheduleTimer();
+  }
+
+  public dismissLiveNotificationPill(matchKey?: string): void {
+    if (matchKey && this.livePillKey !== matchKey) return;
+    if (this.livePillTimerId) {
+      clearTimeout(this.livePillTimerId);
+      this.livePillTimerId = null;
+    }
+    if (this.livePillEl) {
+      this.livePillEl.remove();
+      this.livePillEl = null;
+    }
+    this.livePillKey = null;
   }
 }

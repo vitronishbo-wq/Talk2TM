@@ -497,7 +497,7 @@ export interface ReferralMetricsSummary {
  * ====================================================================
  */
 
-export type DiscreetNotificationKind = 'message' | 'match';
+export type DiscreetNotificationKind = 'message' | 'match' | 'invite';
 
 export interface GrowthTelemetryRecord {
   uid: string;

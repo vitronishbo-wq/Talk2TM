@@ -617,6 +617,15 @@ export const en = {
 
   'notifications.discreetMessageBody': 'New account activity',
   'notifications.discreetMatchBody': 'New Match',
+  'notifications.pillInviteAction': 'Accept',
+  'notifications.pillMatchTitle': 'New Match with {name}',
+  'notifications.pillMatchSubtitle': 'Mutual interest — start chatting now',
+  'notifications.pillMatchAction': 'Chat now',
+  'notifications.pillMessageSubtitle': 'New private message',
+  'notifications.pillMessageAction': 'Reply',
+  'notifications.pillJitTitle': 'Enable discreet alerts?',
+  'notifications.pillJitSubtitle': 'Get notified of replies without exposing data.',
+  'notifications.pillJitAction': 'Enable',
 
   'lock.subtitleForAccount': 'Enter PIN for {name}',
   'lock.allAccountsChip': 'All',
