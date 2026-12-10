@@ -3436,8 +3436,9 @@ export class Talk2TMApp {
       profile?.countryCode || ''
     );
     let discovery: DatingDiscoveryResult | null = null;
-    if (profile && profile.discoverable && !profile.paused && !profile.suspended) {
+    if (!profile?.suspended) {
       discovery = await discoverDatingProfiles({
+        viewerUid: uid,
         viewerProfile: profile,
         filters,
       });
@@ -3561,12 +3562,10 @@ export class Talk2TMApp {
   ): Promise<DatingDiscoveryResult> {
     const uid = await this.ensureActiveNonAnonUid();
     const profile = loadSavedDatingProfile(uid) ?? (await getOwnDatingProfile(uid));
-    if (!profile) {
-      throw new Error(t('dating.errProfileNotFound'));
-    }
-    const cleanFilters = validateDatingFilters(filters, profile.countryCode);
+    const cleanFilters = validateDatingFilters(filters, profile?.countryCode || '');
     saveLocalDatingFilters(uid, cleanFilters);
     return await discoverDatingProfiles({
+      viewerUid: uid,
       viewerProfile: profile,
       filters: cleanFilters,
       cursorUpdatedAt,

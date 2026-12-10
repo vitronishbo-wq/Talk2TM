@@ -217,6 +217,7 @@ import {
   loadSavedDatingFilters,
   loadSavedDatingProfile,
   normalizeCityKey,
+  rankDiscoveryCandidatesWithFallback,
   recordLocalEvaluation,
   removeOwnDatingPhoto,
   resolveInitialDiscoverMode,
@@ -5995,31 +5996,99 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'unlockWithLocalIdentity deve abrir contas Hub em discover (ou connections só com ?u=), mantendo retoma de lastConvId apenas para canais legados'
     );
 
-    // Verifica regra de arranque em Descobrir: Pessoas sem perfil ativo, Encontros com perfil ativo, e formulário só após clique manual
+    // Verifica arranque em Descobrir -> Encontros (palco retrato para todos), fallback de sugestões próximas/disponíveis e criação só no ❤️
     assert(
-      resolveInitialDiscoverMode(null) === 'people' &&
-        resolveInitialDiscoverMode(undefined) === 'people' &&
-        resolveInitialDiscoverMode(makeCand('paused_p', { paused: true })) === 'people' &&
-        resolveInitialDiscoverMode(makeCand('hidden_p', { discoverable: false })) === 'people' &&
-        resolveInitialDiscoverMode(makeCand('susp_p', { suspended: true })) === 'people' &&
+      resolveInitialDiscoverMode(null) === 'dating' &&
+        resolveInitialDiscoverMode(undefined) === 'dating' &&
         isActiveDatingProfile(makeCand('active_p')) === true &&
         resolveInitialDiscoverMode(makeCand('active_p')) === 'dating',
-      'resolveInitialDiscoverMode deve abrir em people sem perfil Dating ativo e em dating apenas com perfil ativo'
+      'resolveInitialDiscoverMode deve abrir sempre no palco retrato (dating) com ou sem perfil próprio'
+    );
+
+    const noExactSameCountry = makeCand('fallback_country_photo', {
+      countryCode: 'AO',
+      city: 'Benguela',
+      cityKey: 'benguela',
+      gender: 'man',
+      seeking: 'all',
+      age: 43,
+      photoUrl: 'https://cdn.talk2tm.test/marcelo.webp',
+    });
+    const noExactOtherCountryPhoto = makeCand('fallback_global_photo', {
+      countryCode: 'PT',
+      city: 'Lisboa',
+      cityKey: 'lisboa',
+      gender: 'woman',
+      seeking: 'women',
+      age: 45,
+      photoUrl: 'https://cdn.talk2tm.test/global.webp',
+    });
+    const noExactGlobalTextOnly = makeCand('fallback_global_text', {
+      countryCode: 'BR',
+      city: 'São Paulo',
+      cityKey: 'sao_paulo',
+      gender: 'man',
+      seeking: 'men',
+      age: 44,
+      photoUrl: null,
+    });
+    const hiddenBlockedOrUnderage = makeCand('excluded_hidden', {
+      discoverable: false,
+      photoUrl: 'https://cdn.talk2tm.test/hidden.webp',
+    });
+
+    const fallbackQueue = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [hiddenBlockedOrUnderage, noExactGlobalTextOnly, noExactOtherCountryPhoto, noExactSameCountry],
+      viewer: {
+        uid: 'viewer_guest',
+        gender: undefined,
+        countryCode: 'AO',
+        cityKey: 'luanda',
+      },
+      filters: {
+        seeking: 'women',
+        minAge: 20,
+        maxAge: 30,
+        countryCode: 'AO',
+        city: 'Luanda',
+      },
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+    });
+    assert(
+      fallbackQueue.length === 3 &&
+        fallbackQueue[0].uid === 'fallback_country_photo' &&
+        fallbackQueue[1].uid === 'fallback_global_photo' &&
+        fallbackQueue[2].uid === 'fallback_global_text',
+      'Mesmo sem correspondência exata ou sem perfil próprio, rankDiscoveryCandidatesWithFallback deve sugerir primeiro país/próximo com foto e depois público disponível na plataforma'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const workspaceSlice = appSrc.slice(
+      appSrc.indexOf('private async handleLoadDatingWorkspace('),
+      appSrc.indexOf('private async handleSaveDatingProfile(')
+    );
     assert(
-      panelSrc.includes("private discoverMode: 'dating' | 'people' = 'people';") &&
-        panelSrc.includes('public ensureDiscoverImmediateDefaults(uid?: string): \'dating\' | \'people\'') &&
-        panelSrc.includes('const targetMode = resolveInitialDiscoverMode(knownProfile);') &&
-        panelSrc.includes('this.hasManualDiscoverModeChoice = true;') &&
+      workspaceSlice.includes('if (!profile?.suspended)') &&
+        workspaceSlice.includes('viewerUid: uid') &&
+        appSrc.slice(
+          appSrc.indexOf('private async handleDiscoverDating('),
+          appSrc.indexOf('private async handleEvaluateDatingProfile(')
+        ).includes('viewerUid: uid'),
+      'app.ts deve carregar descoberta pública mesmo antes do utilizador criar perfil Dating próprio'
+    );
+    assert(
+      panelSrc.includes("private discoverMode: 'dating' | 'people' = 'dating';") &&
+        panelSrc.includes('const showProfileForm = !isMatchesSubView && this.isEditingProfile;') &&
+        panelSrc.includes('const viewerCanBrowse = !p || (p.discoverable && !p.paused && !p.suspended);') &&
+        panelSrc.includes('this.openProfileEditor({ promptMessage:') &&
+        panelSrc.includes("this.cancelEditBtn.style.display = 'inline-flex';") &&
         panelSrc.includes('this.showFilters = false;') &&
         !panelSrc.includes('phase1NoteEl') &&
         domSrc.includes("if (this.activeHubDest === 'discover')") &&
         domSrc.includes('this.datingPanel.ensureDiscoverImmediateDefaults('),
-      'Entrada em Descobrir deve usar people sem perfil ativo, dating com perfil ativo, colapsar filtros e preservar troca manual para o formulário'
+      'Entrada em Descobrir deve abrir diretamente no cartão retrato mesmo sem perfil próprio, pedindo perfil apenas ao dar Gosto ou editar perfil'
     );
     assert(
       styleSrc.includes('aspect-ratio: 3 / 4;') &&

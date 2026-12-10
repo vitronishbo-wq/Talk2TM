@@ -10,7 +10,6 @@ import {
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
-  loadSavedDatingProfile,
   resolveInitialDiscoverMode,
   shouldDisplayCandidatePhoto,
   validateDatingFilters,
@@ -154,8 +153,7 @@ export class DatingPanel {
   private activeUid: string | null = null;
   private selfDisplayName = '';
   private subViewMode: 'discover' | 'matches' = 'discover';
-  private discoverMode: 'dating' | 'people' = 'people';
-  private hasManualDiscoverModeChoice = false;
+  private discoverMode: 'dating' | 'people' = 'dating';
   private currentProfile: DatingProfile | null = null;
   private currentFilters: DatingDiscoveryFilters = validateDatingFilters({});
   private queue: DatingProfile[] = [];
@@ -335,18 +333,11 @@ export class DatingPanel {
     return this.discoverMode;
   }
 
-  public ensureDiscoverImmediateDefaults(uid?: string): 'dating' | 'people' {
+  public ensureDiscoverImmediateDefaults(_uid?: string): 'dating' | 'people' {
     this.subViewMode = 'discover';
+    this.isEditingProfile = false;
     this.showFilters = false;
-    this.hasManualDiscoverModeChoice = false;
-    const effectiveUid = uid || this.activeUid || '';
-    const knownProfile =
-      this.currentProfile && (!effectiveUid || this.currentProfile.uid === effectiveUid)
-        ? this.currentProfile
-        : effectiveUid
-          ? loadSavedDatingProfile(effectiveUid)
-          : null;
-    const targetMode = resolveInitialDiscoverMode(knownProfile);
+    const targetMode = resolveInitialDiscoverMode(this.currentProfile);
     this.discoverMode = targetMode;
     this.modeDatingBtnEl?.classList.toggle('is-active', targetMode === 'dating');
     this.modePeopleBtnEl?.classList.toggle('is-active', targetMode === 'people');
@@ -358,7 +349,6 @@ export class DatingPanel {
   }
 
   public setDiscoverMode(mode: 'dating' | 'people'): void {
-    this.hasManualDiscoverModeChoice = true;
     this.discoverMode = mode;
     this.modeDatingBtnEl?.classList.toggle('is-active', mode === 'dating');
     this.modePeopleBtnEl?.classList.toggle('is-active', mode === 'people');
@@ -374,7 +364,7 @@ export class DatingPanel {
     this.modeDatingBtnEl = document.createElement('button');
     this.modeDatingBtnEl.type = 'button';
     this.modeDatingBtnEl.id = 'ttm-discover-mode-dating';
-    this.modeDatingBtnEl.className = 'ttm-segmented-btn';
+    this.modeDatingBtnEl.className = 'ttm-segmented-btn is-active';
     this.modeDatingBtnEl.textContent = t('discover.modeDating');
     this.modeDatingBtnEl.addEventListener('click', () => {
       this.setDiscoverMode('dating');
@@ -383,7 +373,7 @@ export class DatingPanel {
     this.modePeopleBtnEl = document.createElement('button');
     this.modePeopleBtnEl.type = 'button';
     this.modePeopleBtnEl.id = 'ttm-discover-mode-people';
-    this.modePeopleBtnEl.className = 'ttm-segmented-btn is-active';
+    this.modePeopleBtnEl.className = 'ttm-segmented-btn';
     this.modePeopleBtnEl.textContent = t('discover.modePeople');
     this.modePeopleBtnEl.addEventListener('click', () => {
       this.setDiscoverMode('people');
@@ -1957,10 +1947,9 @@ export class DatingPanel {
     this.activeUid = null;
     this.selfDisplayName = '';
     this.subViewMode = 'discover';
-    this.discoverMode = 'people';
-    this.hasManualDiscoverModeChoice = false;
-    this.modeDatingBtnEl?.classList.remove('is-active');
-    this.modePeopleBtnEl?.classList.add('is-active');
+    this.discoverMode = 'dating';
+    this.modeDatingBtnEl?.classList.add('is-active');
+    this.modePeopleBtnEl?.classList.remove('is-active');
     this.currentProfile = null;
     this.currentRenderedCandidateUid = null;
     this.queue = [];
@@ -2049,17 +2038,11 @@ export class DatingPanel {
     if (!session.talk2tmId) return;
     const targetUid = session.userId;
     if (this.activeUid !== targetUid) {
-      const preservedManualChoice = this.hasManualDiscoverModeChoice;
       const preservedMode = this.discoverMode;
       this.reset();
       this.activeUid = targetUid;
       this.nameInput.value = session.displayName || '';
-      if (preservedManualChoice) {
-        this.hasManualDiscoverModeChoice = true;
-        this.discoverMode = preservedMode;
-      } else {
-        this.discoverMode = resolveInitialDiscoverMode(loadSavedDatingProfile(targetUid));
-      }
+      this.discoverMode = preservedMode;
       this.modeDatingBtnEl?.classList.toggle('is-active', this.discoverMode === 'dating');
       this.modePeopleBtnEl?.classList.toggle('is-active', this.discoverMode === 'people');
     }
@@ -2112,21 +2095,11 @@ export class DatingPanel {
         await savePendingPhotoUpload(reconciled.record).catch(() => {});
       }
 
+      this.isEditingProfile = false;
       if (!this.currentProfile) {
-        this.isEditingProfile = true;
         this.populateProfileFormFromSession(session);
       } else {
-        this.isEditingProfile = false;
         this.populateProfileFormFromExisting(this.currentProfile);
-      }
-      if (!this.hasManualDiscoverModeChoice && this.subViewMode === 'discover') {
-        const resolvedMode = resolveInitialDiscoverMode(this.currentProfile);
-        if (this.discoverMode !== resolvedMode) {
-          this.discoverMode = resolvedMode;
-          this.modeDatingBtnEl?.classList.toggle('is-active', resolvedMode === 'dating');
-          this.modePeopleBtnEl?.classList.toggle('is-active', resolvedMode === 'people');
-          this.callbacks.onDiscoverModeChange?.(resolvedMode);
-        }
       }
       this.callbacks.onSelfPhotoChanged?.(targetUid, this.resolveSelfAvatarPhotoUrl());
       if (!this.celebratingMatch && !this.isEditingProfile && this.activeUid) {
@@ -2219,13 +2192,12 @@ export class DatingPanel {
     this.render();
   }
 
-  public openProfileEditor(): void {
-    this.hasManualDiscoverModeChoice = true;
+  public openProfileEditor(options?: { promptMessage?: string }): void {
     this.discoverMode = 'dating';
     this.modeDatingBtnEl?.classList.add('is-active');
     this.modePeopleBtnEl?.classList.remove('is-active');
     this.isEditingProfile = true;
-    this.profileFeedbackEl.textContent = '';
+    this.profileFeedbackEl.textContent = options?.promptMessage || '';
     this.profileFeedbackEl.classList.remove('is-error');
     this.saveProfileBtn.classList.remove('is-dirty');
     if (this.currentProfile) {
@@ -2308,7 +2280,9 @@ export class DatingPanel {
         !res.profile.paused &&
         !res.profile.suspended
       ) {
-        void this.refreshDiscoveryInBackground();
+        if (this.queue.length === 0) {
+          void this.refreshDiscoveryInBackground();
+        }
       } else {
         this.queue = [];
         this.render();
@@ -2441,7 +2415,12 @@ export class DatingPanel {
 
   private async handleLikeCurrent(): Promise<void> {
     const candidate = this.queue[0];
-    if (!candidate || !this.callbacks.onLike) return;
+    if (!candidate) return;
+    if (!this.currentProfile) {
+      this.openProfileEditor({ promptMessage: t('dating.errProfileNotFound') });
+      return;
+    }
+    if (!this.callbacks.onLike) return;
 
     this.passBtn.disabled = true;
     this.likeBtn.disabled = true;
@@ -2797,7 +2776,7 @@ export class DatingPanel {
   public render(): void {
     const isMatchesSubView = this.subViewMode === 'matches';
     const isPeopleMode = !isMatchesSubView && this.discoverMode === 'people';
-    const showModeTabs = !isMatchesSubView && !(this.currentProfile && this.isEditingProfile);
+    const showModeTabs = !isMatchesSubView && !this.isEditingProfile;
     if (this.discoverModeTabsEl) {
       this.discoverModeTabsEl.style.display = showModeTabs ? 'grid' : 'none';
       this.modeDatingBtnEl?.classList.toggle('is-active', this.discoverMode === 'dating');
@@ -2813,7 +2792,7 @@ export class DatingPanel {
     }
     this.publicPeopleSlotEl.style.display = 'none';
 
-    const showProfileForm = !isMatchesSubView && (this.isEditingProfile || !this.currentProfile);
+    const showProfileForm = !isMatchesSubView && this.isEditingProfile;
     this.profileWrapEl.style.display = showProfileForm ? 'flex' : 'none';
     this.discoveryWrapEl.style.display = showProfileForm ? 'none' : 'flex';
 
@@ -2823,7 +2802,7 @@ export class DatingPanel {
         ? t('dating.editTitle')
         : t('dating.setupTitle');
       this.visibilityGroupEl.style.display = this.currentProfile ? 'flex' : 'none';
-      this.cancelEditBtn.style.display = this.currentProfile ? 'inline-flex' : 'none';
+      this.cancelEditBtn.style.display = 'inline-flex';
       this.renderPhotoStatusEverywhere();
       return;
     }
@@ -2841,14 +2820,14 @@ export class DatingPanel {
     this.matchesCardEl.style.display = isMatchesSubView ? 'flex' : 'none';
 
     const p = this.currentProfile;
-    if (isMatchesSubView || !p) {
+    if (isMatchesSubView) {
       this.currentRenderedCandidateUid = null;
       this.topBarEl.style.display = 'none';
       this.statusBannerEl.style.display = 'none';
       this.filtersCardEl.style.display = 'none';
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'none';
-      if (isMatchesSubView && this.celebratingMatch && this.activeUid) {
+      if (this.celebratingMatch && this.activeUid) {
         const partner = getDatingMatchPartner(this.celebratingMatch, this.activeUid);
         this.renderMatchCelebrationAvatars(this.celebratingMatch);
         this.matchBannerDescEl.textContent = t('dating.matchBannerDesc', {
@@ -2864,11 +2843,11 @@ export class DatingPanel {
     this.topBarEl.style.display = 'flex';
     this.filtersCardEl.style.display = this.showFilters ? 'flex' : 'none';
 
-    if (p.suspended) {
+    if (p?.suspended) {
       this.statusBannerEl.style.display = 'flex';
       this.statusBannerTextEl.textContent = t('dating.suspendedBanner');
       this.reactivateBtn.style.display = 'none';
-    } else if (!p.discoverable || p.paused) {
+    } else if (p && (!p.discoverable || p.paused)) {
       this.statusBannerEl.style.display = 'flex';
       this.statusBannerTextEl.textContent = t('dating.hiddenBanner');
       this.reactivateBtn.style.display = 'inline-flex';
@@ -2924,7 +2903,8 @@ export class DatingPanel {
       return;
     }
 
-    if (activeCandidate && p.discoverable && !p.paused && !p.suspended) {
+    const viewerCanBrowse = !p || (p.discoverable && !p.paused && !p.suspended);
+    if (activeCandidate && viewerCanBrowse) {
       this.emptyCardEl.style.display = 'none';
       this.stageCardEl.style.display = 'flex';
       this.currentRenderedCandidateUid = activeCandidate.uid;
@@ -3011,6 +2991,6 @@ export class DatingPanel {
     this.emptyCardEl.style.display = 'flex';
     this.emptyTitleEl.textContent = t('dating.emptyNoMatchesTitle');
     this.emptyDescEl.textContent = t('dating.emptyNoMatchesDesc');
-    this.refreshBtn.style.display = p.discoverable && !p.paused && !p.suspended ? 'inline-flex' : 'none';
+    this.refreshBtn.style.display = viewerCanBrowse ? 'inline-flex' : 'none';
   }
 }
