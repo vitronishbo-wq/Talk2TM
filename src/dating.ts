@@ -424,22 +424,78 @@ export function doesProfileMatchFilters(
   return true;
 }
 
-export function isDiscoveryCandidateBaseEligible(
+export function getDiscoveryRecycleTier(
+  candidateUid: string,
+  viewer: {
+    uid: string;
+    blockedUids?: ReadonlySet<string>;
+    evaluatedUids?: ReadonlySet<string>;
+    evaluationsByUid?: Record<string, DatingEvaluationRecord>;
+    matchedPartnerUids?: ReadonlySet<string>;
+    dayKey?: string;
+  },
+  options?: { allowRecycleEvaluated?: boolean }
+): number | null {
+  if (!candidateUid || candidateUid === viewer.uid) return null;
+  if (viewer.blockedUids?.has(candidateUid)) return null;
+  if (viewer.matchedPartnerUids?.has(candidateUid)) return null;
+
+  const rec = viewer.evaluationsByUid?.[candidateUid];
+  if (rec?.decision === 'blocked') return null;
+
+  if (!rec && !viewer.evaluatedUids?.has(candidateUid)) {
+    return 0;
+  }
+
+  const allowRecycle = options?.allowRecycleEvaluated ?? Boolean(viewer.evaluationsByUid);
+  if (!allowRecycle) {
+    return null;
+  }
+
+  if (rec) {
+    const today = viewer.dayKey || getLocalDayKey();
+    if (rec.decision === 'pass' || rec.decision === 'seen') {
+      return rec.dayKey !== today ? 1 : 2;
+    }
+    if (rec.decision === 'like') {
+      return rec.dayKey !== today ? 3 : null;
+    }
+    return null;
+  }
+
+  return 1;
+}
+
+export function isDiscoveryCandidateCollectible(
   candidate: DatingProfile,
   viewer: {
     uid: string;
     blockedUids?: ReadonlySet<string>;
     evaluatedUids?: ReadonlySet<string>;
-  }
+    evaluationsByUid?: Record<string, DatingEvaluationRecord>;
+    matchedPartnerUids?: ReadonlySet<string>;
+    dayKey?: string;
+  },
+  options?: { allowRecycleEvaluated?: boolean }
 ): boolean {
   if (!candidate || !candidate.uid || candidate.uid === viewer.uid) return false;
   if (!candidate.discoverable || candidate.paused || candidate.suspended) return false;
   if (!candidate.adultConfirmed || !Number.isInteger(candidate.age) || candidate.age < DATING_MIN_AGE) {
     return false;
   }
-  if (viewer.blockedUids?.has(candidate.uid)) return false;
-  if (viewer.evaluatedUids?.has(candidate.uid)) return false;
-  return true;
+  return getDiscoveryRecycleTier(candidate.uid, viewer, options) !== null;
+}
+
+export function isDiscoveryCandidateBaseEligible(
+  candidate: DatingProfile,
+  viewer: {
+    uid: string;
+    blockedUids?: ReadonlySet<string>;
+    evaluatedUids?: ReadonlySet<string>;
+    matchedPartnerUids?: ReadonlySet<string>;
+  }
+): boolean {
+  return isDiscoveryCandidateCollectible(candidate, viewer, { allowRecycleEvaluated: false });
 }
 
 export function isExactDiscoveryMatch(
@@ -449,21 +505,27 @@ export function isExactDiscoveryMatch(
     gender?: DatingGender;
     blockedUids?: ReadonlySet<string>;
     evaluatedUids?: ReadonlySet<string>;
+    evaluationsByUid?: Record<string, DatingEvaluationRecord>;
+    matchedPartnerUids?: ReadonlySet<string>;
+    dayKey?: string;
   },
-  filters: DatingDiscoveryFilters
+  filters: DatingDiscoveryFilters,
+  options?: { allowRecycleEvaluated?: boolean }
 ): boolean {
-  if (!isDiscoveryCandidateBaseEligible(candidate, viewer)) return false;
+  if (!isDiscoveryCandidateCollectible(candidate, viewer, options)) return false;
   if (viewer.gender) {
-    return doesProfileMatchFilters(
-      candidate,
-      {
-        uid: viewer.uid,
-        gender: viewer.gender,
-        blockedUids: viewer.blockedUids,
-        evaluatedUids: viewer.evaluatedUids,
-      },
-      filters
-    );
+    if (candidate.age < filters.minAge || candidate.age > filters.maxAge) return false;
+    if (!isGenderCompatible(viewer.gender, filters.seeking, candidate.gender, candidate.seeking)) {
+      return false;
+    }
+    if (filters.countryCode && candidate.countryCode !== filters.countryCode) {
+      return false;
+    }
+    const filterCityKey = normalizeCityKey(filters.city);
+    if (filterCityKey && candidate.cityKey !== filterCityKey) {
+      return false;
+    }
+    return true;
   }
   if (candidate.age < filters.minAge || candidate.age > filters.maxAge) return false;
   if (!seekingMatchesGender(filters.seeking, candidate.gender)) return false;
@@ -543,11 +605,15 @@ export function scoreDiscoveryCandidateWithFallback(
     intent?: DatingIntent;
     blockedUids?: ReadonlySet<string>;
     evaluatedUids?: ReadonlySet<string>;
+    evaluationsByUid?: Record<string, DatingEvaluationRecord>;
+    matchedPartnerUids?: ReadonlySet<string>;
+    dayKey?: string;
   },
-  filters: DatingDiscoveryFilters
+  filters: DatingDiscoveryFilters,
+  options?: { allowRecycleEvaluated?: boolean }
 ): number {
   const baseScore = scoreDiscoveryCandidate(candidate, viewer, filters);
-  if (isExactDiscoveryMatch(candidate, viewer, filters)) {
+  if (isExactDiscoveryMatch(candidate, viewer, filters, options)) {
     return 100_000 + baseScore;
   }
   const sameCountry =
@@ -611,12 +677,20 @@ export function rankDiscoveryCandidatesWithFallback(params: {
     intent?: DatingIntent;
     blockedUids?: ReadonlySet<string>;
     evaluatedUids?: ReadonlySet<string>;
+    evaluationsByUid?: Record<string, DatingEvaluationRecord>;
+    matchedPartnerUids?: ReadonlySet<string>;
+    dayKey?: string;
   };
   filters: DatingDiscoveryFilters;
   remainingToday: number;
+  allowRecycleEvaluated?: boolean;
 }): DatingProfile[] {
   const limitCount = Math.max(0, Math.min(DATING_DAILY_DISCOVERY_LIMIT, params.remainingToday));
   if (limitCount === 0) return [];
+
+  const recycleOpts = {
+    allowRecycleEvaluated: params.allowRecycleEvaluated ?? Boolean(params.viewer.evaluationsByUid),
+  };
 
   const eligible: DatingProfile[] = [];
   const seenUids = new Set<string>();
@@ -624,15 +698,31 @@ export function rankDiscoveryCandidatesWithFallback(params: {
   for (const candidate of params.rawCandidates) {
     if (!candidate?.uid || seenUids.has(candidate.uid)) continue;
     seenUids.add(candidate.uid);
-    if (isDiscoveryCandidateBaseEligible(candidate, params.viewer)) {
+    if (isDiscoveryCandidateCollectible(candidate, params.viewer, recycleOpts)) {
       eligible.push(candidate);
     }
   }
 
   eligible.sort((a, b) => {
+    const tierA = getDiscoveryRecycleTier(a.uid, params.viewer, recycleOpts) ?? 99;
+    const tierB = getDiscoveryRecycleTier(b.uid, params.viewer, recycleOpts) ?? 99;
+    if (tierA !== tierB) return tierA - tierB;
+
+    if (tierA > 0) {
+      const photoDiff =
+        (shouldDisplayCandidatePhoto(b) ? 1 : 0) -
+        (shouldDisplayCandidatePhoto(a) ? 1 : 0);
+      if (photoDiff !== 0) return photoDiff;
+
+      const evalAtA = params.viewer.evaluationsByUid?.[a.uid]?.createdAt || '';
+      const evalAtB = params.viewer.evaluationsByUid?.[b.uid]?.createdAt || '';
+      const evalOrder = evalAtA.localeCompare(evalAtB);
+      if (evalOrder !== 0) return evalOrder;
+    }
+
     const scoreDiff =
-      scoreDiscoveryCandidateWithFallback(b, params.viewer, params.filters) -
-      scoreDiscoveryCandidateWithFallback(a, params.viewer, params.filters);
+      scoreDiscoveryCandidateWithFallback(b, params.viewer, params.filters, recycleOpts) -
+      scoreDiscoveryCandidateWithFallback(a, params.viewer, params.filters, recycleOpts);
     if (scoreDiff !== 0) return scoreDiff;
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
@@ -758,6 +848,7 @@ export function getDailyDiscoveryQuota(
   remainingToday: number;
   dailyLimit: number;
   evaluatedUids: Set<string>;
+  evaluationsByUid: Record<string, DatingEvaluationRecord>;
 } {
   const evals = loadLocalEvaluations(uid);
   const evaluatedUids = new Set<string>();
@@ -778,6 +869,7 @@ export function getDailyDiscoveryQuota(
     remainingToday,
     dailyLimit: DATING_DAILY_DISCOVERY_LIMIT,
     evaluatedUids,
+    evaluationsByUid: evals,
   };
 }
 
@@ -1361,7 +1453,9 @@ export async function syncEvaluationsFromFirestore(uid: string): Promise<void> {
     const localMap = loadLocalEvaluations(uid);
     snap.forEach((d) => {
       const rec = d.data() as DatingEvaluationRecord;
-      if (rec?.targetUid && !localMap[rec.targetUid]) {
+      if (!rec?.targetUid) return;
+      const existing = localMap[rec.targetUid];
+      if (!existing || String(rec.createdAt || '') > String(existing.createdAt || '')) {
         localMap[rec.targetUid] = rec;
       }
     });
@@ -1400,6 +1494,7 @@ export async function discoverDatingProfiles(params: {
   viewerUid?: string;
   filters: DatingDiscoveryFilters;
   cursorUpdatedAt?: string;
+  matchedPartnerUids?: ReadonlySet<string>;
 }): Promise<DatingDiscoveryResult> {
   const { viewerProfile, filters } = params;
   const viewerUid = params.viewerUid || viewerProfile?.uid || '';
@@ -1442,6 +1537,15 @@ export async function discoverDatingProfiles(params: {
     ...loadBlockedUids(viewerUid),
     ...loadLocalBlockedUids(viewerUid),
   ]);
+  const matchedPartnerUids = new Set<string>(params.matchedPartnerUids || []);
+  for (const m of loadLocalDatingMatches(viewerUid)) {
+    if (m.participantA === viewerUid && m.participantB) {
+      matchedPartnerUids.add(m.participantB);
+    } else if (m.participantB === viewerUid && m.participantA) {
+      matchedPartnerUids.add(m.participantA);
+    }
+  }
+
   const pool: DatingProfile[] = [];
   const seenPoolUids = new Set<string>();
   const filterCityKey = normalizeCityKey(filters.city);
@@ -1454,7 +1558,11 @@ export async function discoverDatingProfiles(params: {
     intent: viewerProfile?.intent,
     blockedUids,
     evaluatedUids: refreshedQuota.evaluatedUids,
+    evaluationsByUid: refreshedQuota.evaluationsByUid,
+    matchedPartnerUids,
+    dayKey: refreshedQuota.dayKey,
   };
+  const recycleOpts = { allowRecycleEvaluated: true };
 
   let lastCursor: string | undefined;
 
@@ -1506,22 +1614,27 @@ export async function discoverDatingProfiles(params: {
 
       for (const item of pageDocs) {
         if (!item?.uid || seenPoolUids.has(item.uid)) continue;
-        if (isDiscoveryCandidateBaseEligible(item, viewerScope)) {
+        if (isDiscoveryCandidateCollectible(item, viewerScope, recycleOpts)) {
           seenPoolUids.add(item.uid);
           pool.push(item);
         }
       }
 
-      const readyCount = scope.stopWhenExactWithPhoto
+      const readyFreshCount = scope.stopWhenExactWithPhoto
         ? pool.filter(
             (item) =>
-              isExactDiscoveryMatch(item, viewerScope, filters) &&
+              getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0 &&
+              isExactDiscoveryMatch(item, viewerScope, filters, recycleOpts) &&
               shouldDisplayCandidatePhoto(item)
           ).length
-        : pool.filter((item) => shouldDisplayCandidatePhoto(item)).length;
+        : pool.filter(
+            (item) =>
+              getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0 &&
+              shouldDisplayCandidatePhoto(item)
+          ).length;
 
       if (
-        readyCount >= refreshedQuota.remainingToday ||
+        readyFreshCount >= refreshedQuota.remainingToday ||
         snap.size < DATING_FETCH_PAGE_SIZE
       ) {
         break;
@@ -1540,19 +1653,24 @@ export async function discoverDatingProfiles(params: {
     });
   }
 
-  // 2. Se filtrava cidade específica e ainda faltam sugestões, alarga para o país inteiro
-  const exactPoolCount = pool.filter((item) =>
-    isExactDiscoveryMatch(item, viewerScope, filters)
+  // 2. Se filtrava cidade específica e ainda faltam inéditos exatos, alarga para o país inteiro
+  const exactFreshPoolCount = pool.filter(
+    (item) =>
+      getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0 &&
+      isExactDiscoveryMatch(item, viewerScope, filters, recycleOpts)
   ).length;
-  if (filters.countryCode && filterCityKey && exactPoolCount < refreshedQuota.remainingToday) {
+  if (filters.countryCode && filterCityKey && exactFreshPoolCount < refreshedQuota.remainingToday) {
     await scanScope({
       countryCode: filters.countryCode,
       stopWhenExactWithPhoto: false,
     });
   }
 
-  // 3. Se ainda não existem sugestões suficientes, carrega o público disponível em toda a plataforma
-  if (pool.length < refreshedQuota.remainingToday) {
+  // 3. Se ainda faltam sugestões inéditas, carrega o público disponível em toda a plataforma (incluindo recicláveis)
+  const freshPoolCount = pool.filter(
+    (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
+  ).length;
+  if (freshPoolCount < refreshedQuota.remainingToday) {
     await scanScope({
       initialCursor: !filters.countryCode ? params.cursorUpdatedAt : undefined,
       stopWhenExactWithPhoto: false,
@@ -1564,6 +1682,7 @@ export async function discoverDatingProfiles(params: {
     viewer: viewerScope,
     filters,
     remainingToday: refreshedQuota.remainingToday,
+    allowRecycleEvaluated: true,
   });
 
   for (const item of collected) {

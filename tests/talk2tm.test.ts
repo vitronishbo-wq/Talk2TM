@@ -208,6 +208,7 @@ import {
   getDailyDiscoveryQuota,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
+  getDiscoveryRecycleTier,
   getOwnCachedPhotoUrl,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
@@ -6095,6 +6096,66 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         styleSrc.includes('height: clamp(340px, 53dvh, 470px);') &&
         styleSrc.includes('max-width: 400px;'),
       'CSS do cartão retrato deve manter proporção 3:4 em destaque imediato no mobile e coluna centrada de 400px no desktop'
+    );
+
+    // Reciclagem de perfis já vistos/passados em camadas (inéditos -> pass/seen anteriores -> pass/seen hoje -> like antigo sem match)
+    const todayRecKey = '2026-12-10';
+    const prevRecKey = '2026-12-09';
+    const evalsByUid: Record<string, import('../src/types').DatingEvaluationRecord> = {
+      cand_pass_old_b: { targetUid: 'cand_pass_old_b', decision: 'pass', createdAt: '2026-12-09T14:00:00.000Z', dayKey: prevRecKey },
+      cand_pass_old_a: { targetUid: 'cand_pass_old_a', decision: 'seen', createdAt: '2026-12-09T09:00:00.000Z', dayKey: prevRecKey },
+      cand_pass_today: { targetUid: 'cand_pass_today', decision: 'pass', createdAt: '2026-12-10T08:00:00.000Z', dayKey: todayRecKey },
+      cand_like_old: { targetUid: 'cand_like_old', decision: 'like', createdAt: '2026-12-08T10:00:00.000Z', dayKey: '2026-12-08' },
+      cand_like_today: { targetUid: 'cand_like_today', decision: 'like', createdAt: '2026-12-10T09:00:00.000Z', dayKey: todayRecKey },
+      cand_blocked_eval: { targetUid: 'cand_blocked_eval', decision: 'blocked', createdAt: '2026-12-07T10:00:00.000Z', dayKey: '2026-12-07' },
+      cand_matched_old: { targetUid: 'cand_matched_old', decision: 'pass', createdAt: '2026-12-07T10:00:00.000Z', dayKey: '2026-12-07' },
+    };
+    const recycleViewer = {
+      uid: 'viewer_recycle',
+      gender: 'man' as const,
+      countryCode: 'AO',
+      cityKey: 'luanda',
+      blockedUids: new Set<string>(),
+      evaluatedUids: new Set(Object.keys(evalsByUid)),
+      evaluationsByUid: evalsByUid,
+      matchedPartnerUids: new Set(['cand_matched_old']),
+      dayKey: todayRecKey,
+    };
+    assert(
+      getDiscoveryRecycleTier('cand_fresh', recycleViewer, { allowRecycleEvaluated: true }) === 0 &&
+        getDiscoveryRecycleTier('cand_pass_old_a', recycleViewer, { allowRecycleEvaluated: true }) === 1 &&
+        getDiscoveryRecycleTier('cand_pass_today', recycleViewer, { allowRecycleEvaluated: true }) === 2 &&
+        getDiscoveryRecycleTier('cand_like_old', recycleViewer, { allowRecycleEvaluated: true }) === 3 &&
+        getDiscoveryRecycleTier('cand_like_today', recycleViewer, { allowRecycleEvaluated: true }) === null &&
+        getDiscoveryRecycleTier('cand_blocked_eval', recycleViewer, { allowRecycleEvaluated: true }) === null &&
+        getDiscoveryRecycleTier('cand_matched_old', recycleViewer, { allowRecycleEvaluated: true }) === null,
+      'getDiscoveryRecycleTier deve classificar inéditos, pass/seen e like antigo e excluir bloqueados, matches e likes do dia'
+    );
+
+    const recycledQueue = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [
+        makeCand('cand_blocked_eval', { photoUrl: 'https://cdn.talk2tm.test/b.webp' }),
+        makeCand('cand_matched_old', { photoUrl: 'https://cdn.talk2tm.test/m.webp' }),
+        makeCand('cand_like_today', { photoUrl: 'https://cdn.talk2tm.test/lt.webp' }),
+        makeCand('cand_like_old', { photoUrl: 'https://cdn.talk2tm.test/lo.webp' }),
+        makeCand('cand_pass_today', { photoUrl: 'https://cdn.talk2tm.test/pt.webp' }),
+        makeCand('cand_pass_old_b', { photoUrl: 'https://cdn.talk2tm.test/pob.webp' }),
+        makeCand('cand_pass_old_a', { photoUrl: 'https://cdn.talk2tm.test/poa.webp' }),
+        makeCand('cand_fresh', { photoUrl: 'https://cdn.talk2tm.test/f.webp' }),
+      ],
+      viewer: recycleViewer,
+      filters: { minAge: 18, maxAge: 99, seeking: 'all', countryCode: 'AO', city: 'Luanda' },
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+      allowRecycleEvaluated: true,
+    });
+    assert(
+      recycledQueue.map((c) => c.uid).join(',') ===
+        'cand_fresh,cand_pass_old_a,cand_pass_old_b,cand_pass_today,cand_like_old',
+      `Fila reciclada deve priorizar inédito, depois pass/seen antigos (mais antigo primeiro), pass de hoje e like antigo sem match (atual: ${recycledQueue.map((c) => c.uid).join(',')})`
+    );
+    assert(
+      panelSrc.includes('if (this.inFlightLoadPromise && this.inFlightLoadUid === targetUid)'),
+      'DatingPanel.loadForSession deve coalescer chamadas concorrentes durante o desbloqueio'
     );
   });
 

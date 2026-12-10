@@ -3435,17 +3435,32 @@ export class Talk2TMApp {
       profile?.seeking || 'all',
       profile?.countryCode || ''
     );
+    const rawMatches = this.hubDatingMatches.length > 0 ? this.hubDatingMatches : loadLocalDatingMatches(uid);
+    const matchedPartnerUids = this.collectMatchedPartnerUids(uid, rawMatches);
     let discovery: DatingDiscoveryResult | null = null;
     if (!profile?.suspended) {
       discovery = await discoverDatingProfiles({
         viewerUid: uid,
         viewerProfile: profile,
         filters,
+        matchedPartnerUids,
       });
     }
-    const rawMatches = this.hubDatingMatches.length > 0 ? this.hubDatingMatches : loadLocalDatingMatches(uid);
     const matches = this.filterUnblockedDatingMatches(rawMatches, uid);
     return { profile, filters, discovery, matches, pendingPhotoUpload, storageHealth };
+  }
+
+  private collectMatchedPartnerUids(uid: string, sourceMatches: DatingMatch[]): Set<string> {
+    const out = new Set<string>();
+    const combined = [...sourceMatches, ...loadLocalDatingMatches(uid)];
+    for (const m of combined) {
+      if (m.participantA === uid && m.participantB) {
+        out.add(m.participantB);
+      } else if (m.participantB === uid && m.participantA) {
+        out.add(m.participantA);
+      }
+    }
+    return out;
   }
 
   private async handleSaveDatingProfile(
@@ -3564,11 +3579,13 @@ export class Talk2TMApp {
     const profile = loadSavedDatingProfile(uid) ?? (await getOwnDatingProfile(uid));
     const cleanFilters = validateDatingFilters(filters, profile?.countryCode || '');
     saveLocalDatingFilters(uid, cleanFilters);
+    const matchedPartnerUids = this.collectMatchedPartnerUids(uid, this.hubDatingMatches);
     return await discoverDatingProfiles({
       viewerUid: uid,
       viewerProfile: profile,
       filters: cleanFilters,
       cursorUpdatedAt,
+      matchedPartnerUids,
     });
   }
 

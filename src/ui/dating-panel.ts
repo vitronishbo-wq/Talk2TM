@@ -185,6 +185,8 @@ export class DatingPanel {
   private photoJustSentKb: number | null = null;
   private isPhotoProcessing = false;
   private activeDiscoveryRequestId = 0;
+  private inFlightLoadUid: string | null = null;
+  private inFlightLoadPromise: Promise<void> | null = null;
 
   // Discover mode switch & isolated Public People slot
   private discoverModeTabsEl!: HTMLElement;
@@ -1993,6 +1995,8 @@ export class DatingPanel {
     this.photoJustSentKb = null;
     this.isPhotoProcessing = false;
     this.activeDiscoveryRequestId++;
+    this.inFlightLoadUid = null;
+    this.inFlightLoadPromise = null;
     this.filtersToggleBtn?.classList.remove('is-active');
     this.filtersCardEl.style.display = 'none';
     this.discoveryFeedbackEl.textContent = '';
@@ -2037,6 +2041,10 @@ export class DatingPanel {
   public async loadForSession(session: UserSession): Promise<void> {
     if (!session.talk2tmId) return;
     const targetUid = session.userId;
+    if (this.inFlightLoadPromise && this.inFlightLoadUid === targetUid) {
+      return this.inFlightLoadPromise;
+    }
+
     if (this.activeUid !== targetUid) {
       const preservedMode = this.discoverMode;
       this.reset();
@@ -2049,87 +2057,102 @@ export class DatingPanel {
     this.selfDisplayName = session.displayName || '';
 
     if (!this.callbacks.onLoadWorkspace) return;
+    const reqId = ++this.activeDiscoveryRequestId;
     this.isLoading = true;
     this.lastError = '';
     this.render();
 
-    try {
-      const workspace = await this.callbacks.onLoadWorkspace();
-      if (this.activeUid !== targetUid) return;
+    const loadTask = (async () => {
+      try {
+        const workspace = await this.callbacks.onLoadWorkspace!();
+        if (this.activeUid !== targetUid || this.activeDiscoveryRequestId !== reqId) return;
 
-      this.currentProfile = workspace.profile;
-      this.currentFilters = workspace.filters;
-      this.syncFiltersToInputs();
-      if (workspace.matches) {
-        this.matches = workspace.matches;
-      }
-      if (workspace.discovery) {
-        this.applyDiscoveryResult(workspace.discovery);
-      } else {
-        this.queue = [];
-      }
+        this.currentProfile = workspace.profile;
+        this.currentFilters = workspace.filters;
+        this.syncFiltersToInputs();
+        if (workspace.matches) {
+          this.matches = workspace.matches;
+        }
+        if (workspace.discovery) {
+          this.applyDiscoveryResult(workspace.discovery);
+        } else {
+          this.queue = [];
+        }
 
-      const persistedUpload =
-        workspace.pendingPhotoUpload !== undefined
-          ? workspace.pendingPhotoUpload
-          : await getPendingPhotoUpload(targetUid).catch(() => null);
+        const persistedUpload =
+          workspace.pendingPhotoUpload !== undefined
+            ? workspace.pendingPhotoUpload
+            : await getPendingPhotoUpload(targetUid).catch(() => null);
 
-      this.storageHealth =
-        workspace.storageHealth !== undefined
-          ? workspace.storageHealth
-          : await this.probeStorage(true);
-      if (this.activeUid !== targetUid) return;
+        this.storageHealth =
+          workspace.storageHealth !== undefined
+            ? workspace.storageHealth
+            : await this.probeStorage(true);
+        if (this.activeUid !== targetUid || this.activeDiscoveryRequestId !== reqId) return;
 
-      const reconciled = reconcilePendingPhotoOnSessionStart({
-        record: persistedUpload && persistedUpload.uid === targetUid ? persistedUpload : null,
-        currentProfile: this.currentProfile,
-        storageHealth: this.storageHealth,
-      });
-
-      this.stagedPhotoRecord = reconciled.record;
-      this.showPendingPhotoBannerInDiscover = reconciled.showBannerInDiscover;
-
-      if (reconciled.action === 'clear_invalid') {
-        await clearPendingPhotoUpload(targetUid).catch(() => {});
-      } else if (reconciled.action === 'update' && reconciled.record) {
-        await savePendingPhotoUpload(reconciled.record).catch(() => {});
-      }
-
-      this.isEditingProfile = false;
-      if (!this.currentProfile) {
-        this.populateProfileFormFromSession(session);
-      } else {
-        this.populateProfileFormFromExisting(this.currentProfile);
-      }
-      this.callbacks.onSelfPhotoChanged?.(targetUid, this.resolveSelfAvatarPhotoUrl());
-      if (!this.celebratingMatch && !this.isEditingProfile && this.activeUid) {
-        const active = filterActiveDatingMatches(this.matches, this.activeUid);
-        const unseen = active.find((m) => {
-          const isSeen = m.participantA === this.activeUid ? m.seenByA : m.seenByB;
-          return !isSeen && !this.autoCelebratedMatchIds.has(m.matchId);
+        const reconciled = reconcilePendingPhotoOnSessionStart({
+          record: persistedUpload && persistedUpload.uid === targetUid ? persistedUpload : null,
+          currentProfile: this.currentProfile,
+          storageHealth: this.storageHealth,
         });
-        if (unseen) {
-          this.celebratingMatch = unseen;
-          this.autoCelebratedMatchIds.add(unseen.matchId);
+
+        this.stagedPhotoRecord = reconciled.record;
+        this.showPendingPhotoBannerInDiscover = reconciled.showBannerInDiscover;
+
+        if (reconciled.action === 'clear_invalid') {
+          await clearPendingPhotoUpload(targetUid).catch(() => {});
+        } else if (reconciled.action === 'update' && reconciled.record) {
+          await savePendingPhotoUpload(reconciled.record).catch(() => {});
+        }
+
+        this.isEditingProfile = false;
+        if (!this.currentProfile) {
+          this.populateProfileFormFromSession(session);
+        } else {
+          this.populateProfileFormFromExisting(this.currentProfile);
+        }
+        this.callbacks.onSelfPhotoChanged?.(targetUid, this.resolveSelfAvatarPhotoUrl());
+        if (!this.celebratingMatch && !this.isEditingProfile && this.activeUid) {
+          const active = filterActiveDatingMatches(this.matches, this.activeUid);
+          const unseen = active.find((m) => {
+            const isSeen = m.participantA === this.activeUid ? m.seenByA : m.seenByB;
+            return !isSeen && !this.autoCelebratedMatchIds.has(m.matchId);
+          });
+          if (unseen) {
+            this.celebratingMatch = unseen;
+            this.autoCelebratedMatchIds.add(unseen.matchId);
+          }
+        }
+
+        // Retoma automaticamente apenas se Storage estiver disponível e não excedido limite de tentativas
+        if (
+          reconciled.shouldAutoRetry &&
+          this.currentProfile &&
+          this.stagedPhotoRecord &&
+          this.stagedPhotoRecord.status === 'pending' &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          void this.startBackgroundPhotoUpload(targetUid);
+        }
+      } catch (err: any) {
+        if (this.activeUid === targetUid && this.activeDiscoveryRequestId === reqId) {
+          this.lastError = err?.message || t('app.unexpectedError');
+        }
+      } finally {
+        if (this.inFlightLoadPromise === loadTask) {
+          this.inFlightLoadPromise = null;
+          this.inFlightLoadUid = null;
+        }
+        if (this.activeUid === targetUid && this.activeDiscoveryRequestId === reqId) {
+          this.isLoading = false;
+          this.render();
         }
       }
+    })();
 
-      // Retoma automaticamente apenas se Storage estiver disponível e não excedido limite de tentativas
-      if (
-        reconciled.shouldAutoRetry &&
-        this.currentProfile &&
-        this.stagedPhotoRecord &&
-        this.stagedPhotoRecord.status === 'pending' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false)
-      ) {
-        void this.startBackgroundPhotoUpload(targetUid);
-      }
-    } catch (err: any) {
-      this.lastError = err?.message || t('app.unexpectedError');
-    } finally {
-      this.isLoading = false;
-      this.render();
-    }
+    this.inFlightLoadUid = targetUid;
+    this.inFlightLoadPromise = loadTask;
+    return loadTask;
   }
 
   private populateProfileFormFromSession(session: UserSession): void {
