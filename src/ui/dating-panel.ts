@@ -6,6 +6,7 @@ import {
   DATING_DAILY_DISCOVERY_LIMIT,
   DATING_MAX_AGE,
   DATING_MIN_AGE,
+  doesCandidateMatchActiveFilters,
   filterActiveDatingMatches,
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
@@ -237,6 +238,7 @@ export class DatingPanel {
   private candidateHeroFallbackEl!: HTMLElement;
   private candidateHeroMedallionEl!: HTMLElement;
   private candidateHeroTagEl!: HTMLElement;
+  private candidateFallbackBadgeEl!: HTMLSpanElement;
   private cardShareBtnEl!: HTMLButtonElement;
   private candidateNameAgeEl!: HTMLElement;
   private candidateNameTextEl!: HTMLSpanElement;
@@ -697,9 +699,14 @@ export class DatingPanel {
     heroScrimEl.appendChild(this.candidateNameAgeEl);
     heroScrimEl.appendChild(heroMetaRow);
 
+    this.candidateFallbackBadgeEl = document.createElement('span');
+    this.candidateFallbackBadgeEl.className = 'ttm-dating-fallback-badge';
+    this.candidateFallbackBadgeEl.style.display = 'none';
+
     heroMediaEl.appendChild(this.candidateHeroFallbackEl);
     heroMediaEl.appendChild(this.candidateHeroBlurEl);
     heroMediaEl.appendChild(this.candidatePhotoEl);
+    heroMediaEl.appendChild(this.candidateFallbackBadgeEl);
     heroMediaEl.appendChild(this.cardShareBtnEl);
     heroMediaEl.appendChild(heroScrimEl);
 
@@ -1245,6 +1252,8 @@ export class DatingPanel {
     this.likeBtn.title = t('dating.likeBtn');
     this.cardShareBtnEl.setAttribute('aria-label', t('dating.shareInviteAria'));
     this.cardShareBtnEl.title = t('dating.shareInviteAria');
+    this.candidateFallbackBadgeEl.textContent = t('dating.fallbackBadge');
+    this.candidateFallbackBadgeEl.title = t('dating.fallbackBadgeTitle');
     this.candidateHeroTagEl.textContent = t('dating.textProfileTag');
     this.matchesHintEl.textContent = t('dating.matchesHint');
     this.candidateReportBtn.textContent = t('dating.reportBtn');
@@ -3074,6 +3083,14 @@ export class DatingPanel {
       this.candidateIntentEl.textContent = this.formatIntentLabel(activeCandidate.intent);
       this.candidateBioEl.textContent = activeCandidate.bio;
       this.candidateBioEl.title = activeCandidate.bio;
+      const isExactFilterMatch = doesCandidateMatchActiveFilters(
+        activeCandidate,
+        p?.gender,
+        this.currentFilters
+      );
+      this.candidateFallbackBadgeEl.textContent = t('dating.fallbackBadge');
+      this.candidateFallbackBadgeEl.title = t('dating.fallbackBadgeTitle');
+      this.candidateFallbackBadgeEl.style.display = isExactFilterMatch ? 'none' : 'inline-flex';
       const isCandidateBlockConfirming = this.pendingBlockCandidateUid === activeCandidate.uid;
       this.candidateReportBtn.textContent = t('dating.reportBtn');
       this.candidateBlockBtn.textContent = isCandidateBlockConfirming

@@ -72,11 +72,13 @@ const SIGNUP_GUARD_KEY = 'talk2tm_signup_guard_v1';
 // Estruturas em memória para proteção imediata no cliente (inclusive durante execução de testes unitários)
 const messageTimestampsByUid = new Map<string, number[]>();
 const lastMessageByUid = new Map<string, { text: string; ts: number }>();
+const safetyMemoryStorageFallback = new Map<string, string>();
 let signupAttemptsMemory: number[] = [];
 
 export function clearSafetyMemoryForTests(): void {
   messageTimestampsByUid.clear();
   lastMessageByUid.clear();
+  safetyMemoryStorageFallback.clear();
   signupAttemptsMemory = [];
   try {
     if (typeof localStorage !== 'undefined') {
@@ -89,17 +91,21 @@ export function clearSafetyMemoryForTests(): void {
 
 function readStorage(key: string): string | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    return localStorage.getItem(key);
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(key);
+    }
   } catch {
-    return null;
+    // fallback em memória abaixo
   }
+  return safetyMemoryStorageFallback.get(key) ?? null;
 }
 
 function writeStorage(key: string, value: string): void {
+  safetyMemoryStorageFallback.set(key, value);
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, value);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
   } catch {
     // quota ou SSR
   }

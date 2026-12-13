@@ -498,6 +498,30 @@ export function isDiscoveryCandidateBaseEligible(
   return isDiscoveryCandidateCollectible(candidate, viewer, { allowRecycleEvaluated: false });
 }
 
+export function doesCandidateMatchActiveFilters(
+  candidate: DatingProfile,
+  viewerGender: DatingGender | undefined,
+  filters: DatingDiscoveryFilters
+): boolean {
+  if (!candidate) return false;
+  if (candidate.age < filters.minAge || candidate.age > filters.maxAge) return false;
+  if (viewerGender) {
+    if (!isGenderCompatible(viewerGender, filters.seeking, candidate.gender, candidate.seeking)) {
+      return false;
+    }
+  } else if (!seekingMatchesGender(filters.seeking, candidate.gender)) {
+    return false;
+  }
+  if (filters.countryCode && candidate.countryCode !== filters.countryCode) {
+    return false;
+  }
+  const filterCityKey = normalizeCityKey(filters.city);
+  if (filterCityKey && candidate.cityKey !== filterCityKey) {
+    return false;
+  }
+  return true;
+}
+
 export function isExactDiscoveryMatch(
   candidate: DatingProfile,
   viewer: {
@@ -513,26 +537,7 @@ export function isExactDiscoveryMatch(
   options?: { allowRecycleEvaluated?: boolean }
 ): boolean {
   if (!isDiscoveryCandidateCollectible(candidate, viewer, options)) return false;
-  if (viewer.gender) {
-    if (candidate.age < filters.minAge || candidate.age > filters.maxAge) return false;
-    if (!isGenderCompatible(viewer.gender, filters.seeking, candidate.gender, candidate.seeking)) {
-      return false;
-    }
-    if (filters.countryCode && candidate.countryCode !== filters.countryCode) {
-      return false;
-    }
-    const filterCityKey = normalizeCityKey(filters.city);
-    if (filterCityKey && candidate.cityKey !== filterCityKey) {
-      return false;
-    }
-    return true;
-  }
-  if (candidate.age < filters.minAge || candidate.age > filters.maxAge) return false;
-  if (!seekingMatchesGender(filters.seeking, candidate.gender)) return false;
-  if (filters.countryCode && candidate.countryCode !== filters.countryCode) return false;
-  const filterCityKey = normalizeCityKey(filters.city);
-  if (filterCityKey && candidate.cityKey !== filterCityKey) return false;
-  return true;
+  return doesCandidateMatchActiveFilters(candidate, viewer.gender, filters);
 }
 
 export function scoreDiscoveryCandidate(
@@ -614,16 +619,40 @@ export function scoreDiscoveryCandidateWithFallback(
 ): number {
   const baseScore = scoreDiscoveryCandidate(candidate, viewer, filters);
   if (isExactDiscoveryMatch(candidate, viewer, filters, options)) {
-    return 100_000 + baseScore;
+    return 1_000_000 + baseScore;
   }
-  const sameCountry =
-    (filters.countryCode && candidate.countryCode === filters.countryCode) ||
-    (viewer.countryCode && candidate.countryCode === viewer.countryCode);
-  const matchesFilterSeeking = seekingMatchesGender(filters.seeking, candidate.gender);
-  if (sameCountry || matchesFilterSeeking) {
-    return 30_000 + baseScore;
+
+  let proximityScore = 0;
+  if (filters.countryCode && candidate.countryCode === filters.countryCode) {
+    proximityScore += 16_000;
+  } else if (viewer.countryCode && candidate.countryCode === viewer.countryCode) {
+    proximityScore += 12_000;
   }
-  return baseScore;
+
+  const filterCityKey = normalizeCityKey(filters.city);
+  if (filterCityKey && candidate.cityKey === filterCityKey) {
+    proximityScore += 8_000;
+  } else if (viewer.cityKey && candidate.cityKey === viewer.cityKey) {
+    proximityScore += 4_000;
+  }
+
+  if (filters.seeking === 'all' || seekingMatchesGender(filters.seeking, candidate.gender)) {
+    proximityScore += 14_000;
+  }
+  if (viewer.gender && seekingMatchesGender(candidate.seeking, viewer.gender)) {
+    proximityScore += 4_000;
+  }
+
+  const minAge = Number.isFinite(filters.minAge) ? filters.minAge : DATING_MIN_AGE;
+  const maxAge = Number.isFinite(filters.maxAge) ? filters.maxAge : DATING_MAX_AGE;
+  if (candidate.age >= minAge && candidate.age <= maxAge) {
+    proximityScore += 4_000;
+  } else {
+    const ageDistance = candidate.age < minAge ? minAge - candidate.age : candidate.age - maxAge;
+    proximityScore += Math.max(0, 2_500 - ageDistance * 80);
+  }
+
+  return proximityScore + baseScore;
 }
 
 export function filterAndLimitDiscoveryCandidates(params: {
@@ -708,11 +737,22 @@ export function rankDiscoveryCandidatesWithFallback(params: {
     const tierB = getDiscoveryRecycleTier(b.uid, params.viewer, recycleOpts) ?? 99;
     if (tierA !== tierB) return tierA - tierB;
 
+    const exactA = isExactDiscoveryMatch(a, params.viewer, params.filters, recycleOpts) ? 0 : 1;
+    const exactB = isExactDiscoveryMatch(b, params.viewer, params.filters, recycleOpts) ? 0 : 1;
+    if (exactA !== exactB) return exactA - exactB;
+
     if (tierA > 0) {
       const photoDiff =
         (shouldDisplayCandidatePhoto(b) ? 1 : 0) -
         (shouldDisplayCandidatePhoto(a) ? 1 : 0);
       if (photoDiff !== 0) return photoDiff;
+
+      if (exactA === 1) {
+        const scoreDiff =
+          scoreDiscoveryCandidateWithFallback(b, params.viewer, params.filters, recycleOpts) -
+          scoreDiscoveryCandidateWithFallback(a, params.viewer, params.filters, recycleOpts);
+        if (scoreDiff !== 0) return scoreDiff;
+      }
 
       const evalAtA = params.viewer.evaluationsByUid?.[a.uid]?.createdAt || '';
       const evalAtB = params.viewer.evaluationsByUid?.[b.uid]?.createdAt || '';
@@ -1489,14 +1529,27 @@ export async function recordDatingEvaluation(
   return record;
 }
 
+export interface DiscoverDatingScopePageParams {
+  countryCode?: string;
+  cityKey?: string;
+  cursorUpdatedAt?: string;
+  pageSize: number;
+}
+
+export interface DiscoverDatingDeps {
+  fetchScopePage?: (params: DiscoverDatingScopePageParams) => Promise<DatingProfile[]>;
+  skipEvaluationSync?: boolean;
+}
+
 export async function discoverDatingProfiles(params: {
   viewerProfile?: DatingProfile | null;
   viewerUid?: string;
   filters: DatingDiscoveryFilters;
   cursorUpdatedAt?: string;
   matchedPartnerUids?: ReadonlySet<string>;
+  deps?: DiscoverDatingDeps;
 }): Promise<DatingDiscoveryResult> {
-  const { viewerProfile, filters } = params;
+  const { viewerProfile, filters, deps } = params;
   const viewerUid = params.viewerUid || viewerProfile?.uid || '';
   if (!viewerUid) {
     throw new Error(t('dating.errProfileNotFound'));
@@ -1514,14 +1567,61 @@ export async function discoverDatingProfiles(params: {
     };
   }
 
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== viewerUid) {
-    throw new Error(t('err.firebaseUnavailable'));
+  let fetchScopePage: (scopeParams: DiscoverDatingScopePageParams) => Promise<DatingProfile[]>;
+  if (deps?.fetchScopePage) {
+    fetchScopePage = deps.fetchScopePage;
+  } else {
+    await initFirebase();
+    const db = getFirebaseDB();
+    const auth = getFirebaseAuth();
+    if (!db || !auth?.currentUser || auth.currentUser.uid !== viewerUid) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+
+    if (!deps?.skipEvaluationSync) {
+      await syncEvaluationsFromFirestore(viewerUid);
+    }
+
+    fetchScopePage = async (scopeParams) => {
+      const constraints: QueryConstraint[] = [
+        where('discoverable', '==', true),
+        where('paused', '==', false),
+        where('suspended', '==', false),
+        where('adultConfirmed', '==', true),
+      ];
+
+      if (scopeParams.countryCode) {
+        constraints.push(where('countryCode', '==', scopeParams.countryCode));
+        if (scopeParams.cityKey) {
+          constraints.push(where('cityKey', '==', scopeParams.cityKey));
+        }
+      }
+
+      constraints.push(orderBy('updatedAt', 'desc'));
+      if (scopeParams.cursorUpdatedAt) {
+        constraints.push(startAfter(scopeParams.cursorUpdatedAt));
+      }
+      constraints.push(limit(scopeParams.pageSize));
+
+      let snap;
+      try {
+        snap = await getDocs(query(collection(db, 'datingProfiles'), ...constraints));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'datingProfiles');
+      }
+
+      if (snap.empty) {
+        return [];
+      }
+
+      const pageDocs: DatingProfile[] = [];
+      snap.forEach((docSnap) => {
+        pageDocs.push(docSnap.data() as DatingProfile);
+      });
+      return pageDocs;
+    };
   }
 
-  await syncEvaluationsFromFirestore(viewerUid);
   const refreshedQuota = getDailyDiscoveryQuota(viewerUid);
   if (refreshedQuota.remainingToday <= 0) {
     return {
@@ -1571,45 +1671,23 @@ export async function discoverDatingProfiles(params: {
     cityKey?: string;
     initialCursor?: string;
     stopWhenExactWithPhoto: boolean;
+    maxPages?: number;
   }): Promise<void> => {
     let stageCursor = scope.initialCursor;
-    for (let page = 0; page < DATING_MAX_PAGES_PER_DISCOVERY; page++) {
-      const constraints: QueryConstraint[] = [
-        where('discoverable', '==', true),
-        where('paused', '==', false),
-        where('suspended', '==', false),
-        where('adultConfirmed', '==', true),
-      ];
+    const maxPages = scope.maxPages ?? DATING_MAX_PAGES_PER_DISCOVERY;
+    for (let page = 0; page < maxPages; page++) {
+      const pageDocs = await fetchScopePage({
+        countryCode: scope.countryCode,
+        cityKey: scope.cityKey,
+        cursorUpdatedAt: stageCursor,
+        pageSize: DATING_FETCH_PAGE_SIZE,
+      });
 
-      if (scope.countryCode) {
-        constraints.push(where('countryCode', '==', scope.countryCode));
-        if (scope.cityKey) {
-          constraints.push(where('cityKey', '==', scope.cityKey));
-        }
-      }
-
-      constraints.push(orderBy('updatedAt', 'desc'));
-      if (stageCursor) {
-        constraints.push(startAfter(stageCursor));
-      }
-      constraints.push(limit(DATING_FETCH_PAGE_SIZE));
-
-      let snap;
-      try {
-        snap = await getDocs(query(collection(db, 'datingProfiles'), ...constraints));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'datingProfiles');
-      }
-
-      if (snap.empty) {
+      if (pageDocs.length === 0) {
         stageCursor = undefined;
         break;
       }
 
-      const pageDocs: DatingProfile[] = [];
-      snap.forEach((docSnap) => {
-        pageDocs.push(docSnap.data() as DatingProfile);
-      });
       stageCursor = pageDocs[pageDocs.length - 1]?.updatedAt;
 
       for (const item of pageDocs) {
@@ -1635,7 +1713,7 @@ export async function discoverDatingProfiles(params: {
 
       if (
         readyFreshCount >= refreshedQuota.remainingToday ||
-        snap.size < DATING_FETCH_PAGE_SIZE
+        pageDocs.length < DATING_FETCH_PAGE_SIZE
       ) {
         break;
       }
@@ -1650,23 +1728,23 @@ export async function discoverDatingProfiles(params: {
       cityKey: filterCityKey || undefined,
       initialCursor: params.cursorUpdatedAt,
       stopWhenExactWithPhoto: true,
+      maxPages: DATING_MAX_PAGES_PER_DISCOVERY,
     });
   }
 
-  // 2. Se filtrava cidade específica e ainda faltam inéditos exatos, alarga para o país inteiro
-  const exactFreshPoolCount = pool.filter(
-    (item) =>
-      getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0 &&
-      isExactDiscoveryMatch(item, viewerScope, filters, recycleOpts)
+  // 2. Se filtrava cidade específica e ainda faltam inéditos na fila, alarga para o país inteiro (máx. 2 páginas)
+  const freshAfterStage1Count = pool.filter(
+    (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
   ).length;
-  if (filters.countryCode && filterCityKey && exactFreshPoolCount < refreshedQuota.remainingToday) {
+  if (filters.countryCode && filterCityKey && freshAfterStage1Count < refreshedQuota.remainingToday) {
     await scanScope({
       countryCode: filters.countryCode,
       stopWhenExactWithPhoto: false,
+      maxPages: 2,
     });
   }
 
-  // 3. Se ainda faltam sugestões inéditas, carrega o público disponível em toda a plataforma (incluindo recicláveis)
+  // 3. Se ainda faltam sugestões inéditas, alarga para toda a plataforma mantendo orçamento mínimo de leituras
   const freshPoolCount = pool.filter(
     (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
   ).length;
@@ -1674,6 +1752,7 @@ export async function discoverDatingProfiles(params: {
     await scanScope({
       initialCursor: !filters.countryCode ? params.cursorUpdatedAt : undefined,
       stopWhenExactWithPhoto: false,
+      maxPages: !filters.countryCode ? DATING_MAX_PAGES_PER_DISCOVERY : 2,
     });
   }
 

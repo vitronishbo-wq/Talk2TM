@@ -192,6 +192,7 @@ import {
   type SupportedLocale,
 } from '../src/i18n';
 import { en } from '../src/i18n/locales/en';
+import { pt } from '../src/i18n/locales/pt';
 import {
   DATING_BIO_MAX_LENGTH,
   DATING_DAILY_DISCOVERY_LIMIT,
@@ -202,6 +203,8 @@ import {
   cacheCandidatePhotoUrl,
   clearDatingMemoryFallbackForTests,
   clearDatingRuntimeStateForTests,
+  discoverDatingProfiles,
+  doesCandidateMatchActiveFilters,
   doesProfileMatchFilters,
   filterActiveDatingMatches,
   filterAndLimitDiscoveryCandidates,
@@ -214,6 +217,7 @@ import {
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   isActiveDatingProfile,
+  isExactDiscoveryMatch,
   isGenderCompatible,
   loadLocalDatingMatches,
   loadSavedDatingFilters,
@@ -6411,6 +6415,287 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   const mediaRes = await runMediaEnginePhase1Tests();
   passed += mediaRes.passed;
   total += mediaRes.total;
+
+  // 105. Discover com Prioridade de Compatibilidade + Fallback de Descoberta (Zero Feed Vazio + Orçamento Mínimo)
+  await checkAsync('Discover Prioridade 1 (exatos) + Prioridade 2 (fallback ordenado por proximidade), badge discreto e orçamento mínimo', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearSafetyMemoryForTests();
+
+    const makeProfile = (
+      uid: string,
+      overrides: Partial<import('../src/types').DatingProfile> = {}
+    ): import('../src/types').DatingProfile => ({
+      uid,
+      talk2tmId: `TM-${uid}`,
+      displayName: `User ${uid}`,
+      age: 26,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      bio: 'Perfil ativo de teste para descoberta inteligente.',
+      intent: 'meet_people',
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-12-01T10:00:00.000Z',
+      termsVersion: '2026-11',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:00:00.000Z',
+      ...overrides,
+    });
+
+    const viewerProfile = makeProfile('viewer_prio', {
+      gender: 'man',
+      seeking: 'women',
+      age: 28,
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+    });
+
+    const strictFilters = {
+      minAge: 23,
+      maxAge: 30,
+      seeking: 'women' as const,
+      countryCode: 'AO',
+      city: 'Luanda',
+    };
+
+    const exactNoPhoto = makeProfile('exact_match_no_photo', {
+      age: 25,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      photoUrl: null,
+    });
+    const fallbackCloseCityAge = makeProfile('fb_close_city_age', {
+      age: 31, // 1 ano fora do filtro etário, mesmo país/cidade/género
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      photoUrl: 'https://cdn.talk2tm.test/fb1.webp',
+    });
+    const fallbackSameCountry = makeProfile('fb_same_country', {
+      age: 34,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Benguela',
+      cityKey: 'benguela',
+      photoUrl: 'https://cdn.talk2tm.test/fb2.webp',
+    });
+    const fallbackGlobalGenderMatch = makeProfile('fb_global_gender', {
+      age: 27,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'PT',
+      city: 'Lisboa',
+      cityKey: 'lisboa',
+      photoUrl: 'https://cdn.talk2tm.test/fb3.webp',
+    });
+    const fallbackFarGlobal = makeProfile('fb_far_global', {
+      age: 48,
+      gender: 'man',
+      seeking: 'women',
+      countryCode: 'BR',
+      city: 'Recife',
+      cityKey: 'recife',
+      photoUrl: null,
+    });
+    const ineligiblePaused = makeProfile('excluded_paused', { paused: true });
+    const ineligibleHidden = makeProfile('excluded_hidden', { discoverable: false });
+    const ineligibleSuspended = makeProfile('excluded_suspended', { suspended: true });
+    const ineligibleUnderage = makeProfile('excluded_underage', { adultConfirmed: false, age: 17 });
+    const ineligibleBlocked = makeProfile('excluded_blocked', {
+      photoUrl: 'https://cdn.talk2tm.test/blocked.webp',
+    });
+
+    assert(
+      doesCandidateMatchActiveFilters(exactNoPhoto, viewerProfile.gender, strictFilters) === true &&
+        doesCandidateMatchActiveFilters(fallbackCloseCityAge, viewerProfile.gender, strictFilters) === false &&
+        doesCandidateMatchActiveFilters(fallbackSameCountry, viewerProfile.gender, strictFilters) === false &&
+        doesCandidateMatchActiveFilters(fallbackGlobalGenderMatch, viewerProfile.gender, strictFilters) === false,
+      'doesCandidateMatchActiveFilters deve distinguir exatamente perfis dentro vs fora dos filtros ativos'
+    );
+
+    const mixedRanked = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [
+        viewerProfile,
+        ineligiblePaused,
+        ineligibleHidden,
+        ineligibleSuspended,
+        ineligibleUnderage,
+        ineligibleBlocked,
+        fallbackFarGlobal,
+        fallbackGlobalGenderMatch,
+        fallbackSameCountry,
+        fallbackCloseCityAge,
+        exactNoPhoto,
+      ],
+      viewer: {
+        uid: viewerProfile.uid,
+        gender: viewerProfile.gender,
+        age: viewerProfile.age,
+        countryCode: viewerProfile.countryCode,
+        cityKey: viewerProfile.cityKey,
+        blockedUids: new Set(['excluded_blocked']),
+      },
+      filters: strictFilters,
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+    });
+    assert(
+      mixedRanked.map((c) => c.uid).join(',') ===
+        'exact_match_no_photo,fb_close_city_age,fb_same_country,fb_global_gender,fb_far_global',
+      `Priority 1 exato deve vir sempre em 1.º (mesmo sem foto), seguido pelo fallback ordenado do mais próximo ao mais distante (recebido: ${mixedRanked.map((c) => c.uid).join(',')})`
+    );
+
+    // Garante que mesmo em perfis reciclados (tier > 0), exatos vencem fallback
+    const recycledExact = makeProfile('recycled_exact', { photoUrl: null });
+    const recycledFallback = makeProfile('recycled_fallback', {
+      countryCode: 'BR',
+      city: 'Rio',
+      cityKey: 'rio',
+      gender: 'man',
+      age: 49,
+      photoUrl: 'https://cdn.talk2tm.test/rf.webp',
+    });
+    const recycledMixed = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [recycledFallback, recycledExact],
+      viewer: {
+        uid: viewerProfile.uid,
+        gender: viewerProfile.gender,
+        countryCode: viewerProfile.countryCode,
+        cityKey: viewerProfile.cityKey,
+        evaluationsByUid: {
+          recycled_exact: { targetUid: 'recycled_exact', decision: 'pass', createdAt: '2026-12-09T12:00:00.000Z', dayKey: '2026-12-09' },
+          recycled_fallback: { targetUid: 'recycled_fallback', decision: 'pass', createdAt: '2026-12-09T08:00:00.000Z', dayKey: '2026-12-09' },
+        },
+        dayKey: '2026-12-10',
+      },
+      filters: strictFilters,
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+      allowRecycleEvaluated: true,
+    });
+    assert(
+      recycledMixed.map((c) => c.uid).join(',') === 'recycled_exact,recycled_fallback',
+      'Mesmo entre perfis reciclados, compatíveis exatos têm prioridade absoluta sobre fallback'
+    );
+
+    // Simula discoverDatingProfiles via fetchScopePage: 0 exatos -> preenche com fallback global sem vazio
+    const remoteDataset = [
+      viewerProfile,
+      ineligiblePaused,
+      ineligibleBlocked,
+      fallbackSameCountry,
+      fallbackGlobalGenderMatch,
+      fallbackFarGlobal,
+    ];
+    addBlockedUidLocally(viewerProfile.uid, 'excluded_blocked');
+
+    let queryCalls = 0;
+    const filterMatchesScope = (
+      p: import('../src/types').DatingProfile,
+      scope: { countryCode?: string; cityKey?: string }
+    ): boolean => {
+      if (!p.discoverable || p.paused || p.suspended || !p.adultConfirmed) return false;
+      if (scope.countryCode && p.countryCode !== scope.countryCode) return false;
+      if (scope.cityKey && p.cityKey !== scope.cityKey) return false;
+      return true;
+    };
+
+    const zeroExactDiscovery = await discoverDatingProfiles({
+      viewerProfile,
+      viewerUid: viewerProfile.uid,
+      filters: strictFilters,
+      deps: {
+        skipEvaluationSync: true,
+        fetchScopePage: async (scope) => {
+          queryCalls++;
+          return remoteDataset.filter((p) => filterMatchesScope(p, scope));
+        },
+      },
+    });
+    assert(
+      zeroExactDiscovery.candidates.length === 3 &&
+        zeroExactDiscovery.exhaustedReason === undefined &&
+        zeroExactDiscovery.candidates.map((c) => c.uid).join(',') ===
+          'fb_same_country,fb_global_gender,fb_far_global' &&
+        queryCalls === 3,
+      `Com 0 exatos na cidade, Discover nunca deve ficar vazio e deve alargar país->plataforma com orçamento finito (3 queries pequenas; obtido=${zeroExactDiscovery.candidates.map((c) => c.uid).join(',')}, queries=${queryCalls})`
+    );
+
+    // Economia de leituras: se a cidade já fornece >= 5 candidatos frescos, NÃO dispara Stage 2 nem Stage 3
+    const luandaPool = Array.from({ length: 5 }, (_, idx) =>
+      makeProfile(`luanda_${idx}`, {
+        countryCode: 'AO',
+        city: 'Luanda',
+        cityKey: 'luanda',
+        age: 32 + idx, // fora do filtro 23..30, mas na mesma cidade!
+        photoUrl: `https://cdn.talk2tm.test/l_${idx}.webp`,
+      })
+    );
+    let budgetQueryCalls = 0;
+    const citySaturatedRes = await discoverDatingProfiles({
+      viewerProfile,
+      viewerUid: viewerProfile.uid,
+      filters: strictFilters,
+      deps: {
+        skipEvaluationSync: true,
+        fetchScopePage: async (scope) => {
+          budgetQueryCalls++;
+          return luandaPool.filter((p) => filterMatchesScope(p, scope));
+        },
+      },
+    });
+    assert(
+      citySaturatedRes.candidates.length === DATING_DAILY_DISCOVERY_LIMIT && budgetQueryCalls === 1,
+      `Quando o escopo exato da cidade já preenche os ${DATING_DAILY_DISCOVERY_LIMIT} lugares da fila, não deve gastar leituras extras em país/plataforma (queries=${budgetQueryCalls})`
+    );
+
+    // Quando literalmente não existe nenhum outro utilizador elegível na plataforma -> estado vazio verdadeiro
+    let emptyQueryCalls = 0;
+    const trulyEmptyRes = await discoverDatingProfiles({
+      viewerProfile,
+      viewerUid: viewerProfile.uid,
+      filters: strictFilters,
+      deps: {
+        skipEvaluationSync: true,
+        fetchScopePage: async (scope) => {
+          emptyQueryCalls++;
+          return [viewerProfile, ineligiblePaused, ineligibleHidden, ineligibleBlocked].filter((p) =>
+            filterMatchesScope(p, scope)
+          );
+        },
+      },
+    });
+    assert(
+      trulyEmptyRes.candidates.length === 0 &&
+        trulyEmptyRes.exhaustedReason === 'no_matches' &&
+        emptyQueryCalls === 3,
+      'Só deve devolver fila vazia com no_matches quando literalmente zero perfis elegíveis existem na plataforma'
+    );
+
+    // UI + Locales: badge discreto para fallback e texto de estado vazio "No profiles available"
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    assert(
+      panelSrc.includes('candidateFallbackBadgeEl') &&
+        panelSrc.includes('doesCandidateMatchActiveFilters(') &&
+        styleSrc.includes('.ttm-dating-fallback-badge') &&
+        en['dating.emptyNoMatchesTitle'] === 'No profiles available' &&
+        pt['dating.emptyNoMatchesTitle'] === 'Sem perfis disponíveis' &&
+        pt['dating.fallbackBadge'] === 'Fora dos filtros' &&
+        en['dating.fallbackBadge'] === 'Outside filters',
+      'DatingPanel e locales devem exibir badge discreto para sugestões fora dos filtros e reservar "No profiles available" apenas para plataforma sem perfis elegíveis'
+    );
+  });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
