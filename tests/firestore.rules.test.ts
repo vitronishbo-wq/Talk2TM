@@ -1491,6 +1491,77 @@ async function runEmulatorRulesTests(): Promise<void> {
       );
       assert(listVisible.size >= 2, 'Utilizador activo deve listar perfis Dating públicos');
 
+      // Query filtrada por countryCode (mesmo padrão da aba Discover) deve ser permitida
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(dbB, 'datingProfiles'),
+            where('discoverable', '==', true),
+            where('paused', '==', false),
+            where('suspended', '==', false),
+            where('adultConfirmed', '==', true),
+            where('countryCode', '==', 'AO'),
+            orderBy('updatedAt', 'desc'),
+            limit(25)
+          )
+        )
+      );
+
+      // Utilizador autenticado sem token.email_verified ou sem userProfiles/{talk2tmId} ainda lista perfis públicos filtrados
+      const dbNoProfile = testEnv.authenticatedContext('uid_auth_no_profile_yet', {}).firestore();
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(dbNoProfile, 'datingProfiles'),
+            where('discoverable', '==', true),
+            where('paused', '==', false),
+            where('suspended', '==', false),
+            where('adultConfirmed', '==', true),
+            orderBy('updatedAt', 'desc'),
+            limit(25)
+          )
+        )
+      );
+
+      // Admin verificado consegue listar datingProfiles; não-autenticado e queries sem filtros obrigatórios falham
+      await assertSucceeds(getDocs(query(collection(dbAdmin, 'datingProfiles'), limit(10))));
+      await assertFails(getDocs(query(collection(dbUnauth, 'datingProfiles'), limit(10))));
+      await assertFails(getDocs(query(collection(dbB, 'datingProfiles'), limit(10))));
+      await assertFails(
+        getDocs(
+          query(
+            collection(dbB, 'datingProfiles'),
+            where('discoverable', '==', true),
+            where('paused', '==', false),
+            where('adultConfirmed', '==', true),
+            limit(10)
+          )
+        )
+      );
+
+      // Conta em estado 'deleting' é bloqueada na listagem de datingProfiles
+      const uidDeletingList = 'uid_deleting_list_probe';
+      const dbDeletingList = testEnv.authenticatedContext(uidDeletingList, { email: 'del_list@talk2tm.internal' }).firestore();
+      await assertSucceeds(setDoc(doc(dbDeletingList, 'users', uidDeletingList), { uid: uidDeletingList, talk2tmId: 'TM-DELL-1111', createdAt: nowIso }));
+      await assertSucceeds(
+        updateDoc(doc(dbDeletingList, 'users', uidDeletingList), {
+          accountStatus: 'deleting',
+          deletionRequestedAt: nowIso,
+        })
+      );
+      await assertFails(
+        getDocs(
+          query(
+            collection(dbDeletingList, 'datingProfiles'),
+            where('discoverable', '==', true),
+            where('paused', '==', false),
+            where('suspended', '==', false),
+            where('adultConfirmed', '==', true),
+            limit(10)
+          )
+        )
+      );
+
       // A oculta o próprio perfil da descoberta -> B deixa de poder fazer get no perfil oculto
       await assertSucceeds(updateDoc(doc(dbA, 'datingProfiles', uidA), { discoverable: false, updatedAt: new Date().toISOString() }));
       await assertFails(getDoc(doc(dbB, 'datingProfiles', uidA)));

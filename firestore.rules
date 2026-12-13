@@ -45,6 +45,8 @@ service cloud.firestore {
     // Conta administrativa autorizada exclusivamente pelo e-mail master verificado no Firebase Auth
     function isAdmin() {
       return request.auth != null &&
+        ('email' in request.auth.token) &&
+        ('email_verified' in request.auth.token) &&
         request.auth.token.email == 'vitronis.hbo@gmail.com' &&
         request.auth.token.email_verified == true;
     }
@@ -294,6 +296,15 @@ service cloud.firestore {
     function isCallerNotDeleting() {
       return isAuthenticated() &&
         isCallerNotDeletingWithUser(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+    }
+
+    // Para listagens públicas filtradas (ex.: Discover), evita get() encadeado em userProfiles
+    // mantendo apenas 1 lookup constante em users/{uid} para bloquear contas em exclusão.
+    function isCallerNotDeletingIfExists() {
+      return isAuthenticated() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'active') != 'deleting'
+      );
     }
 
     function isMatchingActiveProfileData(profData, uid, displayName) {
@@ -1129,7 +1140,7 @@ service cloud.firestore {
                      (
                        isAdmin() ||
                        (
-                         isCallerActive() &&
+                         isCallerNotDeletingIfExists() &&
                          resource.data.discoverable == true &&
                          resource.data.paused == false &&
                          resource.data.suspended == false &&

@@ -3125,6 +3125,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     }
 
     // Garante que datingProfiles allow list não exige campos ausentes da query (ex.: age)
+    // e não usa lookup encadeado isCallerActive() que bloqueia ou onera o Discover
     const dpMatchIdx = stripped.indexOf('match /datingProfiles/{profileUid}');
     const dpListStart = stripped.indexOf('allow list:', dpMatchIdx);
     const dpListEnd = stripped.indexOf(';', dpListStart);
@@ -3132,6 +3133,22 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(
       !dpListExpr.includes('resource.data.age'),
       'datingProfiles allow list não pode exigir resource.data.age sem filtro where(age) na query'
+    );
+    assert(
+      !dpListExpr.includes('isCallerActive('),
+      'datingProfiles allow list não pode depender de lookup encadeado isCallerActive() (usar apenas checagem constante em users/{uid})'
+    );
+    assert(
+      dpListExpr.includes('resource.data.discoverable == true') &&
+      dpListExpr.includes('resource.data.paused == false') &&
+      dpListExpr.includes('resource.data.suspended == false') &&
+      dpListExpr.includes('resource.data.adultConfirmed == true'),
+      'datingProfiles allow list deve manter os 4 filtros obrigatórios alinhados com discoverDatingProfiles()'
+    );
+    const dpListCost = ruleCosts.get('/datingProfiles/{profileUid}:list') ?? 99;
+    assert(
+      dpListCost <= 2,
+      `datingProfiles allow list deve usar no máximo 1 documento constante (custo <= 2, atual: ${dpListCost})`
     );
 
     // Garante que datingMatches allow update exige alteração efetiva em seenByA/seenByB/chatStarted (sem bypass por diff vazio)
