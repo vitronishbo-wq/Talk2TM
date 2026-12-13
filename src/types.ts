@@ -536,3 +536,32 @@ export interface AdminGrowthMetricsSnapshot {
   cityDistribution: AdminCityDistributionRow[];
 }
 
+export type ExplorableProfileSource =
+  | 'dating'
+  | 'people'
+  | 'match'
+  | 'chat'
+  | 'invite'
+  | 'pill'
+  | 'direct_link';
+
+export interface ExplorableProfileTarget {
+  uid: string;
+  talk2tmId?: string;
+  displayName: string;
+  username?: string;
+  photoUrl?: string | null;
+  age?: number;
+  gender?: DatingGender;
+  countryCode?: string;
+  city?: string;
+  intent?: DatingIntent;
+  bio?: string;
+  publicNote?: string;
+  matchId?: string;
+  conversationId?: string;
+  inviteId?: string;
+  source: ExplorableProfileSource;
+  datingLoaded?: boolean;
+  publicLoaded?: boolean;
+}

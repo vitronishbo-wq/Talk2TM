@@ -8,7 +8,7 @@ import {
 } from '../types';
 
 const DB_NAME = 'talk2tm_local_v1';
-const DB_VERSION = 4;
+const DB_VERSION = 6;
 
 let dbInstance: IDBDatabase | null = null;
 
@@ -49,6 +49,31 @@ export async function getLocalDB(): Promise<IDBDatabase> {
       // Store durável por UID para recuperação de uploads de foto interrompidos após reload
       if (!db.objectStoreNames.contains('pending_photo_uploads')) {
         db.createObjectStore('pending_photo_uploads', { keyPath: 'uid' });
+      }
+
+      // Cofre Local de Mídia em 2 camadas (manifests leves + chunks binários com LRU/expiração)
+      if (!db.objectStoreNames.contains('vault_manifests')) {
+        const vaultManifestStore = db.createObjectStore('vault_manifests', {
+          keyPath: 'transferId',
+        });
+        vaultManifestStore.createIndex('ownerUid', 'ownerUid', { unique: false });
+        vaultManifestStore.createIndex('lastAccessedAt', 'lastAccessedAt', { unique: false });
+        vaultManifestStore.createIndex('expiresAt', 'expiresAt', { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains('vault_chunks')) {
+        const vaultChunkStore = db.createObjectStore('vault_chunks', {
+          keyPath: 'key',
+        });
+        vaultChunkStore.createIndex('transferId', 'transferId', { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains('ecdh_keys')) {
+        const ecdhStore = db.createObjectStore('ecdh_keys', {
+          keyPath: 'keyId',
+        });
+        ecdhStore.createIndex('ownerUid', 'ownerUid', { unique: false });
+        ecdhStore.createIndex('transferId', 'transferId', { unique: false });
       }
     };
 
@@ -650,12 +675,66 @@ export async function clearAccountScopedIndexedDBData(
     if (cleanUid && db.objectStoreNames.contains('pending_photo_uploads')) {
       stores.push('pending_photo_uploads');
     }
+    if (cleanUid && db.objectStoreNames.contains('vault_manifests')) {
+      stores.push('vault_manifests');
+    }
+    if (cleanUid && db.objectStoreNames.contains('vault_chunks')) {
+      stores.push('vault_chunks');
+    }
+    if (cleanUid && db.objectStoreNames.contains('ecdh_keys')) {
+      stores.push('ecdh_keys');
+    }
 
     await new Promise<void>((resolve) => {
       const tx = db.transaction(stores, 'readwrite');
       if (cleanUid && db.objectStoreNames.contains('pending_photo_uploads')) {
         try {
           tx.objectStore('pending_photo_uploads').delete(cleanUid);
+        } catch {
+          // ignora erro pontual
+        }
+      }
+
+      if (cleanUid && db.objectStoreNames.contains('vault_manifests')) {
+        try {
+          const vmStore = tx.objectStore('vault_manifests');
+          const vmIdx = vmStore.index('ownerUid');
+          const req = vmIdx.openCursor(IDBKeyRange.only(cleanUid));
+          req.onsuccess = (ev) => {
+            const cursor = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+            if (!cursor) return;
+            const manifest = cursor.value as { transferId?: string } | undefined;
+            const tid = manifest?.transferId;
+            cursor.delete();
+            if (tid && db.objectStoreNames.contains('vault_chunks')) {
+              const vcIdx = tx.objectStore('vault_chunks').index('transferId');
+              const vcReq = vcIdx.openCursor(IDBKeyRange.only(tid));
+              vcReq.onsuccess = (ev2) => {
+                const c2 = (ev2.target as IDBRequest<IDBCursorWithValue | null>).result;
+                if (c2) {
+                  c2.delete();
+                  c2.continue();
+                }
+              };
+            }
+            cursor.continue();
+          };
+        } catch {
+          // ignora erro pontual
+        }
+      }
+
+      if (cleanUid && db.objectStoreNames.contains('ecdh_keys')) {
+        try {
+          const ecdhIdx = tx.objectStore('ecdh_keys').index('ownerUid');
+          const req = ecdhIdx.openCursor(IDBKeyRange.only(cleanUid));
+          req.onsuccess = (ev) => {
+            const cursor = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+            if (cursor) {
+              cursor.delete();
+              cursor.continue();
+            }
+          };
         } catch {
           // ignora erro pontual
         }

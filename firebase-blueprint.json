@@ -621,6 +621,162 @@
         }
       },
       "required": ["lookupId", "uid", "salt", "iv", "ciphertext", "v", "updatedAt"]
+    },
+    "MediaTransfer": {
+      "title": "MediaTransfer",
+      "description": "Sinalização efémera, SDP/ICE em lote, chaves públicas efémeras ECDH e consentimento para o Universal Media Exchange Engine (zero binários/Base64).",
+      "type": "object",
+      "properties": {
+        "transferId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 266,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "context": {
+          "type": "string",
+          "enum": ["pre_match", "chat"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["photo", "video", "audio"]
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "captureSource": {
+          "type": "string",
+          "enum": ["live_camera", "microphone", "gallery"]
+        },
+        "totalBytes": {
+          "type": "integer"
+        },
+        "chunkSize": {
+          "type": "integer"
+        },
+        "totalChunks": {
+          "type": "integer"
+        },
+        "rootSha256Hex": {
+          "type": "string",
+          "pattern": "^(pending|[a-f0-9]{64})$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "requested",
+            "accepted",
+            "rejected",
+            "signaling",
+            "transferring",
+            "relay_ready",
+            "completed",
+            "expired",
+            "failed"
+          ]
+        },
+        "deliveryMode": {
+          "type": "string",
+          "enum": ["webrtc_p2p", "encrypted_relay"]
+        },
+        "senderPubJwk": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "recipientPubJwk": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "offerSdp": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "baseIvHex": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{24}$"
+        },
+        "hkdfSaltHex": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "previewBlurDataUrl": {
+          "type": "string",
+          "maxLength": 750
+        },
+        "viewOnce": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "transferId",
+        "fromUid",
+        "toUid",
+        "context",
+        "kind",
+        "mimeType",
+        "captureSource",
+        "totalBytes",
+        "chunkSize",
+        "totalChunks",
+        "rootSha256Hex",
+        "status",
+        "deliveryMode",
+        "senderPubJwk",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MediaKey": {
+      "title": "MediaKey",
+      "description": "Chave pública ECDH de caixa de entrada para cifragem assíncrona ponto-a-ponto no Relay.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string"
+        },
+        "publicJwk": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "publicJwk", "updatedAt"]
     }
   },
   "firestore": {
@@ -711,6 +867,14 @@
     "/loginDirectory/{lookupId}": {
       "schema": "LoginDirectoryEntry",
       "description": "Índice cego para autenticação por Telefone/Utilizador/E-mail + PIN em novos aparelhos (listagem bloqueada)."
+    },
+    "/mediaTransfers/{transferId}": {
+      "schema": "MediaTransfer",
+      "description": "Sinalização efémera WebRTC/Relay com consentimento bilateral e eliminação automática pós-entrega."
+    },
+    "/mediaKeys/{uid}": {
+      "schema": "MediaKey",
+      "description": "Chave pública ECDH P-256 para entrega assíncrona via Relay Cifrado."
     }
   }
 }

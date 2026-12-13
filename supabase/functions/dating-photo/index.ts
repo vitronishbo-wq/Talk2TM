@@ -12,13 +12,18 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5';
 
 const MAX_WEBP_BYTES = 180 * 1024;
+const MAX_RELAY_CHUNK_BYTES = 512 * 1024;
 const DEFAULT_QUOTA_LIMIT_BYTES = 850 * 1024 * 1024; // 850 MB preventivos (limite real Free: 1 GB)
+const DEFAULT_EGRESS_LIMIT_BYTES = 4563402752; // ~4.25 GB preventivos (85% de 5 GB Uncached Egress)
 const FIREBASE_JWKS_URL = new URL(
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
 );
 const FIREBASE_JWKS = createRemoteJWKSet(FIREBASE_JWKS_URL);
 
 const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,160}$/;
+const VALID_TRANSFER_ID_REGEX = /^[a-zA-Z0-9_-]{4,160}$/;
+const VALID_HEX_24_REGEX = /^[a-f0-9]{24}$/;
+const VALID_HEX_64_REGEX = /^[a-f0-9]{64}$/;
 const VALID_PATH_REGEX = /^datingPhotos\/([a-zA-Z0-9_-]{1,160})\/([a-zA-Z0-9_-]{6,64})\.webp$/;
 
 const STATIC_ALLOWED_ORIGINS = new Set<string>([
@@ -57,6 +62,7 @@ function buildCorsHeaders(origin: string | null): Record<string, string> {
     'Vary': 'Origin',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Keepalive-Token',
+    'Access-Control-Expose-Headers': 'X-Chunk-IV, X-Chunk-SHA256, X-Total-Chunks',
     'Access-Control-Max-Age': '3600',
   };
   if (isAllowedOrigin(origin)) {
@@ -114,6 +120,44 @@ function generateCapabilityVersionId(): string {
   return `v_${Date.now().toString(36)}_${hex}`;
 }
 
+function currentMonthKey(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+async function cleanupExpiredRelayObjects(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  relayBucket: string
+): Promise<void> {
+  try {
+    const nowIso = new Date().toISOString();
+    const { data: expiredRows } = await supabaseAdmin
+      .from('relay_objects')
+      .select('transfer_id, chunk_index, object_path')
+      .lt('expires_at', nowIso)
+      .limit(40);
+
+    if (!expiredRows || expiredRows.length === 0) return;
+
+    const paths = expiredRows.map((r: any) => r.object_path).filter(Boolean);
+    if (paths.length > 0) {
+      await supabaseAdmin.storage.from(relayBucket).remove(paths).catch(() => {});
+    }
+    const transferIds = Array.from(new Set(expiredRows.map((r: any) => r.transfer_id)));
+    if (transferIds.length > 0) {
+      await supabaseAdmin
+        .from('relay_objects')
+        .delete()
+        .in('transfer_id', transferIds)
+        .lt('expires_at', nowIso);
+    }
+  } catch {
+    // Limpeza oportunista best-effort nunca deve quebrar o pedido principal
+  }
+}
+
 interface VerifiedFirebaseUser {
   uid: string;
   email?: string;
@@ -166,6 +210,10 @@ Deno.serve(async (req: Request) => {
     Deno.env.get('SUPABASE_STORAGE_BUCKET') ||
     'talk2tm-media'
   ).trim();
+  const relayBucket = (
+    Deno.env.get('RELAY_STORAGE_BUCKET') ||
+    'talk2tm-relay'
+  ).trim();
   const firebaseProjectId = (
     Deno.env.get('FIREBASE_PROJECT_ID') ||
     'gen-lang-client-0618196986'
@@ -203,7 +251,7 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // 1. Sonda de disponibilidade e keepalive Postgres (GET)
+  // 1. Sonda de disponibilidade, keepalive Postgres e rotas GET do Relay Efémero
   if (req.method === 'GET') {
     const reqUrl = new URL(req.url);
     const action = reqUrl.searchParams.get('action') || 'health';
@@ -214,6 +262,7 @@ Deno.serve(async (req: Request) => {
       if (!keepaliveSecret || !constantTimeEquals(providedToken, keepaliveSecret)) {
         return jsonResponse(401, { ok: false, error: 'UNAUTHORIZED_KEEPALIVE' }, origin);
       }
+      await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
       const { data, error } = await supabaseAdmin.rpc('ping_storage_keepalive');
       if (error) {
         return jsonResponse(
@@ -236,6 +285,182 @@ Deno.serve(async (req: Request) => {
         },
         origin
       );
+    }
+
+    if (action === 'relay-health') {
+      await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
+      const monthKey = currentMonthKey();
+      const [{ data: stateRow, error: stateErr }, { data: egressRow }] = await Promise.all([
+        supabaseAdmin
+          .from('storage_service_state')
+          .select('total_bytes, asset_count, quota_limit_bytes')
+          .eq('id', 1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('relay_egress_ledger')
+          .select('egress_bytes, egress_limit_bytes')
+          .eq('month_key', monthKey)
+          .maybeSingle(),
+      ]);
+
+      if (stateErr) {
+        return jsonResponse(
+          503,
+          { ok: false, available: false, state: 'temporarily_unavailable', errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: stateErr.message },
+          origin
+        );
+      }
+
+      const storageUsedBytes = Number(stateRow?.total_bytes ?? 0);
+      const storageMaxBytes = Number(stateRow?.quota_limit_bytes ?? DEFAULT_QUOTA_LIMIT_BYTES);
+      const egressUsedBytes = Number(egressRow?.egress_bytes ?? 0);
+      const egressMaxBytes = Number(egressRow?.egress_limit_bytes ?? DEFAULT_EGRESS_LIMIT_BYTES);
+
+      const storageFull = storageUsedBytes >= storageMaxBytes;
+      const egressFull = egressUsedBytes >= egressMaxBytes;
+      const blocked = storageFull || egressFull;
+      const errorCode = egressFull
+        ? 'EGRESS_QUOTA_EXCEEDED'
+        : storageFull
+        ? 'STORAGE_QUOTA_EXCEEDED'
+        : undefined;
+
+      return jsonResponse(
+        blocked ? 507 : 200,
+        {
+          ok: !blocked,
+          available: !blocked,
+          errorCode,
+          storageUsedBytes,
+          storageMaxBytes,
+          egressUsedBytes,
+          egressMaxBytes,
+          monthKey,
+          region,
+          checkedAt,
+        },
+        origin
+      );
+    }
+
+    if (action === 'relay-status') {
+      const caller = await verifyFirebaseAuthHeader(req, firebaseProjectId);
+      if (!caller) {
+        return jsonResponse(401, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const transferId = (reqUrl.searchParams.get('transferId') || '').trim();
+      if (!VALID_TRANSFER_ID_REGEX.test(transferId)) {
+        return jsonResponse(400, { ok: false, errorCode: 'INVALID_TRANSFER_ID' }, origin);
+      }
+      await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
+
+      const { data: rows, error: rowsErr } = await supabaseAdmin
+        .from('relay_objects')
+        .select('chunk_index, total_chunks, sender_uid, recipient_uid, expires_at')
+        .eq('transfer_id', transferId)
+        .order('chunk_index', { ascending: true });
+
+      if (rowsErr) {
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' }, origin);
+      }
+      if (!rows || rows.length === 0) {
+        return jsonResponse(
+          200,
+          { ok: true, exists: false, receivedIndices: [], nextExpectedIndex: 0, expired: false },
+          origin
+        );
+      }
+      const first = rows[0] as any;
+      if (first.sender_uid !== caller.uid && first.recipient_uid !== caller.uid) {
+        return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const receivedIndices = rows.map((r: any) => Number(r.chunk_index)).sort((a, b) => a - b);
+      let nextExpectedIndex = 0;
+      const haveSet = new Set(receivedIndices);
+      while (haveSet.has(nextExpectedIndex)) nextExpectedIndex++;
+
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          exists: true,
+          receivedIndices,
+          nextExpectedIndex,
+          totalChunks: Number(first.total_chunks),
+          expired: Date.parse(first.expires_at) <= Date.now(),
+        },
+        origin
+      );
+    }
+
+    if (action === 'relay-chunk') {
+      const caller = await verifyFirebaseAuthHeader(req, firebaseProjectId);
+      if (!caller) {
+        return jsonResponse(401, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const transferId = (reqUrl.searchParams.get('transferId') || '').trim();
+      const chunkIndex = Number(reqUrl.searchParams.get('chunkIndex'));
+      if (!VALID_TRANSFER_ID_REGEX.test(transferId) || !Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        return jsonResponse(400, { ok: false, errorCode: 'INVALID_RELAY_PARAMS' }, origin);
+      }
+
+      const monthKey = currentMonthKey();
+      const { data: egressRow } = await supabaseAdmin
+        .from('relay_egress_ledger')
+        .select('egress_bytes, egress_limit_bytes')
+        .eq('month_key', monthKey)
+        .maybeSingle();
+
+      if (
+        egressRow &&
+        Number(egressRow.egress_bytes ?? 0) >= Number(egressRow.egress_limit_bytes ?? DEFAULT_EGRESS_LIMIT_BYTES)
+      ) {
+        return jsonResponse(507, { ok: false, errorCode: 'EGRESS_QUOTA_EXCEEDED' }, origin);
+      }
+
+      const { data: chunkRow } = await supabaseAdmin
+        .from('relay_objects')
+        .select('recipient_uid, object_path, iv_hex, sha256_hex, total_chunks, byte_size, expires_at')
+        .eq('transfer_id', transferId)
+        .eq('chunk_index', chunkIndex)
+        .maybeSingle();
+
+      if (!chunkRow) {
+        return jsonResponse(404, { ok: false, errorCode: 'RELAY_CHUNK_NOT_FOUND' }, origin);
+      }
+      if (chunkRow.recipient_uid !== caller.uid) {
+        return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      if (Date.parse(chunkRow.expires_at) <= Date.now()) {
+        await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
+        return jsonResponse(410, { ok: false, errorCode: 'RELAY_TRANSFER_EXPIRED' }, origin);
+      }
+
+      const { data: fileBlob, error: dlErr } = await supabaseAdmin.storage
+        .from(relayBucket)
+        .download(chunkRow.object_path);
+
+      if (dlErr || !fileBlob) {
+        return jsonResponse(404, { ok: false, errorCode: 'RELAY_CHUNK_NOT_FOUND' }, origin);
+      }
+
+      const buf = await fileBlob.arrayBuffer();
+      await supabaseAdmin.rpc('record_relay_egress', {
+        p_month_key: monthKey,
+        p_bytes: buf.byteLength,
+      });
+
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          ...buildCorsHeaders(origin),
+          'Content-Type': 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          'X-Chunk-IV': String(chunkRow.iv_hex),
+          'X-Chunk-SHA256': String(chunkRow.sha256_hex),
+          'X-Total-Chunks': String(chunkRow.total_chunks),
+        },
+      });
     }
 
     // Consulta leve read-only em Postgres (também confirma que a BD não está pausada)
@@ -296,8 +521,133 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 2. Upload seguro de fotografia WebP versionada com bloqueio preventivo aos 850 MB
+  // 2. Upload seguro de fotografia WebP ou chunk cifrado do Relay Efémero
   if (req.method === 'POST') {
+    const reqUrl = new URL(req.url);
+    const action = reqUrl.searchParams.get('action') || 'photo';
+
+    if (action === 'relay-chunk') {
+      await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
+      const transferId = (reqUrl.searchParams.get('transferId') || '').trim();
+      const toUid = (reqUrl.searchParams.get('toUid') || '').trim();
+      const chunkIndex = Number(reqUrl.searchParams.get('chunkIndex'));
+      const totalChunks = Number(reqUrl.searchParams.get('totalChunks'));
+      const ivHex = (reqUrl.searchParams.get('ivHex') || '').trim().toLowerCase();
+      const sha256Hex = (reqUrl.searchParams.get('sha256Hex') || '').trim().toLowerCase();
+      const expiresAtRaw = (reqUrl.searchParams.get('expiresAt') || '').trim();
+
+      if (
+        !VALID_TRANSFER_ID_REGEX.test(transferId) ||
+        !VALID_UID_REGEX.test(toUid) ||
+        toUid === caller.uid ||
+        !Number.isInteger(chunkIndex) ||
+        chunkIndex < 0 ||
+        chunkIndex >= 64 ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 64 ||
+        chunkIndex >= totalChunks ||
+        !VALID_HEX_24_REGEX.test(ivHex) ||
+        !VALID_HEX_64_REGEX.test(sha256Hex)
+      ) {
+        return jsonResponse(400, { ok: false, errorCode: 'INVALID_RELAY_PARAMS' }, origin);
+      }
+
+      const maxTtlMs = 48 * 60 * 60 * 1000;
+      const parsedExpMs = Date.parse(expiresAtRaw);
+      const effectiveExpMs = Number.isFinite(parsedExpMs)
+        ? Math.min(Date.now() + maxTtlMs, Math.max(Date.now() + 60_000, parsedExpMs))
+        : Date.now() + 24 * 60 * 60 * 1000;
+      const expiresAtIso = new Date(effectiveExpMs).toISOString();
+
+      let encBytes: Uint8Array;
+      try {
+        encBytes = new Uint8Array(await req.arrayBuffer());
+      } catch {
+        return jsonResponse(400, { ok: false, errorCode: 'STORAGE_UPLOAD_FAILED' }, origin);
+      }
+      if (encBytes.byteLength <= 0 || encBytes.byteLength > MAX_RELAY_CHUNK_BYTES) {
+        return jsonResponse(413, { ok: false, errorCode: 'PHOTO_FILE_TOO_LARGE' }, origin);
+      }
+
+      const monthKey = currentMonthKey();
+      const [{ data: stateRow, error: stateErr }, { data: egressRow }] = await Promise.all([
+        supabaseAdmin
+          .from('storage_service_state')
+          .select('total_bytes, quota_limit_bytes')
+          .eq('id', 1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('relay_egress_ledger')
+          .select('egress_bytes, egress_limit_bytes')
+          .eq('month_key', monthKey)
+          .maybeSingle(),
+      ]);
+
+      if (stateErr) {
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' }, origin);
+      }
+      const totalBytes = Number(stateRow?.total_bytes ?? 0);
+      const maxBytes = Number(stateRow?.quota_limit_bytes ?? DEFAULT_QUOTA_LIMIT_BYTES);
+      if (totalBytes + encBytes.byteLength > maxBytes) {
+        return jsonResponse(
+          507,
+          { ok: false, errorCode: 'STORAGE_QUOTA_EXCEEDED', detail: 'STORAGE_QUOTA_GUARD_REACHED' },
+          origin
+        );
+      }
+      if (
+        egressRow &&
+        Number(egressRow.egress_bytes ?? 0) >= Number(egressRow.egress_limit_bytes ?? DEFAULT_EGRESS_LIMIT_BYTES)
+      ) {
+        return jsonResponse(
+          507,
+          { ok: false, errorCode: 'EGRESS_QUOTA_EXCEEDED', detail: 'EGRESS_QUOTA_GUARD_REACHED' },
+          origin
+        );
+      }
+
+      const objectPath = `relay/${caller.uid}/${transferId}/${chunkIndex}.bin`;
+      const { error: uploadErr } = await supabaseAdmin.storage
+        .from(relayBucket)
+        .upload(objectPath, encBytes, {
+          contentType: 'application/octet-stream',
+          cacheControl: '0',
+          upsert: true,
+        });
+
+      if (uploadErr) {
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: uploadErr.message }, origin);
+      }
+
+      const { error: ledgerErr } = await supabaseAdmin.from('relay_objects').upsert(
+        {
+          transfer_id: transferId,
+          chunk_index: chunkIndex,
+          total_chunks: totalChunks,
+          sender_uid: caller.uid,
+          recipient_uid: toUid,
+          object_path: objectPath,
+          iv_hex: ivHex,
+          sha256_hex: sha256Hex,
+          byte_size: encBytes.byteLength,
+          expires_at: expiresAtIso,
+        },
+        { onConflict: 'transfer_id,chunk_index' }
+      );
+
+      if (ledgerErr) {
+        await supabaseAdmin.storage.from(relayBucket).remove([objectPath]).catch(() => {});
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: ledgerErr.message }, origin);
+      }
+
+      return jsonResponse(
+        200,
+        { ok: true, transferId, chunkIndex, byteSize: encBytes.byteLength, expiresAt: expiresAtIso },
+        origin
+      );
+    }
+
     let bytes: Uint8Array;
     let requestedUid = caller.uid;
 
@@ -315,7 +665,6 @@ Deno.serve(async (req: Request) => {
         }
         bytes = new Uint8Array(await file.arrayBuffer());
       } else {
-        const reqUrl = new URL(req.url);
         const queryUid = reqUrl.searchParams.get('uid');
         if (queryUid && queryUid.trim()) {
           requestedUid = queryUid.trim();
@@ -447,9 +796,36 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 3. Exclusão segura (próprio dono, Hard Delete ou moderação Admin)
+  // 3. Exclusão segura (Relay Burn-after-ACK, próprio dono, Hard Delete ou moderação Admin)
   if (req.method === 'DELETE') {
     const reqUrl = new URL(req.url);
+    const action = reqUrl.searchParams.get('action') || 'photo';
+
+    if (action === 'relay-ack') {
+      const transferId = (reqUrl.searchParams.get('transferId') || '').trim();
+      if (!VALID_TRANSFER_ID_REGEX.test(transferId)) {
+        return jsonResponse(400, { ok: false, errorCode: 'INVALID_TRANSFER_ID' }, origin);
+      }
+      const { data: rows } = await supabaseAdmin
+        .from('relay_objects')
+        .select('sender_uid, recipient_uid, object_path')
+        .eq('transfer_id', transferId);
+
+      if (!rows || rows.length === 0) {
+        return jsonResponse(200, { ok: true, burned: true, count: 0 }, origin);
+      }
+      const allowed = rows.some((r: any) => r.recipient_uid === caller.uid || r.sender_uid === caller.uid);
+      if (!allowed) {
+        return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const paths = rows.map((r: any) => r.object_path).filter(Boolean);
+      if (paths.length > 0) {
+        await supabaseAdmin.storage.from(relayBucket).remove(paths).catch(() => {});
+      }
+      await supabaseAdmin.from('relay_objects').delete().eq('transfer_id', transferId);
+      return jsonResponse(200, { ok: true, burned: true, count: paths.length }, origin);
+    }
+
     let targetUid = (reqUrl.searchParams.get('uid') || '').trim();
     let requestedPath = (reqUrl.searchParams.get('photoPath') || '').trim();
 

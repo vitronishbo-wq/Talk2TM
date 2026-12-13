@@ -144,6 +144,8 @@ export interface DatingPanelCallbacks {
   onSelfPhotoChanged?: (uid: string, photoUrl: string | null) => void;
   onShareInvite?: () => void;
   onDiscoverModeChange?: (mode: 'dating' | 'people') => void;
+  onInspectCandidate?: (candidate: DatingProfile) => void;
+  onInspectMatchPartner?: (match: DatingMatch) => void;
 }
 
 export class DatingPanel {
@@ -237,6 +239,7 @@ export class DatingPanel {
   private candidateHeroTagEl!: HTMLElement;
   private cardShareBtnEl!: HTMLButtonElement;
   private candidateNameAgeEl!: HTMLElement;
+  private candidateNameTextEl!: HTMLSpanElement;
   private candidateLocationEl!: HTMLElement;
   private candidateIntentEl!: HTMLElement;
   private candidateBioEl!: HTMLElement;
@@ -593,7 +596,14 @@ export class DatingPanel {
     this.stageCardEl.style.display = 'none';
 
     const heroMediaEl = document.createElement('div');
-    heroMediaEl.className = 'ttm-dating-hero-media';
+    heroMediaEl.className = 'ttm-dating-hero-media is-inspectable';
+    heroMediaEl.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement | null)?.closest('.ttm-card-share-btn')) return;
+      const candidate = this.queue[0];
+      if (candidate) {
+        this.callbacks.onInspectCandidate?.(candidate);
+      }
+    });
 
     this.candidateHeroBlurEl = document.createElement('img');
     this.candidateHeroBlurEl.className = 'ttm-dating-hero-blur';
@@ -636,7 +646,8 @@ export class DatingPanel {
     this.cardShareBtnEl.className = 'ttm-card-share-btn';
     this.cardShareBtnEl.innerHTML =
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>';
-    this.cardShareBtnEl.addEventListener('click', () => {
+    this.cardShareBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.callbacks.onShareInvite?.();
     });
 
@@ -644,7 +655,27 @@ export class DatingPanel {
     heroScrimEl.className = 'ttm-dating-hero-scrim';
 
     this.candidateNameAgeEl = document.createElement('div');
-    this.candidateNameAgeEl.className = 'ttm-dating-card-name';
+    this.candidateNameAgeEl.className = 'ttm-dating-card-name is-inspectable';
+    this.candidateNameAgeEl.setAttribute('role', 'button');
+    this.candidateNameAgeEl.tabIndex = 0;
+    this.candidateNameAgeEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const candidate = this.queue[0];
+        if (candidate) {
+          this.callbacks.onInspectCandidate?.(candidate);
+        }
+      }
+    });
+
+    this.candidateNameTextEl = document.createElement('span');
+    this.candidateNameTextEl.className = 'ttm-dating-card-name-text';
+    const nameChevron = document.createElement('span');
+    nameChevron.className = 'ttm-inspect-chevron';
+    nameChevron.setAttribute('aria-hidden', 'true');
+    nameChevron.textContent = '›';
+    this.candidateNameAgeEl.appendChild(this.candidateNameTextEl);
+    this.candidateNameAgeEl.appendChild(nameChevron);
 
     const heroMetaRow = document.createElement('div');
     heroMetaRow.className = 'ttm-dating-hero-meta';
@@ -2441,6 +2472,18 @@ export class DatingPanel {
     }
   }
 
+  public async triggerLikeForCandidate(uid: string): Promise<void> {
+    const current = this.queue[0];
+    if (!current || current.uid !== uid) return;
+    await this.handleLikeCurrent();
+  }
+
+  public async triggerPassForCandidate(uid: string): Promise<void> {
+    const current = this.queue[0];
+    if (!current || current.uid !== uid) return;
+    await this.handleEvaluateCurrent('pass');
+  }
+
   private async handleLikeCurrent(): Promise<void> {
     const candidate = this.queue[0];
     if (!candidate) return;
@@ -2590,10 +2633,28 @@ export class DatingPanel {
       const partnerName = partner.displayName || t('connect.defaultContact');
       const partnerPhoto = getCachedCandidatePhotoUrl(partner.uid);
       const avatar = createMonogramAvatar(partnerName, partner.uid || partnerName, 'md', partnerPhoto);
+      avatar.classList.add('is-inspectable');
+      avatar.setAttribute('aria-label', t('explore.viewProfileAria', { name: partnerName }));
+      avatar.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onInspectMatchPartner?.(match);
+      });
       item.appendChild(avatar);
 
       const meta = document.createElement('div');
-      meta.className = 'ttm-connect-item-meta';
+      meta.className = 'ttm-connect-item-meta is-inspectable';
+      meta.setAttribute('role', 'button');
+      meta.tabIndex = 0;
+      meta.setAttribute('aria-label', t('explore.viewProfileAria', { name: partnerName }));
+      meta.addEventListener('click', () => {
+        this.callbacks.onInspectMatchPartner?.(match);
+      });
+      meta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.callbacks.onInspectMatchPartner?.(match);
+        }
+      });
 
       const nameRow = document.createElement('div');
       nameRow.className = 'ttm-dating-match-name-row';
@@ -3001,7 +3062,11 @@ export class DatingPanel {
       const country = getCountryByIso(activeCandidate.countryCode);
       const countryLabel = getCountryDisplayName(country);
       const cityText = (activeCandidate.city || '').trim();
-      this.candidateNameAgeEl.textContent = `${activeCandidate.displayName}, ${activeCandidate.age}`;
+      this.candidateNameTextEl.textContent = `${activeCandidate.displayName}, ${activeCandidate.age}`;
+      this.candidateNameAgeEl.setAttribute(
+        'aria-label',
+        t('explore.viewProfileAria', { name: activeCandidate.displayName })
+      );
       this.candidateLocationEl.textContent =
         cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()
           ? `${country.flag} ${cityText}, ${countryLabel}`

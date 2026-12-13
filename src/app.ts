@@ -28,6 +28,7 @@ import {
   DatingMatch,
   DatingProfile,
   DatingProfileInput,
+  ExplorableProfileTarget,
   Message,
   PendingPhotoUploadRecord,
   PublicDirectoryEntry,
@@ -39,10 +40,12 @@ import {
 } from './types';
 import {
   ensureInitialPublicDirectorySync,
+  fetchExplorableProfileDetails,
   fetchPublicDirectoryPeople,
   getDefaultUserPrivacy,
   loadLocalCachedUserPrivacy,
   loadUserPrivacySettings,
+  resolveUsernameToProfileTarget,
   saveAndSyncUserPrivacy,
   syncPublicDirectoryPhotoIfEnabled,
 } from './privacy';
@@ -56,6 +59,7 @@ import {
 } from './safety';
 import {
   buildDatingMatchId,
+  cacheCandidatePhotoUrl,
   discoverDatingProfiles,
   ensureConversationForDatingMatch,
   getDatingMatchPartner,
@@ -82,6 +86,7 @@ import {
   validateDatingFilters,
 } from './dating';
 import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
+import { MediaExchangeCoordinator } from './media/engine';
 import {
   canUseWebNotifications,
   dispatchDiscreetNotification,
@@ -361,6 +366,8 @@ export class Talk2TMApp {
   private isEphemeralSession: boolean = false;
   private activeUnlockPin: string | null = null;
   private currentPrivacySettings: UserPrivacySettings | null = null;
+  private resolvedDirectLinkKey: string | null = null;
+  private mediaCoordinator: MediaExchangeCoordinator = new MediaExchangeCoordinator();
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
@@ -536,6 +543,85 @@ export class Talk2TMApp {
       },
       onRequestAddAccount: () => {
         this.handleRequestAddAccount();
+      },
+      onFetchExplorableProfile: async (uid: string) => {
+        return await this.handleFetchExplorableProfile(uid);
+      },
+      onInviteExplorableProfile: async (target: ExplorableProfileTarget) => {
+        await this.handleInviteExplorableProfile(target);
+      },
+      onPrefillChatConversation: async (conversationId: string, draftText: string) => {
+        await this.handlePrefillChatConversation(conversationId, draftText);
+      },
+      onRequestPreMatchMedia: async ({ peerUid, kind, viewOnce }) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        if (isProtectedLegacyUid(uid) || isProtectedLegacyUid(peerUid)) {
+          throw new Error(t('err.contactUnavailable'));
+        }
+        this.startMediaCoordinatorIfEligible(this.currentSession);
+        await this.mediaCoordinator.requestPreMatchMedia({
+          myUid: uid,
+          peerUid,
+          kind,
+          viewOnce,
+        });
+      },
+      onRespondPreMatchRequest: async ({ requestDoc, asset, viewOnce, signal, onProgress }) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        if (isProtectedLegacyUid(uid)) {
+          throw new Error(t('err.contactUnavailable'));
+        }
+        this.startMediaCoordinatorIfEligible(this.currentSession);
+        await this.mediaCoordinator.respondToPreMatchRequest({
+          myUid: uid,
+          requestDoc,
+          asset,
+          viewOnce,
+          signal,
+          onProgress,
+        });
+      },
+      onDeclinePreMatchRequest: async (transferId: string) => {
+        await this.ensureActiveNonAnonUid();
+        await this.mediaCoordinator.declinePreMatchRequest(transferId);
+      },
+      onSendChatMedia: async ({ conversationId, peerUid, asset, viewOnce, signal, onProgress }) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        if (isProtectedLegacyUid(uid) || isProtectedLegacyUid(peerUid)) {
+          throw new Error(t('err.contactUnavailable'));
+        }
+        this.startMediaCoordinatorIfEligible(this.currentSession);
+        await this.mediaCoordinator.sendChatMedia({
+          conversationId,
+          myUid: uid,
+          peerUid,
+          asset,
+          viewOnce,
+          signal,
+          onProgress,
+        });
+      },
+      onLoadPeerPreMatchMedia: async (peerUid: string) => {
+        const uid = this.currentSession?.userId;
+        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+          return [];
+        }
+        return await this.mediaCoordinator.listPreMatchMediaForPeer(uid, peerUid);
+      },
+      onLoadChatMedia: async (conversationId: string) => {
+        const uid = this.currentSession?.userId;
+        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+          return [];
+        }
+        return await this.mediaCoordinator.listChatMedia(uid, conversationId);
+      },
+      onOpenVaultMedia: async (transferId: string, consumeViewOnce: boolean) => {
+        return await this.mediaCoordinator.openVaultMedia(transferId, {
+          markConsumedIfViewOnce: consumeViewOnce,
+        });
+      },
+      onDeleteVaultMedia: async (transferId: string) => {
+        await this.mediaCoordinator.deleteVaultMedia(transferId);
       },
     });
 
@@ -1099,6 +1185,7 @@ export class Talk2TMApp {
     this.stopOwnProfileSubscription();
     this.stopUserBlocksSubscription();
     this.stopBackgroundMonitor();
+    this.stopMediaExchangeCoordinator?.();
 
     if (this.unsubscribeMessages) {
       this.unsubscribeMessages();
@@ -1145,6 +1232,7 @@ export class Talk2TMApp {
     this.isEphemeralSession = false;
     this.activeUnlockPin = null;
     this.currentPrivacySettings = null;
+    this.resolvedDirectLinkKey = null;
     this.currentSession = null;
     this.currentRoom = null;
     clearSession();
@@ -2873,6 +2961,7 @@ export class Talk2TMApp {
     if (this.ui.isConnectViewActive()) {
       this.ui.hideEmailActivationGate();
       this.ui.showTemporaryNotice(t('activation.confirmedInAppNotice'));
+      this.startMediaCoordinatorIfEligible(this.currentSession);
       this.surfacePendingAlertsAfterGate();
       this.syncUnifiedAppBadge();
       return { verified: true };
@@ -3041,6 +3130,19 @@ export class Talk2TMApp {
       onAction: async () => {
         await this.handleAcceptInvite(invite);
       },
+      onInspect: invite.fromUid
+        ? () => {
+            this.ui.openUniversalProfileSheet({
+              uid: invite.fromUid,
+              talk2tmId: invite.fromTalk2tmId,
+              displayName: senderName,
+              photoUrl: this.ui.getPeerAvatarPhoto(invite.fromUid) || null,
+              inviteId: invite.inviteId,
+              conversationId: invite.conversationId,
+              source: 'pill',
+            });
+          }
+        : undefined,
     });
   }
 
@@ -3066,6 +3168,19 @@ export class Talk2TMApp {
       onAction: async () => {
         await this.connectToConversation(msg.room);
       },
+      onInspect:
+        msg.senderId && !isProtectedLegacyUid(msg.senderId)
+          ? () => {
+              this.ui.openUniversalProfileSheet({
+                uid: msg.senderId,
+                talk2tmId: msg.senderTalk2tmId,
+                displayName: senderName,
+                photoUrl: this.ui.getPeerAvatarPhoto(msg.senderId) || null,
+                conversationId: msg.room,
+                source: 'pill',
+              });
+            }
+          : undefined,
     });
   }
 
@@ -3076,6 +3191,7 @@ export class Talk2TMApp {
     if (firstPending) {
       this.maybePresentIncomingInvitePill(firstPending);
     }
+    void this.maybeOpenPendingDirectInviteSheet(this.currentSession);
   }
 
   private maybePromptJitNotifications(): void {
@@ -3220,6 +3336,10 @@ export class Talk2TMApp {
     }
     this.attachUserBlocksSubscription(effectiveUid);
     this.attachConnectHubListeners(hubSession);
+    this.startMediaCoordinatorIfEligible(hubSession);
+    if (this.mediaCoordinator.getPendingContextRequests().length > 0) {
+      this.ui.updateIncomingMediaRequests(this.mediaCoordinator.getPendingContextRequests());
+    }
     if (isAuthValidAndNonAnonymous()) {
       void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
       if (hubSession.talk2tmId && !isProtectedLegacyUid(effectiveUid)) {
@@ -3247,6 +3367,9 @@ export class Talk2TMApp {
             }
           })
           .catch(() => {});
+      }
+      if (pendingDirectU && pendingDirectU.toLowerCase() !== (hubSession.username || '').toLowerCase()) {
+        void this.maybeOpenPendingDirectInviteSheet(hubSession);
       }
     }
   }
@@ -3435,6 +3558,19 @@ export class Talk2TMApp {
                 onAction: async () => {
                   await this.handleOpenDatingMatchChat(m);
                 },
+                onInspect: partner.uid
+                  ? () => {
+                      this.ui.openUniversalProfileSheet({
+                        uid: partner.uid,
+                        talk2tmId: partner.talk2tmId,
+                        displayName: partnerName,
+                        photoUrl: this.ui.getPeerAvatarPhoto(partner.uid) || null,
+                        matchId: m.matchId,
+                        conversationId: m.conversationId,
+                        source: 'pill',
+                      });
+                    }
+                  : undefined,
               });
             }
           }
@@ -3554,6 +3690,281 @@ export class Talk2TMApp {
       );
       this.maybePromptJitNotifications();
     }
+  }
+
+  private async handleFetchExplorableProfile(
+    uid: string
+  ): Promise<Partial<ExplorableProfileTarget> | null> {
+    const details = await fetchExplorableProfileDetails(uid);
+    if (details?.photoUrl && /^https:\/\//i.test(details.photoUrl)) {
+      cacheCandidatePhotoUrl(uid, details.photoUrl);
+      this.ui.refreshAccountAvatars(uid, details.photoUrl);
+    }
+    return details;
+  }
+
+  private async handleInviteExplorableProfile(
+    target: ExplorableProfileTarget
+  ): Promise<void> {
+    if (!this.currentSession || !this.currentSession.talk2tmId) {
+      throw new Error(t('err.identityNeededInvite'));
+    }
+    if (!isAuthValidAndNonAnonymous()) {
+      await restoreLocalIdentity();
+      await waitForAuthCompletion(3000);
+    }
+    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
+    const fromUser = {
+      uid: myUid,
+      talk2tmId: this.currentSession.talk2tmId,
+      displayName: this.currentSession.displayName,
+    };
+
+    let res: {
+      status: 'invited' | 'already_connected';
+      invite?: ConversationInvite;
+      conversation?: Conversation;
+      targetDisplayName: string;
+    };
+
+    if (target.username) {
+      res = await sendConversationInviteByUsername(fromUser, target.username);
+      const pending = getPendingInviteUsername();
+      if (pending && pending.toLowerCase() === target.username.toLowerCase()) {
+        clearPendingInviteUsername();
+        this.ui.setPendingDirectInviteUsername(null);
+      }
+    } else if (target.talk2tmId) {
+      res = await sendConversationInviteToPublicUser(fromUser, {
+        uid: target.uid,
+        talk2tmId: target.talk2tmId,
+        displayName: target.displayName,
+      });
+    } else {
+      throw new Error(t('err.contactUnavailable'));
+    }
+
+    if (res.status === 'already_connected' && res.conversation) {
+      this.ui.closePublicProfileModal();
+      this.ui.showConnectFeedback(t('connect.readyOpening'));
+      await this.connectToConversation(res.conversation.conversationId);
+    } else {
+      if (res.invite?.inviteId && (res.targetDisplayName || target.displayName)) {
+        this.ui.cacheOutgoingInviteTargetName(
+          res.invite.inviteId,
+          res.targetDisplayName || target.displayName
+        );
+      }
+      this.ui.showConnectFeedback(
+        t('connect.inviteSentTo', { name: res.targetDisplayName || target.displayName })
+      );
+      this.maybePromptJitNotifications();
+    }
+  }
+
+  private async handlePrefillChatConversation(
+    conversationId: string,
+    draftText: string
+  ): Promise<void> {
+    const activeMatch = this.hubDatingMatches.find(
+      (m) => m.conversationId === conversationId && m.status === 'matched'
+    );
+    if (activeMatch) {
+      await this.handleOpenDatingMatchChat(activeMatch);
+    } else {
+      await this.connectToConversation(conversationId);
+    }
+    this.ui.prefillChatMessage(draftText);
+  }
+
+  private stopMediaExchangeCoordinator(): void {
+    this.mediaCoordinator?.stop();
+  }
+
+  private resolveMediaPeerName(peerUid: string): string {
+    const cleanUid = (peerUid || '').trim();
+    if (!cleanUid) return t('media.requesterFallback');
+    const conv = this.hubConversations.find(
+      (c) => c.participantA === cleanUid || c.participantB === cleanUid
+    );
+    if (conv) {
+      const name = conv.participantA === cleanUid ? conv.displayNameA : conv.displayNameB;
+      if (name) return name;
+    }
+    const inv = this.hubIncomingInvites.find((i) => i.fromUid === cleanUid);
+    if (inv?.fromDisplayName) return inv.fromDisplayName;
+    const match = this.hubDatingMatches.find(
+      (m) => m.participantA === cleanUid || m.participantB === cleanUid
+    );
+    if (match) {
+      const myUid = this.currentSession?.userId || '';
+      const partner = getDatingMatchPartner(match, myUid);
+      if (partner.displayName) return partner.displayName;
+    }
+    if (this.currentRoom) {
+      if (this.currentRoom.participantA === cleanUid && this.currentRoom.participantAName) {
+        return this.currentRoom.participantAName;
+      }
+      if (this.currentRoom.participantB === cleanUid && this.currentRoom.participantBName) {
+        return this.currentRoom.participantBName;
+      }
+    }
+    return t('media.requesterFallback');
+  }
+
+  private startMediaCoordinatorIfEligible(session: UserSession | null): void {
+    if (
+      !session ||
+      !session.userId ||
+      !session.talk2tmId ||
+      isProtectedLegacyUid(session.userId) ||
+      !session.emailVerified
+    ) {
+      return;
+    }
+    const authUser = getCurrentAuthUser();
+    if (!isAuthValidAndNonAnonymous() || authUser?.uid !== session.userId) {
+      return;
+    }
+    const sessionUid = session.userId;
+
+    void this.mediaCoordinator.start(sessionUid, {
+      isPeerBlocked: (peerUid) => this.isPeerBlocked(sessionUid, peerUid),
+      onIncomingContextRequestsChanged: (requests) => {
+        if (this.currentSession?.userId === sessionUid) {
+          this.ui.updateIncomingMediaRequests(requests);
+        }
+      },
+      onNewContextRequest: (reqDoc) => {
+        if (this.currentSession?.userId !== sessionUid || this.ui.isEmailGateOpen()) return;
+        const key = `media_req:${reqDoc.transferId}`;
+        if (this.notifiedLivePillKeys.has(key)) return;
+        this.notifiedLivePillKeys.add(key);
+
+        const requesterName = this.resolveMediaPeerName(reqDoc.toUid);
+        const kindLabel =
+          reqDoc.kind === 'photo'
+            ? t('media.modePhoto')
+            : reqDoc.kind === 'audio'
+              ? t('media.modeVoice')
+              : t('media.modeClip');
+        this.ui.showLiveNotificationPill({
+          key,
+          kind: 'media_request',
+          title: t('media.pillNewRequestTitle', { name: requesterName }),
+          subtitle: t('media.pillNewRequestSub', { kind: kindLabel }),
+          actionLabel: t('media.respondBtn'),
+          avatarName: requesterName,
+          avatarSeed: reqDoc.toUid,
+          avatarPhotoUrl: this.ui.getPeerAvatarPhoto(reqDoc.toUid),
+          durationMs: 12_000,
+          onAction: () => {
+            this.ui.openMediaResponseComposer(reqDoc, requesterName);
+          },
+        });
+      },
+      onVaultUpdated: (manifest) => {
+        if (this.currentSession?.userId !== sessionUid) return;
+        if (
+          manifest.context === 'chat' &&
+          manifest.requestId &&
+          manifest.requestId === this.currentSession.conversationId &&
+          this.ui.isChatActive()
+        ) {
+          this.ui.appendOrUpdateVaultMedia(manifest);
+          return;
+        }
+        if (manifest.direction === 'sent' || this.ui.isEmailGateOpen()) return;
+
+        const key = `media:${manifest.transferId}`;
+        if (this.notifiedLivePillKeys.has(key)) return;
+        this.notifiedLivePillKeys.add(key);
+
+        const senderName = this.resolveMediaPeerName(manifest.peerUid);
+        const kindLabel =
+          manifest.kind === 'photo'
+            ? t('media.modePhoto')
+            : manifest.kind === 'audio'
+              ? t('media.modeVoice')
+              : t('media.modeClip');
+        this.ui.showLiveNotificationPill({
+          key,
+          kind: 'media',
+          title: t('media.pillNewMediaTitle', { name: senderName }),
+          subtitle: t('media.pillNewMediaSub', { kind: kindLabel }),
+          actionLabel: t('media.openBtn'),
+          avatarName: senderName,
+          avatarSeed: manifest.peerUid,
+          avatarPhotoUrl: this.ui.getPeerAvatarPhoto(manifest.peerUid),
+          durationMs: 10_000,
+          onAction: async () => {
+            if (manifest.context === 'chat' && manifest.requestId) {
+              await this.connectToConversation(manifest.requestId);
+              return;
+            }
+            const details = await this.handleFetchExplorableProfile(manifest.peerUid).catch(() => null);
+            this.ui.openUniversalProfileSheet({
+              uid: manifest.peerUid,
+              displayName: details?.displayName || senderName,
+              photoUrl: details?.photoUrl ?? this.ui.getPeerAvatarPhoto(manifest.peerUid) ?? null,
+              talk2tmId: details?.talk2tmId,
+              username: details?.username,
+              bio: details?.bio,
+              publicNote: details?.publicNote,
+              city: details?.city,
+              countryCode: details?.countryCode,
+              intent: details?.intent,
+              source: 'pill',
+            });
+          },
+        });
+      },
+      onTransferProgress: (ev) => {
+        if (this.currentSession?.userId === sessionUid) {
+          this.ui.updateVaultMediaTransferProgress(ev);
+        }
+      },
+    });
+  }
+
+  private async maybeOpenPendingDirectInviteSheet(session: UserSession): Promise<void> {
+    const pendingDirectU = getPendingInviteUsername();
+    if (!pendingDirectU) return;
+    if (pendingDirectU.toLowerCase() === (session.username || '').toLowerCase()) return;
+    if (this.ui.isEmailGateOpen() || !this.ui.isConnectViewActive()) return;
+
+    const dedupeKey = `${session.userId}:${pendingDirectU.toLowerCase()}`;
+    if (this.resolvedDirectLinkKey === dedupeKey) return;
+
+    if (!isAuthValidAndNonAnonymous()) {
+      await waitForAuthCompletion(2500);
+    }
+    if (
+      !this.currentSession ||
+      this.currentSession.userId !== session.userId ||
+      this.ui.isEmailGateOpen() ||
+      !this.ui.isConnectViewActive()
+    ) {
+      return;
+    }
+
+    const target = await resolveUsernameToProfileTarget(pendingDirectU).catch(() => null);
+    if (
+      !target ||
+      !this.currentSession ||
+      this.currentSession.userId !== session.userId ||
+      this.ui.isEmailGateOpen() ||
+      !this.ui.isConnectViewActive()
+    ) {
+      return;
+    }
+
+    this.resolvedDirectLinkKey = dedupeKey;
+    if (target.photoUrl && /^https:\/\//i.test(target.photoUrl)) {
+      cacheCandidatePhotoUrl(target.uid, target.photoUrl);
+      this.ui.refreshAccountAvatars(target.uid, target.photoUrl);
+    }
+    this.ui.openUniversalProfileSheet(target);
   }
 
   private async handleLoadPublicDirectory(cursorUpdatedAt?: string): Promise<{
@@ -4013,6 +4424,7 @@ export class Talk2TMApp {
       this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
     }
     this.attachUserBlocksSubscription(effectiveUid);
+    this.startMediaCoordinatorIfEligible(this.currentSession);
 
     // Carrega metadados da conversa bilateral para resolver nomes de participantA/participantB e lastRead
     let convRoom: Room | null = await getLocalRoom(conversationId).catch(() => null);
@@ -4072,6 +4484,20 @@ export class Talk2TMApp {
       }
     } catch (err) {
       console.warn('Erro ao carregar mensagens locais da conversa:', err);
+    }
+
+    if (this.currentSession?.talk2tmId && !isProtectedLegacyUid(effectiveUid)) {
+      void this.mediaCoordinator
+        .listChatMedia(effectiveUid, conversationId)
+        .then((items) => {
+          if (
+            this.currentSession?.userId === effectiveUid &&
+            this.currentSession?.conversationId === conversationId
+          ) {
+            this.ui.syncChatMediaFromVault(items);
+          }
+        })
+        .catch(() => {});
     }
 
     if (!navigator.onLine && this.ui.isChatActive()) {

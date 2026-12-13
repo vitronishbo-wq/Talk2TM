@@ -1879,5 +1879,173 @@ service cloud.firestore {
                                isValidGrowthTelemetryFields(request.resource.data, uid);
       allow delete: if isUser(uid) && isAccountDeletionInProgress(uid);
     }
+
+    // ====================================================================
+    // UNIVERSAL MEDIA ENGINE: mediaTransfers/{transferId}
+    // Sinalização efémera WebRTC P2P / Relay Cifrado (zero binários no Firestore)
+    // ====================================================================
+
+    function isValidMediaTransferStatus(st) {
+      return st in [
+        'requested', 'accepted', 'rejected', 'signaling',
+        'transferring', 'relay_ready', 'completed', 'expired', 'failed'
+      ];
+    }
+
+    function isValidMediaTransferData(data, transferId) {
+      return data.keys().hasAll([
+               'transferId', 'fromUid', 'toUid', 'context', 'kind', 'mimeType',
+               'captureSource', 'totalBytes', 'chunkSize', 'totalChunks',
+               'rootSha256Hex', 'status', 'deliveryMode', 'senderPubJwk',
+               'expiresAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'transferId', 'requestId', 'fromUid', 'toUid', 'context', 'kind', 'mimeType',
+               'captureSource', 'totalBytes', 'chunkSize', 'totalChunks',
+               'rootSha256Hex', 'status', 'deliveryMode', 'senderPubJwk', 'recipientPubJwk',
+               'offerSdp', 'answerSdp', 'baseIvHex', 'hkdfSaltHex', 'previewBlurDataUrl',
+               'viewOnce', 'expiresAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.transferId == transferId &&
+             (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 160)) &&
+             data.fromUid is string &&
+             data.fromUid.size() >= 1 &&
+             data.fromUid.size() <= 128 &&
+             data.toUid is string &&
+             data.toUid.size() >= 1 &&
+             data.toUid.size() <= 128 &&
+             data.fromUid != data.toUid &&
+             data.context in ['pre_match', 'chat'] &&
+             data.kind in ['photo', 'video', 'audio'] &&
+             data.mimeType is string &&
+             data.mimeType.size() >= 3 &&
+             data.mimeType.size() <= 80 &&
+             data.captureSource in ['live_camera', 'microphone', 'gallery'] &&
+             data.totalBytes is int &&
+             data.totalBytes >= 0 &&
+             data.totalBytes <= 157286400 &&
+             data.chunkSize is int &&
+             data.chunkSize >= 16384 &&
+             data.chunkSize <= 262144 &&
+             data.totalChunks is int &&
+             data.totalChunks >= 1 &&
+             data.totalChunks <= 4096 &&
+             data.rootSha256Hex is string &&
+             data.rootSha256Hex.matches('^(pending|[a-f0-9]{64})$') &&
+             isValidMediaTransferStatus(data.status) &&
+             data.deliveryMode in ['webrtc_p2p', 'encrypted_relay'] &&
+             data.senderPubJwk is string &&
+             data.senderPubJwk.size() <= 400 &&
+             (!('recipientPubJwk' in data) || (data.recipientPubJwk is string && data.recipientPubJwk.size() <= 400)) &&
+             (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 12000)) &&
+             (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 12000)) &&
+             (!('baseIvHex' in data) || (data.baseIvHex is string && data.baseIvHex.matches('^[a-f0-9]{24}$'))) &&
+             (!('hkdfSaltHex' in data) || (data.hkdfSaltHex is string && data.hkdfSaltHex.matches('^[a-f0-9]{32}$'))) &&
+             (!('previewBlurDataUrl' in data) || (
+               data.previewBlurDataUrl is string &&
+               data.previewBlurDataUrl.size() <= 750 &&
+               data.previewBlurDataUrl.matches('^data:image/(webp|jpeg);base64,[A-Za-z0-9+/=]+$')
+             )) &&
+             (!('viewOnce' in data) || data.viewOnce is bool) &&
+             data.expiresAt is string &&
+             data.expiresAt.size() >= 1 &&
+             data.expiresAt.size() <= 64 &&
+             data.createdAt is string &&
+             data.createdAt.size() >= 1 &&
+             data.createdAt.size() <= 64 &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 1 &&
+             data.updatedAt.size() <= 64;
+    }
+
+    match /mediaTransfers/{transferId} {
+      allow get: if isAuthenticated() &&
+                    isValidCompositeDatingId(transferId) &&
+                    (
+                      resource == null ||
+                      (
+                        isCallerActive() &&
+                        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
+                      )
+                    );
+      allow list: if isAuthenticated() &&
+                     isCallerActive() &&
+                     (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+                       isValidCompositeDatingId(transferId) &&
+                       isValidMediaTransferData(request.resource.data, transferId) &&
+                       isCallerActive() &&
+                       !isPairBlocked(request.resource.data.fromUid, request.resource.data.toUid) &&
+                       (
+                         (
+                           request.resource.data.fromUid == request.auth.uid &&
+                           request.resource.data.status in ['accepted', 'signaling', 'relay_ready']
+                         ) ||
+                         (
+                           request.resource.data.toUid == request.auth.uid &&
+                           request.resource.data.status == 'requested'
+                         )
+                       );
+      allow update: if isAuthenticated() &&
+                       isValidCompositeDatingId(transferId) &&
+                       isCallerActive() &&
+                       !isPairBlocked(resource.data.fromUid, resource.data.toUid) &&
+                       !(resource.data.status in ['rejected', 'completed', 'expired']) &&
+                       isValidMediaTransferData(request.resource.data, transferId) &&
+                       request.resource.data.transferId == resource.data.transferId &&
+                       request.resource.data.fromUid == resource.data.fromUid &&
+                       request.resource.data.toUid == resource.data.toUid &&
+                       request.resource.data.context == resource.data.context &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.get('requestId', null) == resource.data.get('requestId', null) &&
+                       (
+                         (
+                           request.auth.uid == resource.data.toUid &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'recipientPubJwk', 'answerSdp', 'updatedAt'
+                           ]) &&
+                           request.resource.data.status in ['accepted', 'rejected', 'signaling', 'transferring', 'completed']
+                         ) ||
+                         (
+                           request.auth.uid == resource.data.fromUid &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'kind', 'mimeType', 'captureSource', 'totalBytes', 'chunkSize', 'totalChunks',
+                             'rootSha256Hex', 'status', 'deliveryMode', 'senderPubJwk', 'recipientPubJwk',
+                             'offerSdp', 'baseIvHex', 'hkdfSaltHex', 'previewBlurDataUrl', 'viewOnce',
+                             'expiresAt', 'updatedAt'
+                           ]) &&
+                           request.resource.data.status in [
+                             'accepted', 'rejected', 'signaling', 'transferring', 'relay_ready',
+                             'completed', 'failed', 'expired'
+                           ]
+                         )
+                       );
+      allow delete: if isAuthenticated() &&
+                       isValidCompositeDatingId(transferId) &&
+                       resource != null &&
+                       (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    function isValidMediaKeyData(data, uid) {
+      return data.keys().hasAll(['uid', 'publicJwk', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'publicJwk', 'updatedAt']) &&
+             data.uid == uid &&
+             data.publicJwk is string &&
+             data.publicJwk.size() >= 20 &&
+             data.publicJwk.size() <= 400 &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 1 &&
+             data.updatedAt.size() <= 64;
+    }
+
+    match /mediaKeys/{uid} {
+      allow get: if isAuthenticated() && isCallerActive();
+      allow list: if false;
+      allow create, update: if isUser(uid) &&
+                               !isProtectedLegacyUid(uid) &&
+                               isCallerActive() &&
+                               isValidMediaKeyData(request.resource.data, uid);
+      allow delete: if isUser(uid) && isAccountDeletionInProgress(uid);
+    }
   }
 }

@@ -2975,6 +2975,113 @@ async function runEmulatorRulesTests(): Promise<void> {
       );
     });
 
+    await testCase('28. mediaTransfers/{transferId}: sinalização bilateral sem binários, bloqueio de terceiros/intrusos e eliminação pós-entrega', async () => {
+      const mTransferId = `mtr_${uidA}_${uidB}_001`;
+      const validSignal = {
+        transferId: mTransferId,
+        fromUid: uidA,
+        toUid: uidB,
+        context: 'pre_match',
+        kind: 'photo',
+        mimeType: 'image/webp',
+        captureSource: 'live_camera',
+        totalBytes: 120_000,
+        chunkSize: 65536,
+        totalChunks: 2,
+        rootSha256Hex: 'a'.repeat(64),
+        status: 'signaling',
+        deliveryMode: 'webrtc_p2p',
+        senderPubJwk: JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'abc', y: 'def' }),
+        offerSdp: '{"type":"offer","sdp":"v=0..."}',
+        expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      // C não pode criar transferência se não for fromUid/toUid
+      await assertFails(setDoc(doc(dbC, 'mediaTransfers', mTransferId), validSignal));
+      // Bloqueia contrabando de payload binário/ciphertext no Firestore
+      await assertFails(
+        setDoc(doc(dbA, 'mediaTransfers', mTransferId), {
+          ...validSignal,
+          ciphertext: 'RAW_BASE64_SMUGGLING',
+        })
+      );
+
+      // Remetente A cria sinalização WebRTC legítima
+      await assertSucceeds(setDoc(doc(dbA, 'mediaTransfers', mTransferId), validSignal));
+      // Terceiro C não lê nem lista sinalizações alheias
+      await assertFails(getDoc(doc(dbC, 'mediaTransfers', mTransferId)));
+      await assertFails(getDocs(query(collection(dbC, 'mediaTransfers'), where('toUid', '==', uidB))));
+
+      // Destinatário B responde com recipientPubJwk + answerSdp
+      await assertSucceeds(
+        updateDoc(doc(dbB, 'mediaTransfers', mTransferId), {
+          status: 'transferring',
+          recipientPubJwk: JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'ghi', y: 'jkl' }),
+          answerSdp: '{"type":"answer","sdp":"v=0..."}',
+          updatedAt: new Date().toISOString(),
+        })
+      );
+
+      // B não pode adulterar fromUid ou rootSha256Hex
+      await assertFails(
+        updateDoc(doc(dbB, 'mediaTransfers', mTransferId), {
+          rootSha256Hex: 'b'.repeat(64),
+          updatedAt: new Date().toISOString(),
+        })
+      );
+
+      // Participante apaga sinalização após conclusão (Burn)
+      await assertFails(deleteDoc(doc(dbC, 'mediaTransfers', mTransferId)));
+      await assertSucceeds(deleteDoc(doc(dbA, 'mediaTransfers', mTransferId)));
+
+      // Pedido pré-match + recusa (rejected) e campos de Relay (baseIvHex + hkdfSaltHex)
+      const pmTransferId = `pm_${uidB}_${uidA}_002`;
+      await assertSucceeds(
+        setDoc(doc(dbB, 'mediaTransfers', pmTransferId), {
+          ...validSignal,
+          transferId: pmTransferId,
+          requestId: pmTransferId,
+          status: 'requested',
+          totalBytes: 0,
+          totalChunks: 1,
+          rootSha256Hex: 'pending',
+          recipientPubJwk: JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'ghi', y: 'jkl' }),
+          offerSdp: '',
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'mediaTransfers', pmTransferId), {
+          status: 'relay_ready',
+          baseIvHex: '0123456789abcdef01234567',
+          hkdfSaltHex: '0123456789abcdef0123456789abcdef',
+          totalBytes: 42000,
+          totalChunks: 1,
+          rootSha256Hex: 'c'.repeat(64),
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'mediaTransfers', pmTransferId), {
+          status: 'rejected',
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertSucceeds(deleteDoc(doc(dbB, 'mediaTransfers', pmTransferId)));
+
+      // mediaKeys/{uid}: dono publica chave pública ECDH P-256, ativo lê por getDoc, list e escrita de terceiro bloqueadas
+      const validKeyDoc = {
+        uid: uidA,
+        publicJwk: JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'abc', y: 'def' }),
+        updatedAt: nowIso,
+      };
+      await assertSucceeds(setDoc(doc(dbA, 'mediaKeys', uidA), validKeyDoc));
+      await assertSucceeds(getDoc(doc(dbB, 'mediaKeys', uidA)));
+      await assertFails(getDocs(query(collection(dbB, 'mediaKeys'), limit(5))));
+      await assertFails(setDoc(doc(dbC, 'mediaKeys', uidA), validKeyDoc));
+    });
+
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);
   } finally {
     await testEnv.cleanup();

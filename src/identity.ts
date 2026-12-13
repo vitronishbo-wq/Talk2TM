@@ -2492,6 +2492,18 @@ export async function deleteOwnAccountCompletely(params: {
     refLinksSnap.forEach((d) => batchDeleteRefs.push(d.ref));
   }
 
+  // 6c. Sinalizações efémeras e chave pública do cofre de mídia (antes do finalBatch)
+  const [mediaFromSnap, mediaToSnap, mediaKeySnap] = await Promise.all([
+    getDocs(query(collection(db, 'mediaTransfers'), where('fromUid', '==', uid), limit(100))).catch(() => null),
+    getDocs(query(collection(db, 'mediaTransfers'), where('toUid', '==', uid), limit(100))).catch(() => null),
+    getDoc(doc(db, 'mediaKeys', uid)).catch(() => null),
+  ]);
+  mediaFromSnap?.forEach((d) => batchDeleteRefs.push(d.ref));
+  mediaToSnap?.forEach((d) => batchDeleteRefs.push(d.ref));
+  if (mediaKeySnap && mediaKeySnap.exists()) {
+    batchDeleteRefs.push(doc(db, 'mediaKeys', uid));
+  }
+
   // Executa todas as deleções de relacionamento e histórico antes da remoção final da raiz da conta
   await commitBatchDeletionsInChunks(db, batchDeleteRefs);
 
@@ -2551,6 +2563,8 @@ export async function deleteOwnAccountCompletely(params: {
   const deletedList = Array.from(deletedConversationIds);
   clearLocalCachedUserPrivacy(uid);
   removeAccountFromLocalVault(uid, deletedList);
+  const { deleteAccountVaultMemory } = await import('./media/engine/vault');
+  deleteAccountVaultMemory(uid);
   await clearAccountScopedIndexedDBData(deletedList, uid);
 
   return { deletedConversationIds: deletedList };

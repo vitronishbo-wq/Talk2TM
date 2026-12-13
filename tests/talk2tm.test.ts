@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { runMediaEnginePhase1Tests } from './media-engine.test';
 import {
   CONFIG,
   ACCESS_CONFIG,
@@ -288,12 +289,15 @@ import {
 } from '../src/referral';
 import {
   PUBLIC_NOTE_MAX_LENGTH,
+  buildProfileIcebreakerSuggestions,
   buildPublicDirectoryEntryPayload,
   clearLocalCachedUserPrivacy,
   clearPrivacyMemoryForTests,
   filterDirectoryEntriesForViewer,
   getDefaultUserPrivacy,
+  isDiscoverableDatingProfilePublic,
   loadLocalCachedUserPrivacy,
+  mergeExplorableProfileTarget,
   normalizeUserPrivacySettings,
   saveLocalCachedUserPrivacy,
 } from '../src/privacy';
@@ -6244,6 +6248,152 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'DatingPanel deve preencher cidade/bio por defeito quando deixados em branco mantendo regras do Firestore e +18 intactos'
     );
   });
+
+  // 103. Universal Profile Sheet: fusão segura de dados, proteção de perfil privado, icebreakers em 1 toque e pontos clicáveis
+  await checkAsync('Universal Profile Sheet: fusão segura, bloqueio de perfil privado, icebreakers 1-toque e fotos/nomes clicáveis', async () => {
+    const merged = mergeExplorableProfileTarget(
+      {
+        uid: 'uid_peer_1',
+        displayName: 'Sofia',
+        source: 'invite',
+        inviteId: 'inv_1',
+      },
+      {
+        uid: 'uid_peer_1',
+        talk2tmId: 'TM-SOF1-9988',
+        username: 'sofia_luanda',
+        photoUrl: 'https://cdn.talk2tm.test/sofia.webp',
+        age: 26,
+        city: 'Luanda',
+        countryCode: 'AO',
+        intent: 'meet_people',
+        bio: 'Café e conversas leves.',
+        publicNote: 'Disponível hoje',
+        datingLoaded: true,
+        publicLoaded: true,
+      }
+    );
+    assert(
+      merged.uid === 'uid_peer_1' &&
+        merged.source === 'invite' &&
+        merged.inviteId === 'inv_1' &&
+        merged.age === 26 &&
+        merged.city === 'Luanda' &&
+        merged.photoUrl === 'https://cdn.talk2tm.test/sofia.webp' &&
+        merged.datingLoaded === true &&
+        merged.publicLoaded === true,
+      'mergeExplorableProfileTarget deve enriquecer perfil preservando uid, source e metadados originais'
+    );
+
+    const rejectedUrl = mergeExplorableProfileTarget(
+      { uid: 'uid_peer_2', displayName: 'Marcos', source: 'chat' },
+      { photoUrl: 'javascript:alert(1)' as any, publicNote: 'Ok' }
+    );
+    assert(
+      rejectedUrl.photoUrl === null && rejectedUrl.publicNote === 'Ok',
+      'mergeExplorableProfileTarget deve bloquear URLs não autorizadas em photoUrl'
+    );
+
+    assert(
+      isDiscoverableDatingProfilePublic({
+        discoverable: true,
+        paused: false,
+        suspended: false,
+        adultConfirmed: true,
+        age: 22,
+      }) === true &&
+        isDiscoverableDatingProfilePublic({
+          discoverable: true,
+          paused: true,
+          suspended: false,
+          adultConfirmed: true,
+          age: 22,
+        }) === false &&
+        isDiscoverableDatingProfilePublic({
+          discoverable: false,
+          paused: false,
+          suspended: false,
+          adultConfirmed: true,
+          age: 22,
+        }) === false &&
+        isDiscoverableDatingProfilePublic({
+          discoverable: true,
+          paused: false,
+          suspended: false,
+          adultConfirmed: true,
+          age: 17,
+        }) === false,
+      'isDiscoverableDatingProfilePublic deve ocultar perfis pausados, privados, suspensos ou menores de 18'
+    );
+
+    const icebreakers = buildProfileIcebreakerSuggestions(
+      { displayName: 'Sofia Costa', city: 'Luanda', intent: 'serious' },
+      {
+        byCity: (city, name) => `Olá ${name}, o que mais gostas em ${city}?`,
+        byIntent: (intentLabel, name) => `Olá ${name}! Vi que procuras ${intentLabel}.`,
+        generic: (name) => `Olá ${name}! Tudo bem por aí?`,
+        intentLabels: {
+          serious: 'Relação séria',
+          meet_people: 'Conhecer pessoas',
+          chat: 'Conversar',
+        },
+      }
+    );
+    assert(
+      icebreakers.length === 2 &&
+        icebreakers[0] === 'Olá Sofia, o que mais gostas em Luanda?' &&
+        icebreakers[1] === 'Olá Sofia! Vi que procuras Relação séria.',
+      'buildProfileIcebreakerSuggestions deve usar o primeiro nome com sugestões distintas por cidade e intenção'
+    );
+
+    const fallbackIcebreakers = buildProfileIcebreakerSuggestions(
+      { displayName: 'Pedro' },
+      {
+        byCity: (city, name) => `${name}:${city}`,
+        byIntent: (intentLabel, name) => `${name}:${intentLabel}`,
+        generic: (name) => `Olá ${name}! Tudo bem por aí?`,
+        intentLabels: {
+          serious: 'Relação séria',
+          meet_people: 'Conhecer pessoas',
+          chat: 'Conversar',
+        },
+      }
+    );
+    assert(
+      fallbackIcebreakers.length === 1 &&
+        fallbackIcebreakers[0] === 'Olá Pedro! Tudo bem por aí?',
+      'buildProfileIcebreakerSuggestions deve gerar quebra-gelo genérico quando não houver cidade ou intenção pública'
+    );
+
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    assert(
+      panelSrc.includes('onInspectCandidate') &&
+        panelSrc.includes('onInspectMatchPartner') &&
+        panelSrc.includes('triggerLikeForCandidate') &&
+        panelSrc.includes('ttm-dating-hero-media is-inspectable'),
+      'DatingPanel deve tornar foto/nome no card e avatares/nomes em Matches clicáveis'
+    );
+    assert(
+      domSrc.includes('openUniversalProfileSheet') &&
+        domSrc.includes('prefillChatMessage') &&
+        domSrc.includes('ttm-room-partner-btn') &&
+        domSrc.includes('ttm-profile-icebreaker-btn'),
+      'dom.ts deve unificar a exploração na folha universal com cabeçalho do chat e icebreakers em 1 toque'
+    );
+    assert(
+      appSrc.includes('handleFetchExplorableProfile') &&
+        appSrc.includes('maybeOpenPendingDirectInviteSheet') &&
+        appSrc.includes('onPrefillChatConversation'),
+      'app.ts deve conectar busca paralela de perfil, convites diretos ?u=@username e abertura pré-preenchida no chat'
+    );
+  });
+
+  // 104. Universal Media Exchange Engine (Fase 1): P2P WebRTC, Relay cifrado offline, retoma de chunks, quota 85%, Vault LRU/TTL
+  const mediaRes = await runMediaEnginePhase1Tests();
+  passed += mediaRes.passed;
+  total += mediaRes.total;
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };

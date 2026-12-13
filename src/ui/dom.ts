@@ -6,10 +6,12 @@ import {
   DatingDiscoveryFilters,
   DatingDiscoveryResult,
   DatingEvaluationDecision,
+  DatingIntent,
   DatingLikeResult,
   DatingMatch,
   DatingProfile,
   DatingProfileInput,
+  ExplorableProfileTarget,
   Message,
   PendingPhotoUploadRecord,
   PublicDirectoryEntry,
@@ -20,13 +22,18 @@ import {
   UserPrivacySettings,
   UserSession,
 } from '../types';
-import { PUBLIC_NOTE_MAX_LENGTH } from '../privacy';
+import {
+  buildProfileIcebreakerSuggestions,
+  mergeExplorableProfileTarget,
+  PUBLIC_NOTE_MAX_LENGTH,
+} from '../privacy';
 import type { StorageAvailabilityResult } from '../media/photo';
 import {
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
   getOwnCachedPhotoUrl,
   getUnseenDatingMatches,
+  shouldDisplayCandidatePhoto,
 } from '../dating';
 import {
   buildWhatsAppReferralShareUrl,
@@ -51,10 +58,10 @@ import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
 import { getLocalConversationsForUser } from '../storage/indexeddb';
 import { PWAPromptBar } from './pwa-prompt';
-import { getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '../utils/phone';
+import { getCountryByIso, getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '../utils/phone';
 import { createPhoneInputField, PhoneInputField } from './phone-input';
 import { clearReloadDraft, getActiveBuildVersion, loadReloadDraft, saveReloadDraft } from '../utils/build-info';
-import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, t } from '../i18n';
+import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, t, TranslationKey } from '../i18n';
 import {
   LocalIdentity,
   buildPickerAccountSummary,
@@ -64,10 +71,24 @@ import {
   validateLocalPin,
   validateUsername,
 } from '../identity';
+import {
+  MediaEngineKind,
+  MediaSignalingDocument,
+  ProcessedMediaAsset,
+  TransferProgressEvent,
+  VaultManifestRecord,
+} from '../media/engine';
+import {
+  formatBytesCompact,
+  formatCaptureSourceLabel,
+  formatDurationClock,
+  MediaCaptureComposerModal,
+  MediaVaultLightboxModal,
+} from './media-exchange-modal';
 
 export interface LiveNotificationPillOptions {
   key: string;
-  kind: 'invite' | 'match' | 'message' | 'jit';
+  kind: 'invite' | 'match' | 'message' | 'jit' | 'media_request' | 'media';
   title: string;
   subtitle: string;
   actionLabel: string;
@@ -76,6 +97,7 @@ export interface LiveNotificationPillOptions {
   avatarPhotoUrl?: string | null;
   durationMs?: number;
   onAction: () => void | Promise<void>;
+  onInspect?: () => void;
   onDismiss?: () => void;
 }
 
@@ -186,6 +208,37 @@ export interface UIEvents {
   onSwitchDeviceAccount?: (uid: string) => Promise<void>;
   onForgetDeviceAccount?: (uid: string) => Promise<void>;
   onRequestAddAccount?: () => void;
+  onFetchExplorableProfile?: (uid: string) => Promise<Partial<ExplorableProfileTarget> | null>;
+  onInviteExplorableProfile?: (target: ExplorableProfileTarget) => Promise<void>;
+  onPrefillChatConversation?: (conversationId: string, draftText: string) => Promise<void>;
+  onRequestPreMatchMedia?: (params: {
+    peerUid: string;
+    kind: MediaEngineKind;
+    viewOnce?: boolean;
+  }) => Promise<void>;
+  onRespondPreMatchRequest?: (params: {
+    requestDoc: MediaSignalingDocument;
+    asset: ProcessedMediaAsset;
+    viewOnce: boolean;
+    signal: AbortSignal;
+    onProgress: (ev: TransferProgressEvent) => void;
+  }) => Promise<void>;
+  onDeclinePreMatchRequest?: (transferId: string) => Promise<void>;
+  onSendChatMedia?: (params: {
+    conversationId: string;
+    peerUid: string;
+    asset: ProcessedMediaAsset;
+    viewOnce: boolean;
+    signal: AbortSignal;
+    onProgress: (ev: TransferProgressEvent) => void;
+  }) => Promise<void>;
+  onLoadPeerPreMatchMedia?: (peerUid: string) => Promise<VaultManifestRecord[]>;
+  onLoadChatMedia?: (conversationId: string) => Promise<VaultManifestRecord[]>;
+  onOpenVaultMedia?: (
+    transferId: string,
+    consumeViewOnce: boolean
+  ) => Promise<{ blob: Blob; manifest: VaultManifestRecord }>;
+  onDeleteVaultMedia?: (transferId: string) => Promise<void>;
 }
 
 export class ChatUI {
@@ -326,6 +379,7 @@ export class ChatUI {
   private activeHubDest: 'discover' | 'matches' | 'connections' | 'account' = 'discover';
   private lastDatingUid: string | null = null;
   private unseenDatingMatchCount = 0;
+  private lastDatingMatches: DatingMatch[] = [];
   private connectSelfTitleEl!: HTMLElement;
   private connectSelfNameEl!: HTMLElement;
   private connectSelfPhoneEl!: HTMLElement;
@@ -425,20 +479,46 @@ export class ChatUI {
   private privacyFeedbackEl!: HTMLElement;
   private currentPrivacyState: UserPrivacySettings | null = null;
   private publicProfileModalEl!: HTMLElement;
+  private publicProfileBoxEl!: HTMLElement;
+  private publicProfileHeroWrapEl!: HTMLElement;
+  private publicProfilePhotoEl!: HTMLImageElement;
+  private publicProfilePhotoExpandBtnEl!: HTMLButtonElement;
   private publicProfileAvatarSlotEl!: HTMLElement;
   private publicProfileNameEl!: HTMLElement;
   private publicProfileUsernameEl!: HTMLElement;
+  private publicProfileMetaEl!: HTMLElement;
+  private publicProfileLoadingEl!: HTMLElement;
+  private publicProfileBioWrapEl!: HTMLElement;
+  private publicProfileBioLabelEl!: HTMLElement;
+  private publicProfileBioEl!: HTMLElement;
   private publicProfileNoteWrapEl!: HTMLElement;
   private publicProfileNoteLabelEl!: HTMLElement;
   private publicProfileNoteEl!: HTMLElement;
+  private publicProfileIcebreakersWrapEl!: HTMLElement;
+  private publicProfileIcebreakersTitleEl!: HTMLElement;
+  private publicProfileIcebreakersListEl!: HTMLElement;
+  private profileContextSectionEl!: HTMLElement;
+  private profileContextTitleEl!: HTMLElement;
+  private profileContextRequestRowEl!: HTMLElement;
+  private profileContextVaultListEl!: HTMLElement;
+  private profileContextNonce = 0;
   private publicProfileHintEl!: HTMLElement;
   private publicProfilePrimaryBtnEl!: HTMLButtonElement;
+  private publicProfileSecondaryBtnEl!: HTMLButtonElement;
+  private publicProfileSafetyRowEl!: HTMLElement;
   private publicProfileReportBtnEl!: HTMLButtonElement;
   private publicProfileBlockBtnEl!: HTMLButtonElement;
   private publicProfileCloseBtnEl!: HTMLButtonElement;
-  private activePublicProfileEntry: PublicDirectoryEntry | null = null;
+  private activeProfileTarget: ExplorableProfileTarget | null = null;
+  private activeProfileFetchNonce = 0;
+  private isProfilePhotoExpanded = false;
   private connectIncomingTitleEl!: HTMLElement;
   private incomingInvitesListEl!: HTMLElement;
+  private incomingMediaRequestsSectionEl!: HTMLElement;
+  private incomingMediaRequestsTitleEl!: HTMLElement;
+  private incomingMediaRequestsListEl!: HTMLElement;
+  private incomingMediaRequests: MediaSignalingDocument[] = [];
+  private pendingMediaRequestsSent: Set<string> = new Set();
   private connectOutgoingTitleEl!: HTMLElement;
   private outgoingInvitesListEl!: HTMLElement;
   private connectConvTitleEl!: HTMLElement;
@@ -458,6 +538,12 @@ export class ChatUI {
     outgoing: ConversationInvite[];
     conversations: Conversation[];
   } | null = null;
+
+  private mediaComposerModal!: MediaCaptureComposerModal;
+  private mediaLightboxModal!: MediaVaultLightboxModal;
+  private mediaAttachBtnEl!: HTMLButtonElement;
+  private renderedVaultMedia: Map<string, VaultManifestRecord> = new Map();
+  private chatMediaTransferProgress: Map<string, TransferProgressEvent> = new Map();
 
   // Tela de Chat
   private chatViewEl!: HTMLElement;
@@ -738,6 +824,9 @@ export class ChatUI {
     this.appWrapper.appendChild(this.accountPickerModalEl);
     this.appWrapper.appendChild(this.publicProfileModalEl);
     this.appWrapper.appendChild(this.emailGateModalEl);
+
+    this.mediaComposerModal = new MediaCaptureComposerModal(this.appWrapper);
+    this.mediaLightboxModal = new MediaVaultLightboxModal(this.appWrapper);
 
     this.container.appendChild(this.appWrapper);
 
@@ -2668,6 +2757,17 @@ export class ChatUI {
     this.chatsOnlyWrapEl.appendChild(this.chatsIncomingSectionEl);
     this.chatsOnlyWrapEl.appendChild(convCard);
 
+    this.incomingMediaRequestsSectionEl = document.createElement('div');
+    this.incomingMediaRequestsSectionEl.className = 'ttm-section ttm-media-requests-section';
+    this.incomingMediaRequestsSectionEl.style.display = 'none';
+    this.incomingMediaRequestsTitleEl = document.createElement('div');
+    this.incomingMediaRequestsTitleEl.className = 'ttm-section-head';
+    this.incomingMediaRequestsTitleEl.textContent = t('media.incomingRequestsTitle');
+    this.incomingMediaRequestsListEl = document.createElement('div');
+    this.incomingMediaRequestsListEl.className = 'ttm-connect-list';
+    this.incomingMediaRequestsSectionEl.appendChild(this.incomingMediaRequestsTitleEl);
+    this.incomingMediaRequestsSectionEl.appendChild(this.incomingMediaRequestsListEl);
+
     this.requestsEmptyCardEl = document.createElement('div');
     this.requestsEmptyCardEl.className = 'ttm-connect-empty ttm-requests-empty';
     this.requestsEmptyCardEl.textContent = t('connect.requestsEmptyHint');
@@ -2675,6 +2775,7 @@ export class ChatUI {
     this.invitesExploreWrapEl = document.createElement('div');
     this.invitesExploreWrapEl.className = 'ttm-connect-subpane';
     this.invitesExploreWrapEl.style.display = 'none';
+    this.invitesExploreWrapEl.appendChild(this.incomingMediaRequestsSectionEl);
     this.invitesExploreWrapEl.appendChild(incomingCard);
     this.invitesExploreWrapEl.appendChild(inviteCard);
     this.invitesExploreWrapEl.appendChild(outgoingCard);
@@ -2734,6 +2835,36 @@ export class ChatUI {
         if (!this.events.onBlockUser) return;
         await this.events.onBlockUser(targetUid, targetName);
         this.openBlockedDoneModal(targetName);
+      },
+      onInspectCandidate: (candidate) => {
+        this.openUniversalProfileSheet({
+          uid: candidate.uid,
+          talk2tmId: candidate.talk2tmId,
+          displayName: candidate.displayName,
+          photoUrl: shouldDisplayCandidatePhoto(candidate) ? (candidate.photoUrl || null) : null,
+          age: candidate.age,
+          gender: candidate.gender,
+          countryCode: candidate.countryCode,
+          city: candidate.city,
+          intent: candidate.intent,
+          bio: candidate.bio,
+          source: 'dating',
+          datingLoaded: true,
+        });
+      },
+      onInspectMatchPartner: (match) => {
+        const myUid = this.currentSession?.userId || '';
+        const partner = getDatingMatchPartner(match, myUid);
+        if (!partner.uid) return;
+        this.openUniversalProfileSheet({
+          uid: partner.uid,
+          talk2tmId: partner.talk2tmId,
+          displayName: partner.displayName || t('connect.defaultContact'),
+          photoUrl: getCachedCandidatePhotoUrl(partner.uid) || null,
+          matchId: match.matchId,
+          conversationId: match.conversationId,
+          source: 'match',
+        });
       },
     });
     // Monta Explorar Pessoas dentro da vista dedicada em Descobrir -> Pessoas (isolamento absoluto de dados)
@@ -2817,7 +2948,8 @@ export class ChatUI {
   }
 
   private syncConnectSubtabLabels(): void {
-    const incomingCount = this.lastHubData?.incoming?.length || 0;
+    const incomingCount =
+      (this.lastHubData?.incoming?.length || 0) + this.incomingMediaRequests.length;
     if (this.subtabChatsBtnEl) {
       this.subtabChatsBtnEl.textContent = t('connect.subtabChats');
     }
@@ -2844,6 +2976,7 @@ export class ChatUI {
   }
 
   public updateDatingMatches(matches: DatingMatch[], myUid: string): void {
+    this.lastDatingMatches = matches;
     this.unseenDatingMatchCount = myUid ? getUnseenDatingMatches(matches, myUid).length : 0;
     this.syncDatingTabLabel();
     this.datingPanel?.updateMatches(matches);
@@ -3037,6 +3170,45 @@ export class ChatUI {
     sendBtn.textContent = t('chat.sendBtn');
     this.sendBtnEl = sendBtn;
 
+    this.mediaAttachBtnEl = document.createElement('button');
+    this.mediaAttachBtnEl.id = 'ttm-btn-attach-media';
+    this.mediaAttachBtnEl.type = 'button';
+    this.mediaAttachBtnEl.className = 'ttm-btn-attach-media';
+    this.mediaAttachBtnEl.title = t('media.attachBtnTitle');
+    this.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
+    this.mediaAttachBtnEl.style.display = 'none';
+    this.mediaAttachBtnEl.innerHTML =
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+    this.mediaAttachBtnEl.addEventListener('click', () => {
+      if (
+        this.isChatBlocked ||
+        !this.currentSession?.talk2tmId ||
+        !this.currentSession?.conversationId ||
+        !this.currentChatPartnerUid ||
+        !this.events.onSendChatMedia
+      ) {
+        return;
+      }
+      const convId = this.currentSession.conversationId;
+      const peerUid = this.currentChatPartnerUid;
+      this.mediaComposerModal.open({
+        context: 'chat',
+        targetName: this.currentChatPartnerName || t('connect.defaultContact'),
+        initialMode: 'photo',
+        allowViewOnce: true,
+        onSend: async ({ asset, viewOnce, signal, onProgress }) => {
+          await this.events.onSendChatMedia!({
+            conversationId: convId,
+            peerUid,
+            asset,
+            viewOnce,
+            signal,
+            onProgress,
+          });
+        },
+      });
+    });
+
     const inputShell = document.createElement('div');
     inputShell.className = 'ttm-input-shell';
     inputShell.appendChild(this.msgInputEl);
@@ -3044,6 +3216,7 @@ export class ChatUI {
 
     const inputRow = document.createElement('div');
     inputRow.className = 'ttm-input-row';
+    inputRow.appendChild(this.mediaAttachBtnEl);
     inputRow.appendChild(inputShell);
     inputRow.appendChild(sendBtn);
 
@@ -4181,6 +4354,13 @@ export class ChatUI {
     if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
     if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
     this.closePublicProfileModal();
+    this.mediaComposerModal?.close();
+    this.mediaLightboxModal?.close();
+    this.incomingMediaRequests = [];
+    this.pendingMediaRequestsSent.clear();
+    this.renderedVaultMedia.clear();
+    this.chatMediaTransferProgress.clear();
+    this.renderIncomingMediaRequests();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
@@ -4212,6 +4392,7 @@ export class ChatUI {
     this.setConnectSubtab('chats');
     this.syncConnectSubtabLabels();
     this.unseenDatingMatchCount = 0;
+    this.lastDatingMatches = [];
     this.datingPanel?.reset();
     this.syncDatingTabLabel();
     this.currentSession = null;
@@ -4366,6 +4547,9 @@ export class ChatUI {
     }
     if (this.sendBtnEl) {
       this.sendBtnEl.disabled = blocked;
+    }
+    if (this.mediaAttachBtnEl) {
+      this.mediaAttachBtnEl.disabled = blocked;
     }
   }
 
@@ -4780,6 +4964,7 @@ export class ChatUI {
       this.lastDatingUid = session.userId;
       this.activeHubDest = options?.initialDest || 'discover';
       this.unseenDatingMatchCount = 0;
+      this.lastDatingMatches = [];
       this.syncDatingTabLabel();
     } else if (options?.initialDest) {
       this.activeHubDest = options.initialDest;
@@ -4898,21 +5083,45 @@ export class ChatUI {
       const safePartnerName = partnerName || t('connect.defaultContact');
       const isCurrent = Boolean(this.activeChatConvId && this.activeChatConvId === conv.conversationId);
 
-      const item = document.createElement('button');
-      item.type = 'button';
+      const item = document.createElement('div');
+      item.setAttribute('role', 'button');
+      item.tabIndex = 0;
       item.className = isCurrent
         ? 'ttm-connect-item ttm-chat-list-row is-active-chat'
         : 'ttm-connect-item ttm-chat-list-row';
       item.dataset.conversationId = conv.conversationId;
 
-      item.appendChild(
-        createMonogramAvatar(
-          safePartnerName,
-          partnerUid || safePartnerName,
-          'md',
-          this.resolveAccountAvatarPhoto(partnerUid || '')
-        )
+      const partnerTalk2tmId = isA ? conv.talk2tmIdB : conv.talk2tmIdA;
+      const partnerAvatar = createMonogramAvatar(
+        safePartnerName,
+        partnerUid || safePartnerName,
+        'md',
+        this.resolveAccountAvatarPhoto(partnerUid || '')
       );
+      if (partnerUid && !isProtectedLegacyUid(partnerUid)) {
+        partnerAvatar.classList.add('is-inspectable');
+        partnerAvatar.setAttribute('role', 'button');
+        partnerAvatar.tabIndex = 0;
+        partnerAvatar.setAttribute('aria-label', t('explore.viewProfileAria', { name: safePartnerName }));
+        const inspectChatPartner = (e: Event) => {
+          e.stopPropagation();
+          this.openUniversalProfileSheet({
+            uid: partnerUid,
+            talk2tmId: partnerTalk2tmId,
+            displayName: safePartnerName,
+            conversationId: conv.conversationId,
+            source: 'chat',
+          });
+        };
+        partnerAvatar.addEventListener('click', inspectChatPartner);
+        partnerAvatar.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            inspectChatPartner(e);
+          }
+        });
+      }
+      item.appendChild(partnerAvatar);
 
       const meta = document.createElement('div');
       meta.className = 'ttm-connect-item-meta';
@@ -4947,15 +5156,27 @@ export class ChatUI {
       meta.appendChild(subLine);
       item.appendChild(meta);
 
-      item.addEventListener('click', async () => {
-        if (item.disabled) return;
-        item.disabled = true;
+      let openingConv = false;
+      const openConv = async () => {
+        if (openingConv) return;
+        openingConv = true;
+        item.classList.add('is-loading');
         try {
           await this.events.onOpenConversation?.(conv.conversationId);
         } catch (err) {
           this.showConnectFeedback(this.extractReadableError(err), true);
         } finally {
-          item.disabled = false;
+          openingConv = false;
+          item.classList.remove('is-loading');
+        }
+      };
+      item.addEventListener('click', () => {
+        void openConv();
+      });
+      item.addEventListener('keydown', (e) => {
+        if (e.target === item && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          void openConv();
         }
       });
 
@@ -4968,17 +5189,57 @@ export class ChatUI {
     item.className = 'ttm-connect-item ttm-invite-card';
 
     const senderName = inv.fromDisplayName || t('connect.defaultContact');
-    item.appendChild(
-      createMonogramAvatar(
-        senderName,
-        inv.fromUid || senderName,
-        'md',
-        this.resolveAccountAvatarPhoto(inv.fromUid || '')
-      )
+    const inspectSender = () => {
+      if (!inv.fromUid) return;
+      this.openUniversalProfileSheet({
+        uid: inv.fromUid,
+        talk2tmId: inv.fromTalk2tmId,
+        displayName: senderName,
+        photoUrl: this.resolveAccountAvatarPhoto(inv.fromUid) || null,
+        inviteId: inv.inviteId,
+        conversationId: inv.conversationId,
+        source: 'invite',
+      });
+    };
+
+    const avatarEl = createMonogramAvatar(
+      senderName,
+      inv.fromUid || senderName,
+      'md',
+      this.resolveAccountAvatarPhoto(inv.fromUid || '')
     );
+    if (inv.fromUid) {
+      avatarEl.classList.add('is-inspectable');
+      avatarEl.setAttribute('role', 'button');
+      avatarEl.tabIndex = 0;
+      avatarEl.setAttribute('aria-label', t('explore.viewProfileAria', { name: senderName }));
+      avatarEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        inspectSender();
+      });
+      avatarEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          inspectSender();
+        }
+      });
+    }
+    item.appendChild(avatarEl);
 
     const meta = document.createElement('div');
-    meta.className = 'ttm-connect-item-meta';
+    meta.className = inv.fromUid ? 'ttm-connect-item-meta is-inspectable' : 'ttm-connect-item-meta';
+    if (inv.fromUid) {
+      meta.setAttribute('role', 'button');
+      meta.tabIndex = 0;
+      meta.setAttribute('aria-label', t('explore.viewProfileAria', { name: senderName }));
+      meta.addEventListener('click', inspectSender);
+      meta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          inspectSender();
+        }
+      });
+    }
     const nameEl = document.createElement('div');
     nameEl.className = 'ttm-connect-item-name ttm-invite-card-title';
     nameEl.textContent = t('connect.wantsToChat', { name: senderName });
@@ -5119,15 +5380,19 @@ export class ChatUI {
 
     if (this.requestsEmptyCardEl) {
       this.requestsEmptyCardEl.style.display =
-        data.incoming.length === 0 && pendingOutgoing.length === 0 ? 'block' : 'none';
+        data.incoming.length === 0 &&
+        pendingOutgoing.length === 0 &&
+        this.incomingMediaRequests.length === 0
+          ? 'block'
+          : 'none';
     }
 
     // 3. Conversas Bilaterais Ativas (lista pesquisável, linha clicável)
     this.renderConversationsList();
 
     this.renderPublicDirectoryList();
-    if (this.activePublicProfileEntry && this.publicProfileModalEl?.style.display === 'flex') {
-      this.syncPublicProfileModalActions(this.activePublicProfileEntry);
+    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+      this.renderUniversalProfileSheet();
     }
   }
 
@@ -5281,8 +5546,8 @@ export class ChatUI {
     const before = this.publicDirEntries.length;
     this.publicDirEntries = this.publicDirEntries.filter((entry) => !blockedUids.has(entry.uid));
     if (
-      this.activePublicProfileEntry &&
-      blockedUids.has(this.activePublicProfileEntry.uid)
+      this.activeProfileTarget &&
+      blockedUids.has(this.activeProfileTarget.uid)
     ) {
       this.closePublicProfileModal();
     }
@@ -5407,7 +5672,19 @@ export class ChatUI {
       row.className = 'ttm-explore-row';
 
       const mainLine = document.createElement('div');
-      mainLine.className = 'ttm-explore-main';
+      mainLine.className = 'ttm-explore-main is-inspectable';
+      mainLine.setAttribute('role', 'button');
+      mainLine.tabIndex = 0;
+      mainLine.setAttribute('aria-label', t('explore.viewProfileAria', { name: entry.displayName }));
+      mainLine.addEventListener('click', () => {
+        this.openPublicProfileModal(entry);
+      });
+      mainLine.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.openPublicProfileModal(entry);
+        }
+      });
 
       // EXCLUSIVAMENTE a foto autorizada por entry.photoUrl (nunca cache interno de Dating)
       const avatarEl = createMonogramAvatar(
@@ -5543,6 +5820,24 @@ export class ChatUI {
     }
   }
 
+  private formatProfileIntentLabel(intent: DatingIntent): string {
+    if (intent === 'serious') return t('dating.intentSerious');
+    if (intent === 'chat') return t('dating.intentChat');
+    return t('dating.intentMeetPeople');
+  }
+
+  private findActiveMatchForPeer(peerUid: string): DatingMatch | null {
+    const myUid = this.currentSession?.userId || '';
+    if (!peerUid || !myUid) return null;
+    return (
+      this.lastDatingMatches.find(
+        (m) =>
+          m.status === 'matched' &&
+          (m.participantA === peerUid || m.participantB === peerUid)
+      ) || null
+    );
+  }
+
   private buildPublicProfileModal(): void {
     this.publicProfileModalEl = document.createElement('div');
     this.publicProfileModalEl.id = 'ttm-public-profile-modal';
@@ -5554,17 +5849,65 @@ export class ChatUI {
       }
     });
 
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box';
+    this.publicProfileBoxEl = document.createElement('div');
+    this.publicProfileBoxEl.className = 'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box';
+
+    this.publicProfileHeroWrapEl = document.createElement('div');
+    this.publicProfileHeroWrapEl.className = 'ttm-profile-sheet-hero';
+    this.publicProfileHeroWrapEl.style.display = 'none';
+
+    this.publicProfilePhotoEl = document.createElement('img');
+    this.publicProfilePhotoEl.className = 'ttm-profile-sheet-photo';
+    this.publicProfilePhotoEl.loading = 'eager';
+    this.publicProfilePhotoEl.decoding = 'async';
+    this.publicProfilePhotoEl.referrerPolicy = 'no-referrer';
+    this.publicProfilePhotoEl.addEventListener('error', () => {
+      this.publicProfileHeroWrapEl.style.display = 'none';
+      this.publicProfileAvatarSlotEl.style.display = 'flex';
+    });
+
+    this.publicProfilePhotoExpandBtnEl = document.createElement('button');
+    this.publicProfilePhotoExpandBtnEl.type = 'button';
+    this.publicProfilePhotoExpandBtnEl.className = 'ttm-profile-sheet-expand-btn';
+    this.publicProfilePhotoExpandBtnEl.textContent = t('explore.openPhotoHint');
+    this.publicProfilePhotoExpandBtnEl.addEventListener('click', () => {
+      this.isProfilePhotoExpanded = !this.isProfilePhotoExpanded;
+      this.publicProfileHeroWrapEl.classList.toggle('is-expanded', this.isProfilePhotoExpanded);
+      this.publicProfilePhotoExpandBtnEl.textContent = this.isProfilePhotoExpanded
+        ? t('explore.closePhotoHint')
+        : t('explore.openPhotoHint');
+    });
+
+    this.publicProfileHeroWrapEl.appendChild(this.publicProfilePhotoEl);
+    this.publicProfileHeroWrapEl.appendChild(this.publicProfilePhotoExpandBtnEl);
 
     this.publicProfileAvatarSlotEl = document.createElement('div');
     this.publicProfileAvatarSlotEl.className = 'ttm-public-profile-avatar-slot';
 
     this.publicProfileNameEl = document.createElement('div');
-    this.publicProfileNameEl.className = 'ttm-sheet-title';
+    this.publicProfileNameEl.className = 'ttm-sheet-title ttm-profile-sheet-name';
 
     this.publicProfileUsernameEl = document.createElement('div');
     this.publicProfileUsernameEl.className = 'ttm-explore-username ttm-public-profile-username';
+
+    this.publicProfileMetaEl = document.createElement('div');
+    this.publicProfileMetaEl.className = 'ttm-profile-sheet-meta';
+    this.publicProfileMetaEl.style.display = 'none';
+
+    this.publicProfileLoadingEl = document.createElement('div');
+    this.publicProfileLoadingEl.className = 'ttm-field-hint ttm-profile-sheet-loading';
+    this.publicProfileLoadingEl.textContent = t('explore.loadingDetails');
+    this.publicProfileLoadingEl.style.display = 'none';
+
+    this.publicProfileBioWrapEl = document.createElement('div');
+    this.publicProfileBioWrapEl.className = 'ttm-public-profile-note-wrap';
+    this.publicProfileBioLabelEl = document.createElement('div');
+    this.publicProfileBioLabelEl.className = 'ttm-public-profile-note-label';
+    this.publicProfileBioEl = document.createElement('div');
+    this.publicProfileBioEl.className = 'ttm-public-profile-note-text';
+    this.publicProfileBioWrapEl.appendChild(this.publicProfileBioLabelEl);
+    this.publicProfileBioWrapEl.appendChild(this.publicProfileBioEl);
+    this.publicProfileBioWrapEl.style.display = 'none';
 
     this.publicProfileNoteWrapEl = document.createElement('div');
     this.publicProfileNoteWrapEl.className = 'ttm-public-profile-note-wrap';
@@ -5576,6 +5919,16 @@ export class ChatUI {
     this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteLabelEl);
     this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteEl);
 
+    this.publicProfileIcebreakersWrapEl = document.createElement('div');
+    this.publicProfileIcebreakersWrapEl.className = 'ttm-profile-icebreakers-wrap';
+    this.publicProfileIcebreakersWrapEl.style.display = 'none';
+    this.publicProfileIcebreakersTitleEl = document.createElement('div');
+    this.publicProfileIcebreakersTitleEl.className = 'ttm-public-profile-note-label';
+    this.publicProfileIcebreakersListEl = document.createElement('div');
+    this.publicProfileIcebreakersListEl.className = 'ttm-profile-icebreakers-list';
+    this.publicProfileIcebreakersWrapEl.appendChild(this.publicProfileIcebreakersTitleEl);
+    this.publicProfileIcebreakersWrapEl.appendChild(this.publicProfileIcebreakersListEl);
+
     this.publicProfileHintEl = document.createElement('div');
     this.publicProfileHintEl.className = 'ttm-field-hint ttm-public-profile-hint';
     this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
@@ -5583,28 +5936,40 @@ export class ChatUI {
     const actions = document.createElement('div');
     actions.className = 'ttm-sheet-actions';
 
+    const primaryRow = document.createElement('div');
+    primaryRow.className = 'ttm-profile-sheet-primary-row';
+
     this.publicProfilePrimaryBtnEl = document.createElement('button');
     this.publicProfilePrimaryBtnEl.type = 'button';
     this.publicProfilePrimaryBtnEl.className = 'ttm-btn ttm-btn-primary';
 
-    const safetyRow = document.createElement('div');
-    safetyRow.className = 'ttm-public-profile-safety-row';
+    this.publicProfileSecondaryBtnEl = document.createElement('button');
+    this.publicProfileSecondaryBtnEl.type = 'button';
+    this.publicProfileSecondaryBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.publicProfileSecondaryBtnEl.style.display = 'none';
+
+    primaryRow.appendChild(this.publicProfilePrimaryBtnEl);
+    primaryRow.appendChild(this.publicProfileSecondaryBtnEl);
+
+    this.publicProfileSafetyRowEl = document.createElement('div');
+    this.publicProfileSafetyRowEl.className = 'ttm-public-profile-safety-row';
 
     this.publicProfileReportBtnEl = document.createElement('button');
     this.publicProfileReportBtnEl.type = 'button';
     this.publicProfileReportBtnEl.className = 'ttm-btn-mini';
     this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
     this.publicProfileReportBtnEl.addEventListener('click', () => {
-      const entry = this.activePublicProfileEntry;
-      if (!entry) return;
+      const target = this.activeProfileTarget;
+      if (!target) return;
       this.closePublicProfileModal();
       this.openReportModal({
-        targetUid: entry.uid,
-        targetTalk2tmId: entry.talk2tmId,
-        targetDisplayName: entry.displayName,
-        sourceType: 'connection',
-        itemRefId: entry.uid,
-        evidenceSnapshot: `${entry.displayName}${entry.username ? ` (@${entry.username})` : ''}${entry.publicNote ? `: ${entry.publicNote}` : ''}`,
+        targetUid: target.uid,
+        targetTalk2tmId: target.talk2tmId,
+        targetDisplayName: target.displayName,
+        sourceType: target.source === 'dating' ? 'dating_profile' : target.source === 'match' ? 'dating_match' : 'connection',
+        channelId: target.conversationId,
+        itemRefId: target.matchId || target.uid,
+        evidenceSnapshot: `${target.displayName}${target.username ? ` (@${target.username})` : ''}${target.bio ? `: ${target.bio}` : target.publicNote ? `: ${target.publicNote}` : ''}`,
       });
     });
 
@@ -5613,13 +5978,13 @@ export class ChatUI {
     this.publicProfileBlockBtnEl.className = 'ttm-btn-mini ttm-btn-mini-danger';
     this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
     this.publicProfileBlockBtnEl.addEventListener('click', async () => {
-      const entry = this.activePublicProfileEntry;
-      if (!entry || !this.events.onBlockUser) return;
+      const target = this.activeProfileTarget;
+      if (!target || !this.events.onBlockUser) return;
       this.publicProfileBlockBtnEl.disabled = true;
       try {
-        await this.events.onBlockUser(entry.uid, entry.displayName);
+        await this.events.onBlockUser(target.uid, target.displayName);
         this.closePublicProfileModal();
-        this.openBlockedDoneModal(entry.displayName);
+        this.openBlockedDoneModal(target.displayName);
       } catch (err) {
         this.showTemporaryNotice(this.extractReadableError(err));
       } finally {
@@ -5627,8 +5992,8 @@ export class ChatUI {
       }
     });
 
-    safetyRow.appendChild(this.publicProfileReportBtnEl);
-    safetyRow.appendChild(this.publicProfileBlockBtnEl);
+    this.publicProfileSafetyRowEl.appendChild(this.publicProfileReportBtnEl);
+    this.publicProfileSafetyRowEl.appendChild(this.publicProfileBlockBtnEl);
 
     this.publicProfileCloseBtnEl = document.createElement('button');
     this.publicProfileCloseBtnEl.type = 'button';
@@ -5638,96 +6003,129 @@ export class ChatUI {
       this.closePublicProfileModal();
     });
 
-    actions.appendChild(this.publicProfilePrimaryBtnEl);
-    actions.appendChild(safetyRow);
+    actions.appendChild(primaryRow);
+    actions.appendChild(this.publicProfileSafetyRowEl);
     actions.appendChild(this.publicProfileCloseBtnEl);
 
-    box.appendChild(this.publicProfileAvatarSlotEl);
-    box.appendChild(this.publicProfileNameEl);
-    box.appendChild(this.publicProfileUsernameEl);
-    box.appendChild(this.publicProfileNoteWrapEl);
-    box.appendChild(this.publicProfileHintEl);
-    box.appendChild(actions);
-    this.publicProfileModalEl.appendChild(box);
+    this.profileContextSectionEl = document.createElement('div');
+    this.profileContextSectionEl.className = 'ttm-profile-context-section';
+    this.profileContextSectionEl.style.display = 'none';
+    this.profileContextTitleEl = document.createElement('div');
+    this.profileContextTitleEl.className = 'ttm-public-profile-note-label';
+    this.profileContextTitleEl.textContent = t('media.preMatchTitle');
+    this.profileContextRequestRowEl = document.createElement('div');
+    this.profileContextRequestRowEl.className = 'ttm-profile-context-request-row';
+    this.profileContextVaultListEl = document.createElement('div');
+    this.profileContextVaultListEl.className = 'ttm-profile-context-vault-list';
+    this.profileContextSectionEl.appendChild(this.profileContextTitleEl);
+    this.profileContextSectionEl.appendChild(this.profileContextRequestRowEl);
+    this.profileContextSectionEl.appendChild(this.profileContextVaultListEl);
+
+    this.publicProfileBoxEl.appendChild(this.publicProfileHeroWrapEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileAvatarSlotEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileNameEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileUsernameEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileMetaEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileLoadingEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileBioWrapEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileNoteWrapEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileIcebreakersWrapEl);
+    this.publicProfileBoxEl.appendChild(this.profileContextSectionEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileHintEl);
+    this.publicProfileBoxEl.appendChild(actions);
+    this.publicProfileModalEl.appendChild(this.publicProfileBoxEl);
   }
 
-  private syncPublicProfileModalActions(entry: PublicDirectoryEntry): void {
-    const rel = this.getDirectoryPeerRelation(entry.uid);
-    const btn = this.publicProfilePrimaryBtnEl;
-    btn.disabled = false;
-    if (rel.status === 'outgoing') {
-      btn.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
-      btn.disabled = true;
-      btn.onclick = null;
-    } else if (rel.status === 'incoming' && rel.incomingInvite) {
-      btn.textContent = t('explore.acceptInvite');
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          await this.events.onAcceptInvite?.(rel.incomingInvite!);
-          this.closePublicProfileModal();
-        } catch (err) {
-          this.showTemporaryNotice(this.extractReadableError(err));
-          btn.disabled = false;
-        }
-      };
-    } else if (rel.status === 'connected' && rel.conversation) {
-      btn.textContent = t('explore.connected');
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          await this.events.onOpenConversation?.(rel.conversation!.conversationId);
-          this.closePublicProfileModal();
-        } catch (err) {
-          this.showTemporaryNotice(this.extractReadableError(err));
-          btn.disabled = false;
-        }
-      };
+  private renderUniversalProfileSheet(): void {
+    const target = this.activeProfileTarget;
+    if (!target || !this.publicProfileModalEl) return;
+
+    const myUid = this.currentSession?.userId || '';
+    const isSelf = Boolean(myUid && target.uid === myUid);
+    const isLegacyTarget = isProtectedLegacyUid(target.uid);
+    const resolvedPhoto = target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null;
+
+    if (resolvedPhoto) {
+      this.publicProfileHeroWrapEl.style.display = 'block';
+      this.publicProfileHeroWrapEl.classList.toggle('is-expanded', this.isProfilePhotoExpanded);
+      this.publicProfilePhotoEl.src = resolvedPhoto;
+      this.publicProfilePhotoEl.alt = target.displayName;
+      this.publicProfilePhotoExpandBtnEl.textContent = this.isProfilePhotoExpanded
+        ? t('explore.closePhotoHint')
+        : t('explore.openPhotoHint');
+      this.publicProfileAvatarSlotEl.style.display = 'none';
+      this.publicProfileAvatarSlotEl.innerHTML = '';
     } else {
-      btn.textContent = t('explore.inviteAction');
-      btn.onclick = async () => {
-        if (!this.events.onInviteDirectoryPerson) return;
-        btn.disabled = true;
-        btn.textContent = t('connect.invitingBtn');
-        try {
-          await this.events.onInviteDirectoryPerson(entry);
-          this.syncPublicProfileModalActions(entry);
-        } catch (err) {
-          this.showTemporaryNotice(this.extractReadableError(err));
-          btn.disabled = false;
-          btn.textContent = t('explore.inviteAction');
-        }
-      };
-    }
-  }
-
-  public openPublicProfileModal(entry: PublicDirectoryEntry): void {
-    if (!this.publicProfileModalEl) return;
-    this.activePublicProfileEntry = entry;
-    this.publicProfileAvatarSlotEl.innerHTML = '';
-    const avatar = createMonogramAvatar(
-      entry.displayName,
-      entry.uid,
-      'xl',
-      entry.photoUrl || undefined
-    );
-    if (!entry.photoUrl) {
+      this.publicProfileHeroWrapEl.style.display = 'none';
+      this.publicProfilePhotoEl.removeAttribute('src');
+      this.publicProfileAvatarSlotEl.style.display = 'flex';
+      this.publicProfileAvatarSlotEl.innerHTML = '';
+      const avatar = createMonogramAvatar(target.displayName, target.uid, 'xl');
       avatar.classList.add('is-neutral-monogram');
+      this.publicProfileAvatarSlotEl.appendChild(avatar);
     }
-    this.publicProfileAvatarSlotEl.appendChild(avatar);
 
-    this.publicProfileNameEl.textContent = entry.displayName;
-    if (entry.username) {
-      this.publicProfileUsernameEl.textContent = `@${entry.username}`;
+    this.publicProfileNameEl.textContent =
+      typeof target.age === 'number' && target.age >= 18
+        ? `${target.displayName}, ${target.age}`
+        : target.displayName;
+
+    if (target.username) {
+      this.publicProfileUsernameEl.textContent = `@${target.username}`;
       this.publicProfileUsernameEl.style.display = 'block';
     } else {
       this.publicProfileUsernameEl.textContent = '';
       this.publicProfileUsernameEl.style.display = 'none';
     }
 
-    if (entry.publicNote) {
+    const metaParts: string[] = [];
+    if (target.countryCode || target.city) {
+      const country = target.countryCode ? getCountryByIso(target.countryCode) : null;
+      const countryLabel = country ? getCountryDisplayName(country) : '';
+      const cityText = (target.city || '').trim();
+      if (country && cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()) {
+        metaParts.push(`${country.flag} ${cityText}, ${countryLabel}`);
+      } else if (country) {
+        metaParts.push(`${country.flag} ${countryLabel}`);
+      } else if (cityText) {
+        metaParts.push(cityText);
+      }
+    }
+    if (target.intent) {
+      metaParts.push(this.formatProfileIntentLabel(target.intent));
+    }
+
+    this.publicProfileMetaEl.innerHTML = '';
+    if (metaParts.length > 0) {
+      metaParts.forEach((part, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.className = 'ttm-meta-sep';
+          sep.setAttribute('aria-hidden', 'true');
+          sep.textContent = '·';
+          this.publicProfileMetaEl.appendChild(sep);
+        }
+        const span = document.createElement('span');
+        span.textContent = part;
+        this.publicProfileMetaEl.appendChild(span);
+      });
+      this.publicProfileMetaEl.style.display = 'flex';
+    } else {
+      this.publicProfileMetaEl.style.display = 'none';
+    }
+
+    if (target.bio) {
+      this.publicProfileBioLabelEl.textContent = t('explore.bioLabel');
+      this.publicProfileBioEl.textContent = target.bio;
+      this.publicProfileBioWrapEl.style.display = 'flex';
+    } else {
+      this.publicProfileBioEl.textContent = '';
+      this.publicProfileBioWrapEl.style.display = 'none';
+    }
+
+    if (target.publicNote && target.publicNote !== target.bio) {
       this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
-      this.publicProfileNoteEl.textContent = entry.publicNote;
+      this.publicProfileNoteEl.textContent = target.publicNote;
       this.publicProfileNoteWrapEl.style.display = 'flex';
     } else {
       this.publicProfileNoteEl.textContent = '';
@@ -5738,12 +6136,265 @@ export class ChatUI {
     this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
     this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
     this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
-    this.syncPublicProfileModalActions(entry);
+    this.publicProfileSafetyRowEl.style.display =
+      !isSelf && !isLegacyTarget ? 'flex' : 'none';
+
+    this.syncUniversalProfileActions(target, isSelf, isLegacyTarget);
+    this.renderProfileContextSection(target, isSelf, isLegacyTarget);
+  }
+
+  private syncUniversalProfileActions(
+    target: ExplorableProfileTarget,
+    isSelf: boolean,
+    isLegacyTarget: boolean
+  ): void {
+    const primaryBtn = this.publicProfilePrimaryBtnEl;
+    const secondaryBtn = this.publicProfileSecondaryBtnEl;
+    primaryBtn.disabled = false;
+    secondaryBtn.disabled = false;
+    primaryBtn.onclick = null;
+    secondaryBtn.onclick = null;
+    primaryBtn.style.display = 'inline-flex';
+    secondaryBtn.style.display = 'none';
+    this.publicProfileIcebreakersWrapEl.style.display = 'none';
+    this.publicProfileIcebreakersListEl.innerHTML = '';
+
+    if (isSelf) {
+      primaryBtn.textContent = t('explore.editMyProfileAction');
+      primaryBtn.onclick = () => {
+        this.closePublicProfileModal();
+        this.setHubDestination('discover');
+        this.datingPanel?.openProfileEditor();
+      };
+      return;
+    }
+
+    const rel = this.getDirectoryPeerRelation(target.uid);
+    const activeMatch = this.findActiveMatchForPeer(target.uid);
+    const connectedConvId =
+      rel.conversation?.conversationId || activeMatch?.conversationId || target.conversationId || null;
+    const isConnected =
+      rel.status === 'connected' ||
+      Boolean(activeMatch) ||
+      (target.source === 'chat' && Boolean(connectedConvId));
+
+    if (isConnected && connectedConvId) {
+      primaryBtn.textContent = t('explore.connected');
+      primaryBtn.onclick = async () => {
+        primaryBtn.disabled = true;
+        try {
+          if (activeMatch && this.events.onOpenDatingMatchChat) {
+            await this.events.onOpenDatingMatchChat(activeMatch);
+          } else {
+            await this.events.onOpenConversation?.(connectedConvId);
+          }
+          this.closePublicProfileModal();
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          primaryBtn.disabled = false;
+        }
+      };
+
+      if (this.events.onPrefillChatConversation) {
+        const icebreakers = buildProfileIcebreakerSuggestions(target, {
+          byCity: (city, name) => t('explore.icebreakerCity', { name, city }),
+          byIntent: (intentLabel, name) => t('explore.icebreakerIntent', { name, intent: intentLabel }),
+          generic: (name) => t('explore.icebreakerGeneric', { name }),
+          intentLabels: {
+            serious: t('dating.intentSerious'),
+            meet_people: t('dating.intentMeetPeople'),
+            chat: t('dating.intentChat'),
+          },
+        });
+        if (icebreakers.length > 0) {
+          this.publicProfileIcebreakersTitleEl.textContent = t('explore.icebreakerTitle');
+          icebreakers.forEach((prompt) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ttm-profile-icebreaker-btn';
+            btn.textContent = prompt;
+            btn.addEventListener('click', async () => {
+              btn.disabled = true;
+              try {
+                await this.events.onPrefillChatConversation?.(connectedConvId, prompt);
+                this.closePublicProfileModal();
+              } catch (err) {
+                this.showTemporaryNotice(this.extractReadableError(err));
+                btn.disabled = false;
+              }
+            });
+            this.publicProfileIcebreakersListEl.appendChild(btn);
+          });
+          this.publicProfileIcebreakersWrapEl.style.display = 'flex';
+        }
+      }
+      return;
+    }
+
+    if (target.source === 'dating') {
+      primaryBtn.textContent = t('explore.likeAction');
+      primaryBtn.onclick = async () => {
+        this.closePublicProfileModal();
+        await this.datingPanel?.triggerLikeForCandidate(target.uid);
+      };
+      secondaryBtn.style.display = 'inline-flex';
+      secondaryBtn.textContent = t('explore.passAction');
+      secondaryBtn.onclick = async () => {
+        this.closePublicProfileModal();
+        await this.datingPanel?.triggerPassForCandidate(target.uid);
+      };
+      return;
+    }
+
+    if (rel.status === 'outgoing') {
+      primaryBtn.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
+      primaryBtn.disabled = true;
+      return;
+    }
+
+    if (rel.status === 'incoming' && rel.incomingInvite) {
+      primaryBtn.textContent = t('explore.acceptInvite');
+      primaryBtn.onclick = async () => {
+        primaryBtn.disabled = true;
+        secondaryBtn.disabled = true;
+        try {
+          await this.events.onAcceptInvite?.(rel.incomingInvite!);
+          this.closePublicProfileModal();
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          primaryBtn.disabled = false;
+          secondaryBtn.disabled = false;
+        }
+      };
+      secondaryBtn.style.display = 'inline-flex';
+      secondaryBtn.textContent = t('explore.declineInvite');
+      secondaryBtn.onclick = async () => {
+        primaryBtn.disabled = true;
+        secondaryBtn.disabled = true;
+        try {
+          await this.events.onDeclineInvite?.(rel.incomingInvite!.inviteId);
+          this.closePublicProfileModal();
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          primaryBtn.disabled = false;
+          secondaryBtn.disabled = false;
+        }
+      };
+      return;
+    }
+
+    const canInvite =
+      !isLegacyTarget &&
+      Boolean(target.username || (target.publicLoaded && target.talk2tmId));
+    if (canInvite && (this.events.onInviteExplorableProfile || this.events.onInviteDirectoryPerson)) {
+      primaryBtn.textContent = t('explore.inviteAction');
+      primaryBtn.onclick = async () => {
+        primaryBtn.disabled = true;
+        primaryBtn.textContent = t('connect.invitingBtn');
+        try {
+          if (this.events.onInviteExplorableProfile) {
+            await this.events.onInviteExplorableProfile(target);
+          } else if (this.events.onInviteDirectoryPerson && target.talk2tmId) {
+            await this.events.onInviteDirectoryPerson({
+              uid: target.uid,
+              talk2tmId: target.talk2tmId,
+              displayName: target.displayName,
+              username: target.username,
+              photoUrl: target.photoUrl,
+              publicNote: target.publicNote,
+              visibility: 'public',
+              active: true,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          if (this.activeProfileTarget) {
+            this.syncUniversalProfileActions(this.activeProfileTarget, isSelf, isLegacyTarget);
+          }
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          primaryBtn.disabled = false;
+          primaryBtn.textContent = t('explore.inviteAction');
+        }
+      };
+      return;
+    }
+
+    primaryBtn.style.display = 'none';
+  }
+
+  public openUniversalProfileSheet(target: ExplorableProfileTarget): void {
+    if (!this.publicProfileModalEl || !target?.uid) return;
+    const fetchNonce = ++this.activeProfileFetchNonce;
+    this.isProfilePhotoExpanded = false;
+    this.activeProfileTarget = {
+      ...target,
+      photoUrl: target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null,
+    };
+
+    const needsBackgroundFetch = Boolean(
+      this.events.onFetchExplorableProfile &&
+        !isProtectedLegacyUid(target.uid) &&
+        (!target.datingLoaded || !target.publicLoaded)
+    );
+    this.publicProfileLoadingEl.textContent = t('explore.loadingDetails');
+    this.publicProfileLoadingEl.style.display = needsBackgroundFetch ? 'block' : 'none';
+
+    this.renderUniversalProfileSheet();
     this.publicProfileModalEl.style.display = 'flex';
+
+    if (needsBackgroundFetch && this.events.onFetchExplorableProfile) {
+      void this.events
+        .onFetchExplorableProfile(target.uid)
+        .then((enriched) => {
+          if (
+            this.activeProfileFetchNonce !== fetchNonce ||
+            !this.activeProfileTarget ||
+            this.activeProfileTarget.uid !== target.uid ||
+            this.publicProfileModalEl.style.display !== 'flex'
+          ) {
+            return;
+          }
+          this.publicProfileLoadingEl.style.display = 'none';
+          if (enriched) {
+            this.activeProfileTarget = mergeExplorableProfileTarget(
+              this.activeProfileTarget,
+              enriched
+            );
+            this.renderUniversalProfileSheet();
+          }
+        })
+        .catch(() => {
+          if (this.activeProfileFetchNonce === fetchNonce && this.publicProfileLoadingEl) {
+            this.publicProfileLoadingEl.style.display = 'none';
+          }
+        });
+    }
+  }
+
+  public openPublicProfileModal(entry: PublicDirectoryEntry): void {
+    this.openUniversalProfileSheet({
+      uid: entry.uid,
+      talk2tmId: entry.talk2tmId,
+      displayName: entry.displayName,
+      username: entry.username,
+      photoUrl: entry.photoUrl || null,
+      publicNote: entry.publicNote,
+      source: 'people',
+      publicLoaded: true,
+    });
   }
 
   public closePublicProfileModal(): void {
-    this.activePublicProfileEntry = null;
+    this.activeProfileFetchNonce++;
+    this.profileContextNonce++;
+    this.activeProfileTarget = null;
+    this.isProfilePhotoExpanded = false;
+    if (this.publicProfileLoadingEl) {
+      this.publicProfileLoadingEl.style.display = 'none';
+    }
+    if (this.profileContextSectionEl) {
+      this.profileContextSectionEl.style.display = 'none';
+    }
     if (this.publicProfileModalEl) {
       this.publicProfileModalEl.style.display = 'none';
     }
@@ -5766,6 +6417,8 @@ export class ChatUI {
     this.renderedMessageIds.clear();
     this.renderedMessages.clear();
     this.selectedMessageIds.clear();
+    this.renderedVaultMedia.clear();
+    this.chatMediaTransferProgress.clear();
     if (this.msgListEl) {
       this.msgListEl.innerHTML = '';
     }
@@ -5776,11 +6429,16 @@ export class ChatUI {
     this.currentSession = session;
     this.closeSettingsModal();
     this.closeReportModal();
+    this.closePublicProfileModal();
     this.resetChatBlockConfirmState();
     this.setChatBlockedState(false);
     this.currentChatPartnerUid = null;
     this.currentChatPartnerName = '';
     this.chatBlockBtnEl.style.display = 'none';
+    if (this.mediaAttachBtnEl) {
+      this.mediaAttachBtnEl.style.display =
+        session.talk2tmId && session.conversationId ? 'inline-flex' : 'none';
+    }
     this.lockScreen.hide();
     this.calculator.hide();
     this.passViewEl.style.display = 'none';
@@ -5887,10 +6545,45 @@ export class ChatUI {
     return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
   }
 
+  public prefillChatMessage(draftText: string): void {
+    if (!this.msgInputEl) return;
+    const cleaned = draftText.trim();
+    if (!cleaned) return;
+    this.msgInputEl.value = cleaned;
+    if (this.charCountEl) {
+      this.charCountEl.textContent = `${this.msgInputEl.value.length}/2000`;
+    }
+    const activeChannelId = this.currentSession?.conversationId || this.currentSession?.roomId || '';
+    if (activeChannelId && this.currentSession?.userId) {
+      saveReloadDraft({
+        channelId: activeChannelId,
+        uid: this.currentSession.userId,
+        text: cleaned,
+      });
+    }
+    setTimeout(() => {
+      if (!this.isChatBlocked && this.msgInputEl) {
+        this.msgInputEl.focus();
+        const len = this.msgInputEl.value.length;
+        try {
+          this.msgInputEl.setSelectionRange(len, len);
+        } catch {
+          // Ignore selection errors on unsupported inputs
+        }
+      }
+    }, 60);
+  }
+
   private renderRoomInfoStrip(
     primaryText: string,
     secondaryText?: string,
-    presenceState: 'connected' | 'waiting' | 'selection' | null = null
+    presenceState: 'connected' | 'waiting' | 'selection' | null = null,
+    inspectPartner?: {
+      uid: string;
+      displayName: string;
+      talk2tmId?: string;
+      conversationId?: string;
+    } | null
   ): void {
     this.roomInfoEl.innerHTML = '';
     if (!primaryText && !secondaryText) return;
@@ -5903,10 +6596,36 @@ export class ChatUI {
       dot.setAttribute('aria-hidden', 'true');
       primaryWrap.appendChild(dot);
     }
-    const primaryLabel = document.createElement('span');
-    primaryLabel.className = presenceState === 'selection' ? 'ttm-room-selection-label' : 'ttm-room-partner';
-    primaryLabel.textContent = primaryText;
-    primaryWrap.appendChild(primaryLabel);
+
+    if (inspectPartner && inspectPartner.uid && presenceState === 'connected') {
+      const partnerBtn = document.createElement('button');
+      partnerBtn.type = 'button';
+      partnerBtn.className = 'ttm-room-partner ttm-room-partner-btn';
+      partnerBtn.setAttribute('aria-label', t('explore.viewProfileAria', { name: primaryText }));
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = primaryText;
+      const chevSpan = document.createElement('span');
+      chevSpan.className = 'ttm-inspect-chevron';
+      chevSpan.setAttribute('aria-hidden', 'true');
+      chevSpan.textContent = '›';
+      partnerBtn.appendChild(nameSpan);
+      partnerBtn.appendChild(chevSpan);
+      partnerBtn.addEventListener('click', () => {
+        this.openUniversalProfileSheet({
+          uid: inspectPartner.uid,
+          talk2tmId: inspectPartner.talk2tmId,
+          displayName: inspectPartner.displayName || primaryText,
+          conversationId: inspectPartner.conversationId,
+          source: 'chat',
+        });
+      });
+      primaryWrap.appendChild(partnerBtn);
+    } else {
+      const primaryLabel = document.createElement('span');
+      primaryLabel.className = presenceState === 'selection' ? 'ttm-room-selection-label' : 'ttm-room-partner';
+      primaryLabel.textContent = primaryText;
+      primaryWrap.appendChild(primaryLabel);
+    }
     this.roomInfoEl.appendChild(primaryWrap);
 
     if (secondaryText) {
@@ -5947,6 +6666,10 @@ export class ChatUI {
       this.chatBlockBtnEl.style.display =
         session.conversationId && partnerUid ? 'inline-block' : 'none';
     }
+    if (this.mediaAttachBtnEl) {
+      this.mediaAttachBtnEl.style.display =
+        session.talk2tmId && session.conversationId && partnerUid ? 'inline-flex' : 'none';
+    }
 
     const isConnected = Boolean(room.participantB && room.participantB !== '');
     const primaryText = isConnected
@@ -5954,8 +6677,36 @@ export class ChatUI {
       : t('chat.roomWaiting');
     const secondaryText = t('chat.selfTag', { name: session.displayName });
 
+    let inspectPartner: {
+      uid: string;
+      displayName: string;
+      talk2tmId?: string;
+      conversationId?: string;
+    } | null = null;
+    if (isConnected && partnerUid && session.conversationId && !isProtectedLegacyUid(partnerUid)) {
+      const conv = this.lastHubData?.conversations.find(
+        (c) => c.conversationId === session.conversationId
+      );
+      const talk2tmId = conv
+        ? conv.participantA === partnerUid
+          ? conv.talk2tmIdA
+          : conv.talk2tmIdB
+        : undefined;
+      inspectPartner = {
+        uid: partnerUid,
+        displayName: partnerName || t('connect.defaultContact'),
+        talk2tmId,
+        conversationId: session.conversationId,
+      };
+    }
+
     if (!this.isSelectionMode) {
-      this.renderRoomInfoStrip(primaryText, secondaryText, isConnected ? 'connected' : 'waiting');
+      this.renderRoomInfoStrip(
+        primaryText,
+        secondaryText,
+        isConnected ? 'connected' : 'waiting',
+        inspectPartner
+      );
     }
   }
 
@@ -6814,8 +7565,8 @@ export class ChatUI {
     this.exploreRefreshBtnEl.setAttribute('aria-label', t('explore.refreshAria'));
     this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
     this.renderPublicDirectoryList();
-    if (this.activePublicProfileEntry && this.publicProfileModalEl?.style.display === 'flex') {
-      this.openPublicProfileModal(this.activePublicProfileEntry);
+    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+      this.renderUniversalProfileSheet();
     }
 
     this.privacyCardTitleEl.textContent = t('account.sectionPrivacy');
@@ -6855,6 +7606,10 @@ export class ChatUI {
     this.connectTargetField.refreshLocale();
     this.connectInviteBtn.textContent = t('connect.inviteBtn');
     this.connectIncomingTitleEl.textContent = t('connect.incomingTitle');
+    if (this.incomingMediaRequestsTitleEl) {
+      this.incomingMediaRequestsTitleEl.textContent = t('media.incomingRequestsTitle');
+    }
+    this.renderIncomingMediaRequests();
     if (this.chatsIncomingTitleEl) {
       this.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
     }
@@ -6870,6 +7625,12 @@ export class ChatUI {
       this.requestsEmptyCardEl.textContent = t('connect.requestsEmptyHint');
     }
     this.syncConnectSubtabLabels();
+    this.mediaComposerModal?.refreshLocale();
+    this.mediaLightboxModal?.refreshLocale();
+    if (this.mediaAttachBtnEl) {
+      this.mediaAttachBtnEl.title = t('media.attachBtnTitle');
+      this.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
+    }
     this.accountDevicesSectionTitleEl.textContent = t('account.sectionDevices');
     this.devicesCardTitleEl.textContent = t('devices.title');
     this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
@@ -7053,14 +7814,31 @@ export class ChatUI {
     pill.setAttribute('aria-live', 'polite');
 
     if (opts.avatarName) {
-      pill.appendChild(
-        createMonogramAvatar(
-          opts.avatarName,
-          opts.avatarSeed || opts.avatarName,
-          'sm',
-          opts.avatarPhotoUrl ?? null
-        )
+      const pillAvatar = createMonogramAvatar(
+        opts.avatarName,
+        opts.avatarSeed || opts.avatarName,
+        'sm',
+        opts.avatarPhotoUrl ?? null
       );
+      if (opts.onInspect) {
+        pillAvatar.classList.add('is-inspectable');
+        pillAvatar.setAttribute('role', 'button');
+        pillAvatar.tabIndex = 0;
+        pillAvatar.setAttribute('aria-label', t('explore.viewProfileAria', { name: opts.avatarName }));
+        const handlePillInspect = (e: Event) => {
+          e.stopPropagation();
+          this.dismissLiveNotificationPill(opts.key);
+          opts.onInspect?.();
+        };
+        pillAvatar.addEventListener('click', handlePillInspect);
+        pillAvatar.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handlePillInspect(e);
+          }
+        });
+      }
+      pill.appendChild(pillAvatar);
     } else {
       const iconWrap = document.createElement('div');
       iconWrap.className = 'ttm-live-pill-icon';
@@ -7068,12 +7846,30 @@ export class ChatUI {
       iconWrap.innerHTML =
         opts.kind === 'match'
           ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>'
-          : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+          : opts.kind === 'media_request' || opts.kind === 'media'
+            ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>'
+            : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
       pill.appendChild(iconWrap);
     }
 
     const bodyEl = document.createElement('div');
-    bodyEl.className = 'ttm-live-pill-body';
+    bodyEl.className = opts.onInspect ? 'ttm-live-pill-body is-inspectable' : 'ttm-live-pill-body';
+    if (opts.onInspect) {
+      bodyEl.setAttribute('role', 'button');
+      bodyEl.tabIndex = 0;
+      bodyEl.setAttribute('aria-label', t('explore.viewProfileAria', { name: opts.avatarName || opts.title }));
+      bodyEl.addEventListener('click', () => {
+        this.dismissLiveNotificationPill(opts.key);
+        opts.onInspect?.();
+      });
+      bodyEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.dismissLiveNotificationPill(opts.key);
+          opts.onInspect?.();
+        }
+      });
+    }
     const titleEl = document.createElement('div');
     titleEl.className = 'ttm-live-pill-title';
     titleEl.textContent = opts.title;
@@ -7159,5 +7955,475 @@ export class ChatUI {
       this.livePillEl = null;
     }
     this.livePillKey = null;
+  }
+
+  public updateIncomingMediaRequests(requests: MediaSignalingDocument[]): void {
+    this.incomingMediaRequests = [...requests];
+    this.syncConnectSubtabLabels();
+    this.renderIncomingMediaRequests();
+    if (this.requestsEmptyCardEl && this.lastHubData) {
+      const pendingOut = this.lastHubData.outgoing.filter((i) => i.status === 'pending').length;
+      this.requestsEmptyCardEl.style.display =
+        this.lastHubData.incoming.length === 0 &&
+        pendingOut === 0 &&
+        this.incomingMediaRequests.length === 0
+          ? 'block'
+          : 'none';
+    }
+  }
+
+  private renderIncomingMediaRequests(): void {
+    if (!this.incomingMediaRequestsSectionEl || !this.incomingMediaRequestsListEl) return;
+    this.incomingMediaRequestsListEl.innerHTML = '';
+    if (this.incomingMediaRequests.length === 0) {
+      this.incomingMediaRequestsSectionEl.style.display = 'none';
+      return;
+    }
+
+    this.incomingMediaRequestsSectionEl.style.display = 'flex';
+    this.incomingMediaRequests.forEach((reqDoc) => {
+      const card = document.createElement('div');
+      card.className = 'ttm-connect-item ttm-invite-card ttm-media-request-card';
+
+      const requesterLabel =
+        this.publicDirEntries.find((e) => e.uid === reqDoc.toUid)?.displayName ||
+        t('media.requesterFallback');
+      const kindLabel =
+        reqDoc.kind === 'photo'
+          ? t('media.modePhoto')
+          : reqDoc.kind === 'audio'
+            ? t('media.modeVoice')
+            : t('media.modeClip');
+
+      card.appendChild(createMonogramAvatar(requesterLabel, reqDoc.toUid, 'md'));
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-connect-item-meta';
+      const title = document.createElement('div');
+      title.className = 'ttm-connect-item-name ttm-invite-card-title';
+      title.textContent = t('media.incomingRequestTitle', {
+        name: requesterLabel,
+        kind: kindLabel,
+      });
+      const sub = document.createElement('div');
+      sub.className = 'ttm-connect-item-sub';
+      sub.textContent = reqDoc.viewOnce
+        ? `${t('media.viewOnceTag')} · ${t('media.localVaultTag')}`
+        : t('media.localVaultTag');
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'ttm-connect-item-actions ttm-invite-card-actions';
+
+      const respondBtn = document.createElement('button');
+      respondBtn.type = 'button';
+      respondBtn.className = 'ttm-btn-accept-cta';
+      respondBtn.textContent = t('media.respondBtn');
+      respondBtn.addEventListener('click', () => {
+        this.openMediaResponseComposer(reqDoc, requesterLabel);
+      });
+
+      const declineBtn = document.createElement('button');
+      declineBtn.type = 'button';
+      declineBtn.className = 'ttm-btn-decline-quiet';
+      declineBtn.textContent = '×';
+      declineBtn.setAttribute('aria-label', t('connect.declineBtn'));
+      declineBtn.title = t('connect.declineBtn');
+      declineBtn.addEventListener('click', async () => {
+        declineBtn.disabled = true;
+        respondBtn.disabled = true;
+        try {
+          await this.events.onDeclinePreMatchRequest?.(reqDoc.transferId);
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          declineBtn.disabled = false;
+          respondBtn.disabled = false;
+        }
+      });
+
+      actions.appendChild(respondBtn);
+      actions.appendChild(declineBtn);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      this.incomingMediaRequestsListEl.appendChild(card);
+    });
+  }
+
+  public openMediaResponseComposer(
+    requestDoc: MediaSignalingDocument,
+    requesterName?: string
+  ): void {
+    if (!this.events.onRespondPreMatchRequest) return;
+    const targetName =
+      requesterName ||
+      this.publicDirEntries.find((e) => e.uid === requestDoc.toUid)?.displayName ||
+      t('media.requesterFallback');
+    const mode =
+      requestDoc.kind === 'photo'
+        ? 'photo'
+        : requestDoc.kind === 'audio'
+          ? 'audio'
+          : 'video';
+    this.mediaComposerModal.open({
+      context: 'pre_match',
+      targetName,
+      initialMode: mode,
+      allowViewOnce: true,
+      onSend: async ({ asset, viewOnce, signal, onProgress }) => {
+        await this.events.onRespondPreMatchRequest!({
+          requestDoc,
+          asset,
+          viewOnce,
+          signal,
+          onProgress,
+        });
+        this.showTemporaryNotice(t('media.sentSuccessNotice'));
+      },
+    });
+  }
+
+  private renderProfileContextSection(
+    target: ExplorableProfileTarget,
+    isSelf: boolean,
+    isLegacyTarget: boolean
+  ): void {
+    if (!this.profileContextSectionEl) return;
+    const rel = this.getDirectoryPeerRelation(target.uid);
+    const activeMatch = this.findActiveMatchForPeer(target.uid);
+    const isConnected =
+      rel.status === 'connected' ||
+      Boolean(activeMatch) ||
+      (target.source === 'chat' && Boolean(target.conversationId));
+
+    const canShow =
+      !isSelf &&
+      !isLegacyTarget &&
+      Boolean(this.currentSession?.talk2tmId) &&
+      (!isConnected || Boolean(this.events.onLoadPeerPreMatchMedia));
+
+    if (!canShow) {
+      this.profileContextSectionEl.style.display = 'none';
+      return;
+    }
+
+    const nonce = ++this.profileContextNonce;
+    this.profileContextTitleEl.textContent = t('media.preMatchTitle');
+    this.profileContextRequestRowEl.innerHTML = '';
+    this.profileContextVaultListEl.innerHTML = '';
+
+    if (!isConnected && this.events.onRequestPreMatchMedia) {
+      this.profileContextRequestRowEl.style.display = 'flex';
+      const kinds: Array<{ kind: MediaEngineKind; key: TranslationKey }> = [
+        { kind: 'photo', key: 'media.reqPhotoBtn' },
+        { kind: 'audio', key: 'media.reqVoiceBtn' },
+        { kind: 'video', key: 'media.reqClipBtn' },
+      ];
+      kinds.forEach(({ kind, key }) => {
+        const reqKey = `${target.uid}:${kind}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ttm-profile-context-req-btn';
+        const alreadySent = this.pendingMediaRequestsSent.has(reqKey);
+        btn.textContent = alreadySent ? t('media.requestedBadge') : t(key);
+        btn.disabled = alreadySent;
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            await this.events.onRequestPreMatchMedia!({
+              peerUid: target.uid,
+              kind,
+              viewOnce: true,
+            });
+            this.pendingMediaRequestsSent.add(reqKey);
+            btn.textContent = t('media.requestedBadge');
+            this.showTemporaryNotice(t('media.requestSentNotice'));
+          } catch (err) {
+            btn.disabled = false;
+            this.showTemporaryNotice(this.extractReadableError(err));
+          }
+        });
+        this.profileContextRequestRowEl.appendChild(btn);
+      });
+    } else {
+      this.profileContextRequestRowEl.style.display = 'none';
+    }
+
+    if (!this.events.onLoadPeerPreMatchMedia) {
+      this.profileContextSectionEl.style.display =
+        this.profileContextRequestRowEl.childElementCount > 0 ? 'flex' : 'none';
+      return;
+    }
+
+    this.profileContextSectionEl.style.display =
+      !isConnected ? 'flex' : 'none';
+
+    void this.events
+      .onLoadPeerPreMatchMedia(target.uid)
+      .then((items) => {
+        if (
+          this.profileContextNonce !== nonce ||
+          this.activeProfileTarget?.uid !== target.uid ||
+          this.publicProfileModalEl.style.display !== 'flex'
+        ) {
+          return;
+        }
+        this.profileContextVaultListEl.innerHTML = '';
+        if (items.length === 0) {
+          if (isConnected) {
+            this.profileContextSectionEl.style.display = 'none';
+          }
+          return;
+        }
+        this.profileContextSectionEl.style.display = 'flex';
+        items.forEach((m) => {
+          const card = document.createElement('div');
+          card.className = 'ttm-profile-context-vault-item';
+
+          if (m.previewBlurDataUrl) {
+            const thumb = document.createElement('img');
+            thumb.className = m.viewOnce
+              ? 'ttm-media-vault-thumb is-blurred'
+              : 'ttm-media-vault-thumb';
+            thumb.src = m.previewBlurDataUrl;
+            thumb.alt = target.displayName;
+            thumb.referrerPolicy = 'no-referrer';
+            card.appendChild(thumb);
+          }
+
+          const info = document.createElement('div');
+          info.className = 'ttm-profile-context-vault-info';
+          const kindText =
+            m.kind === 'photo'
+              ? t('media.modePhoto')
+              : m.kind === 'audio'
+                ? t('media.modeVoice')
+                : t('media.modeClip');
+          const line1 = document.createElement('div');
+          line1.className = 'ttm-connect-item-name';
+          line1.textContent = kindText;
+          const line2 = document.createElement('div');
+          line2.className = 'ttm-connect-item-sub';
+          const parts = [formatCaptureSourceLabel(m.captureSource), formatBytesCompact(m.totalBytes)];
+          if (m.viewOnce) parts.push(t('media.viewOnceTag'));
+          line2.textContent = parts.join(' · ');
+          info.appendChild(line1);
+          info.appendChild(line2);
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+          openBtn.textContent = t('media.openBtn');
+          openBtn.addEventListener('click', () => {
+            this.openVaultMediaLightbox(m, target.displayName, false);
+          });
+
+          card.appendChild(info);
+          card.appendChild(openBtn);
+          this.profileContextVaultListEl.appendChild(card);
+        });
+      })
+      .catch(() => {});
+  }
+
+  private openVaultMediaLightbox(
+    manifest: VaultManifestRecord,
+    senderName: string,
+    allowDelete: boolean
+  ): void {
+    if (!this.events.onOpenVaultMedia) return;
+    this.mediaLightboxModal.open({
+      manifest,
+      senderName,
+      allowDelete,
+      onLoadBlob: (transferId, consume) =>
+        this.events.onOpenVaultMedia!(transferId, consume),
+      onViewOnceConsumed: (transferId) => {
+        this.removeVaultMedia(transferId);
+        if (this.activeProfileTarget && this.publicProfileModalEl.style.display === 'flex') {
+          this.renderUniversalProfileSheet();
+        }
+      },
+      onDelete: async (transferId) => {
+        await this.events.onDeleteVaultMedia?.(transferId);
+        this.removeVaultMedia(transferId);
+      },
+    });
+  }
+
+  public syncChatMediaFromVault(items: VaultManifestRecord[]): void {
+    items.forEach((m) => this.appendOrUpdateVaultMedia(m));
+  }
+
+  public updateVaultMediaTransferProgress(ev: TransferProgressEvent): void {
+    this.chatMediaTransferProgress.set(ev.transferId, ev);
+    const existing = this.renderedVaultMedia.get(ev.transferId);
+    if (existing) {
+      this.appendOrUpdateVaultMedia(existing);
+    }
+  }
+
+  public removeVaultMedia(transferId: string): void {
+    this.renderedVaultMedia.delete(transferId);
+    this.chatMediaTransferProgress.delete(transferId);
+    const row = document.getElementById(`ttm-media-${transferId}`);
+    if (row) {
+      row.remove();
+      this.syncDateSeparators();
+    }
+  }
+
+  public appendOrUpdateVaultMedia(manifest: VaultManifestRecord): void {
+    if (!manifest || manifest.context !== 'chat') return;
+    if (
+      manifest.requestId &&
+      this.activeChatConvId &&
+      manifest.requestId !== this.activeChatConvId
+    ) {
+      return;
+    }
+    if (!this.msgListEl) return;
+
+    this.renderedVaultMedia.set(manifest.transferId, manifest);
+    const isSelf = manifest.direction === 'sent';
+    const senderLabel = isSelf
+      ? this.currentSession?.displayName || ''
+      : this.currentChatPartnerName || t('connect.defaultContact');
+
+    const rowId = `ttm-media-${manifest.transferId}`;
+    let rowEl = document.getElementById(rowId);
+    const isNew = !rowEl;
+    if (!rowEl) {
+      rowEl = document.createElement('div');
+      rowEl.id = rowId;
+      rowEl.className = isSelf
+        ? 'ttm-msg-row ttm-msg-media-row ttm-msg-self'
+        : 'ttm-msg-row ttm-msg-media-row';
+      rowEl.setAttribute('data-created-at', manifest.createdAt);
+      rowEl.setAttribute('data-date-key', getLocalDateKey(manifest.createdAt));
+    }
+
+    rowEl.innerHTML = '';
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'msg-time';
+    timeSpan.textContent = `[${formatTime(manifest.createdAt)}] `;
+    const fullDt = formatFullDateTime(manifest.createdAt);
+    if (fullDt) timeSpan.title = fullDt;
+
+    const senderSpan = document.createElement('span');
+    senderSpan.className = 'msg-sender';
+    senderSpan.textContent = `${senderLabel}: `;
+
+    const card = document.createElement('div');
+    card.className = 'ttm-chat-media-card';
+
+    if (manifest.previewBlurDataUrl && manifest.kind === 'photo') {
+      const thumb = document.createElement('img');
+      thumb.className = manifest.viewOnce
+        ? 'ttm-media-vault-thumb is-blurred'
+        : 'ttm-media-vault-thumb';
+      thumb.src = manifest.previewBlurDataUrl;
+      thumb.alt = senderLabel;
+      thumb.referrerPolicy = 'no-referrer';
+      card.appendChild(thumb);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'ttm-chat-media-body';
+
+    const kindLabel =
+      manifest.kind === 'photo'
+        ? t('media.modePhoto')
+        : manifest.kind === 'audio'
+          ? t('media.modeVoice')
+          : t('media.modeClip');
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'ttm-chat-media-title';
+    titleEl.textContent = kindLabel;
+
+    const metaParts = [
+      formatCaptureSourceLabel(manifest.captureSource),
+      formatBytesCompact(manifest.totalBytes),
+    ];
+    if (manifest.durationMs && manifest.durationMs > 0) {
+      metaParts.push(formatDurationClock(manifest.durationMs));
+    }
+    if (manifest.viewOnce) {
+      metaParts.push(t('media.viewOnceTag'));
+    }
+    const prog = this.chatMediaTransferProgress.get(manifest.transferId);
+    if (prog && prog.phase !== 'completed') {
+      metaParts.push(
+        prog.phase === 'fallback_relay'
+          ? t('media.phaseFallbackRelay')
+          : prog.phase === 'failed'
+            ? t('media.phaseFailed')
+            : t('media.phaseSending', { percent: prog.percent || 0 })
+      );
+    }
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'ttm-chat-media-meta';
+    metaEl.textContent = metaParts.join(' · ');
+
+    body.appendChild(titleEl);
+    body.appendChild(metaEl);
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-chat-media-open-btn';
+    openBtn.textContent =
+      manifest.kind === 'audio' || manifest.kind === 'video'
+        ? t('media.playBtn')
+        : t('media.openBtn');
+    openBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openVaultMediaLightbox(manifest, senderLabel, true);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'ttm-msg-del';
+    delBtn.textContent = '×';
+    delBtn.title = t('media.deleteLocalBtn');
+    delBtn.setAttribute('aria-label', t('media.deleteLocalBtn'));
+    delBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await this.events.onDeleteVaultMedia?.(manifest.transferId);
+      this.removeVaultMedia(manifest.transferId);
+    });
+
+    card.appendChild(body);
+    card.appendChild(openBtn);
+
+    rowEl.appendChild(timeSpan);
+    rowEl.appendChild(senderSpan);
+    rowEl.appendChild(card);
+    rowEl.appendChild(delBtn);
+
+    if (isNew) {
+      let insertBeforeNode: ChildNode | null = null;
+      const children = this.msgListEl.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i] as HTMLElement;
+        const childCreatedAt = child.getAttribute('data-created-at');
+        if (!childCreatedAt) continue;
+        if (childCreatedAt > manifest.createdAt) {
+          insertBeforeNode = child;
+        } else {
+          break;
+        }
+      }
+      if (insertBeforeNode) {
+        this.msgListEl.insertBefore(rowEl, insertBeforeNode);
+        this.syncDateSeparators();
+      } else {
+        this.msgListEl.appendChild(rowEl);
+        this.syncDateSeparators();
+        this.scrollToBottom();
+      }
+    }
   }
 }

@@ -15,12 +15,16 @@ import {
 import { getCurrentAuthUser, getFirebaseDB, initFirebase, isAuthValidAndNonAnonymous } from './firebase/firestore';
 import {
   AccountVisibilityLevel,
+  DatingIntent,
   DatingProfile,
+  ExplorableProfileTarget,
   PublicDirectoryEntry,
+  UsernameDirectoryEntry,
   UserPrivacySettings,
 } from './types';
 
 export const PUBLIC_NOTE_MAX_LENGTH = 100;
+export const EXPLORABLE_PROFILE_CACHE_TTL_MS = 120_000;
 const PRIVACY_STORAGE_PREFIX = 'talk2tm_privacy_v1_';
 const LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 
@@ -496,3 +500,240 @@ export async function fetchPublicDirectoryPeople(params: {
     return { entries: [], hasMore: false, unavailable: true };
   }
 }
+
+interface ExplorableCacheEntry {
+  data: Partial<ExplorableProfileTarget> | null;
+  fetchedAtMs: number;
+}
+
+const memoryExplorableCache = new Map<string, ExplorableCacheEntry>();
+
+function isSafeHttpsOrBase64Photo(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return (
+    /^https:\/\//i.test(url) ||
+    /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(url)
+  );
+}
+
+export function isDiscoverableDatingProfilePublic(
+  profile?: Partial<DatingProfile> | null
+): boolean {
+  if (!profile) return false;
+  return Boolean(
+    profile.discoverable === true &&
+      profile.paused === false &&
+      profile.suspended === false &&
+      profile.adultConfirmed === true &&
+      typeof profile.age === 'number' &&
+      profile.age >= 18
+  );
+}
+
+export function mergeExplorableProfileTarget(
+  base: ExplorableProfileTarget,
+  enriched?: Partial<ExplorableProfileTarget> | null
+): ExplorableProfileTarget {
+  if (!enriched) {
+    return { ...base };
+  }
+  const safeBasePhoto = isSafeHttpsOrBase64Photo(base.photoUrl) ? base.photoUrl : null;
+  const safeEnrichedPhoto = isSafeHttpsOrBase64Photo(enriched.photoUrl) ? enriched.photoUrl : null;
+
+  return {
+    ...base,
+    talk2tmId: base.talk2tmId || enriched.talk2tmId,
+    displayName: enriched.displayName || base.displayName,
+    username: base.username || enriched.username,
+    photoUrl: safeBasePhoto || safeEnrichedPhoto || null,
+    age: base.age ?? enriched.age,
+    gender: base.gender ?? enriched.gender,
+    countryCode: base.countryCode || enriched.countryCode,
+    city: base.city || enriched.city,
+    intent: base.intent ?? enriched.intent,
+    bio: base.bio || enriched.bio,
+    publicNote: base.publicNote || enriched.publicNote,
+    matchId: base.matchId || enriched.matchId,
+    conversationId: base.conversationId || enriched.conversationId,
+    inviteId: base.inviteId || enriched.inviteId,
+    datingLoaded: Boolean(base.datingLoaded || enriched.datingLoaded),
+    publicLoaded: Boolean(base.publicLoaded || enriched.publicLoaded),
+  };
+}
+
+export function buildProfileIcebreakerSuggestions(
+  target: Pick<ExplorableProfileTarget, 'displayName' | 'city' | 'intent'>,
+  strings: {
+    byCity: (city: string, firstName: string) => string;
+    byIntent: (intentLabel: string, firstName: string) => string;
+    generic: (firstName: string) => string;
+    intentLabels: Record<DatingIntent, string>;
+  }
+): string[] {
+  const cleanName = (target.displayName || '').trim();
+  const firstName = cleanName.split(/\s+/).filter(Boolean)[0] || cleanName;
+  const out: string[] = [];
+  const pushUnique = (text: string) => {
+    const trimmed = text.trim();
+    if (trimmed && !out.includes(trimmed)) {
+      out.push(trimmed);
+    }
+  };
+
+  const city = (target.city || '').trim();
+  if (city) {
+    pushUnique(strings.byCity(city, firstName));
+  }
+  if (target.intent && strings.intentLabels[target.intent]) {
+    pushUnique(strings.byIntent(strings.intentLabels[target.intent], firstName));
+  }
+  if (out.length < 2) {
+    pushUnique(strings.generic(firstName));
+  }
+  return out.slice(0, 3);
+}
+
+export function clearExplorableProfileCache(uid?: string): void {
+  if (uid) {
+    memoryExplorableCache.delete(uid);
+  } else {
+    memoryExplorableCache.clear();
+  }
+}
+
+export async function fetchExplorableProfileDetails(
+  uid: string,
+  opts?: { force?: boolean }
+): Promise<Partial<ExplorableProfileTarget> | null> {
+  if (!uid || isLegacyUid(uid)) return null;
+
+  const cached = memoryExplorableCache.get(uid);
+  if (
+    !opts?.force &&
+    cached &&
+    Date.now() - cached.fetchedAtMs < EXPLORABLE_PROFILE_CACHE_TTL_MS
+  ) {
+    return cached.data;
+  }
+
+  await initFirebase();
+  const db = getFirebaseDB();
+  if (!db || !isAuthValidAndNonAnonymous()) {
+    return cached?.data ?? null;
+  }
+
+  try {
+    const fetchPromise = Promise.all([
+      getDoc(doc(db, 'publicDirectory', uid)).catch(() => null),
+      getDoc(doc(db, 'datingProfiles', uid)).catch(() => null),
+    ]);
+    const snaps = await Promise.race([
+      fetchPromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+    ]);
+
+    if (!snaps) {
+      return cached?.data ?? null;
+    }
+
+    const [pubSnap, dpSnap] = snaps;
+    const pub =
+      pubSnap && pubSnap.exists() ? (pubSnap.data() as PublicDirectoryEntry) : null;
+    const dp =
+      dpSnap && dpSnap.exists() ? (dpSnap.data() as DatingProfile) : null;
+
+    const result: Partial<ExplorableProfileTarget> = { uid };
+
+    if (
+      pub &&
+      pub.active === true &&
+      (pub.visibility === 'public' || pub.visibility === 'username')
+    ) {
+      result.publicLoaded = true;
+      result.talk2tmId = pub.talk2tmId;
+      result.displayName = pub.displayName;
+      if (pub.username) result.username = pub.username;
+      if (pub.publicNote) result.publicNote = pub.publicNote;
+      if (isSafeHttpsOrBase64Photo(pub.photoUrl)) {
+        result.photoUrl = pub.photoUrl;
+      }
+    }
+
+    if (dp && isDiscoverableDatingProfilePublic(dp)) {
+      result.datingLoaded = true;
+      result.talk2tmId = result.talk2tmId || dp.talk2tmId;
+      result.displayName = dp.displayName || result.displayName;
+      result.age = dp.age;
+      result.gender = dp.gender;
+      result.countryCode = dp.countryCode;
+      result.city = dp.city;
+      result.intent = dp.intent;
+      if (dp.bio) result.bio = dp.bio;
+      if (
+        !result.photoUrl &&
+        typeof dp.photoUrl === 'string' &&
+        dp.photoUrl.startsWith('https://') &&
+        dp.photoStatus !== 'rejected' &&
+        dp.photoStatus !== 'none'
+      ) {
+        result.photoUrl = dp.photoUrl;
+      }
+    }
+
+    const normalized =
+      result.publicLoaded || result.datingLoaded ? result : null;
+    memoryExplorableCache.set(uid, { data: normalized, fetchedAtMs: Date.now() });
+    return normalized;
+  } catch {
+    return cached?.data ?? null;
+  }
+}
+
+export async function resolveUsernameToProfileTarget(
+  rawUsername: string
+): Promise<ExplorableProfileTarget | null> {
+  const cleaned = String(rawUsername || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!/^[a-z0-9._]{3,30}$/.test(cleaned)) return null;
+
+  await initFirebase();
+  const db = getFirebaseDB();
+  if (!db || !isAuthValidAndNonAnonymous()) return null;
+
+  try {
+    const dirSnap = await Promise.race([
+      getDoc(doc(db, 'usernames', cleaned)).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+    ]);
+    if (!dirSnap || !dirSnap.exists()) return null;
+    const dir = dirSnap.data() as UsernameDirectoryEntry;
+    if (!dir.uid || dir.visibility === 'private' || isLegacyUid(dir.uid)) {
+      return null;
+    }
+
+    const enriched = await fetchExplorableProfileDetails(dir.uid).catch(() => null);
+    let fallbackDisplayName = enriched?.displayName || '';
+    if (!fallbackDisplayName && dir.talk2tmId) {
+      const userSnap = await Promise.race([
+        getDoc(doc(db, 'userProfiles', dir.talk2tmId)).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+      ]);
+      if (userSnap && userSnap.exists()) {
+        const up = userSnap.data() as { displayName?: string; active?: boolean };
+        if (up.active === false) return null;
+        fallbackDisplayName = up.displayName || '';
+      }
+    }
+
+    const base: ExplorableProfileTarget = {
+      uid: dir.uid,
+      talk2tmId: dir.talk2tmId,
+      displayName: fallbackDisplayName || dir.username || cleaned,
+      username: dir.username || cleaned,
+      source: 'direct_link',
+    };
+    return mergeExplorableProfileTarget(base, enriched);
+  } catch {
+    return null;
+  }
+}
+
