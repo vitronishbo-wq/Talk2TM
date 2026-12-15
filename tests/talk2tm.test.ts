@@ -6822,6 +6822,58 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     }
   });
 
+  // 116. Regressão: Portal Midnight Silk & Smoked Glass na tela de entrada com troca real de idioma e acessibilidade
+  await checkAsync('Portal Midnight Silk & Smoked Glass: layout, acessibilidade, vidro fumado e troca real de idioma', async () => {
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+
+    assert(
+      lockSrc.includes('ttm-lock-topbar') &&
+        lockSrc.includes('ttm-lock-lang-btn') &&
+        lockSrc.includes('ttm-lock-pillars') &&
+        lockSrc.includes('ttm-lock-ambient') &&
+        lockSrc.includes('is-lock-active') &&
+        lockSrc.includes('aria-invalid') &&
+        lockSrc.includes('aria-describedby') &&
+        lockSrc.includes("role', 'alert'") &&
+        lockSrc.includes('onSelectLocale'),
+      'lockscreen.ts deve estruturar cabeçalho editorial, botão funcional de idioma, 3 pilares, vidro fumado e acessibilidade'
+    );
+
+    assert(
+      styleSrc.includes('.talk2tm-shell.is-lock-active') &&
+        styleSrc.includes('.ttm-lock-card-sheen') &&
+        styleSrc.includes('@supports (backdrop-filter: blur(26px))') &&
+        styleSrc.includes('.ttm-lock-pillars-grid') &&
+        styleSrc.includes('@keyframes ttmSilkDrift') &&
+        styleSrc.includes('prefers-reduced-motion: reduce'),
+      'style.css deve aplicar Midnight Silk & Smoked Glass com fallback de backdrop-filter e respeito a prefers-reduced-motion'
+    );
+
+    assert(
+      domSrc.includes('onSelectLocale:') && appSrc.includes('setDeviceLocale('),
+      'dom.ts e app.ts devem persistir e propagar a troca de idioma directamente a partir da tela de entrada'
+    );
+
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+    for (const bundle of [pt, en, es, fr]) {
+      assert(
+        Boolean(bundle['lock.taglineTop']) &&
+          Boolean(bundle['lock.taglineBottom']) &&
+          Boolean(bundle['lock.languageAria']) &&
+          Boolean(bundle['lock.identifierLabel']) &&
+          Boolean(bundle['lock.pinLabel']) &&
+          Boolean(bundle['lock.pillarPrivacyLine1']) &&
+          Boolean(bundle['lock.pillarPremiumLine1']) &&
+          Boolean(bundle['lock.pillarGlobalLine1']),
+        'Todos os idiomas (PT/EN/ES/FR) devem traduzir o portal Midnight Silk completo'
+      );
+    }
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }

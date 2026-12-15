@@ -63,7 +63,7 @@ import { PWAPromptBar } from './pwa-prompt';
 import { getCountryByIso, getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '../utils/phone';
 import { createPhoneInputField, PhoneInputField } from './phone-input';
 import { clearReloadDraft, getActiveBuildVersion, loadReloadDraft, saveReloadDraft } from '../utils/build-info';
-import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, t, TranslationKey } from '../i18n';
+import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, type SupportedLocale, t, TranslationKey } from '../i18n';
 import {
   LocalIdentity,
   buildPickerAccountSummary,
@@ -117,6 +117,7 @@ export interface UIEvents {
   onSendMessage: (text: string) => void;
   onLoadOlder: () => void;
   onUpdateSettings: (settings: AppSettings) => void;
+  onSelectLocale?: (locale: SupportedLocale) => void;
   onDeleteMessagesLocally?: (messageIds: string[]) => void;
   onCreateIdentity?: (params: {
     username: string;
@@ -701,6 +702,10 @@ export class ChatUI {
       },
       onOpenAdminRoute: () => {
         this.events.onOpenAdminRoute?.();
+      },
+      onSelectLocale: (locale) => {
+        this.settings = { ...this.settings, language: locale };
+        this.events.onSelectLocale?.(locale);
       },
       resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
       extractError: (err) => this.extractReadableError(err),
@@ -4713,7 +4718,7 @@ export class ChatUI {
   }
 
   public hideAllPrimaryViews(): void {
-    this.appWrapper.classList.remove('is-hub-active', 'is-desktop-split');
+    this.appWrapper.classList.remove('is-hub-active', 'is-desktop-split', 'is-lock-active');
     this.activeChatConvId = null;
     this.exitSelectionMode();
     this.closeSettingsModal();

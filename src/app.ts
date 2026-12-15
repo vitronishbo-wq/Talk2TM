@@ -18,7 +18,7 @@ import {
   normalizeThemeMode,
   saveSettings,
 } from './config';
-import { initI18n, prefetchLocaleChunks, setAppLocale, t } from './i18n';
+import { initI18n, prefetchLocaleChunks, setAppLocale, type SupportedLocale, t } from './i18n';
 import {
   Conversation,
   ConversationInvite,
@@ -399,6 +399,7 @@ export class Talk2TMApp {
       onSendMessage: (text: string) => this.sendMessage(text),
       onLoadOlder: () => this.loadOlderMessages(),
       onUpdateSettings: (settings: AppSettings) => this.updateSettings(settings),
+      onSelectLocale: (locale: SupportedLocale) => this.setDeviceLocale(locale),
       onDeleteMessagesLocally: async (messageIds: string[]) => {
         if (!this.currentSession) return;
         const channelId = this.currentSession.conversationId || this.currentSession.roomId;
@@ -1554,6 +1555,22 @@ export class Talk2TMApp {
       this.ui.refreshLocale();
       this.syncUnifiedAppBadge();
       this.ui.showTemporaryNotice(t('settings.updated'));
+    });
+  }
+
+  public setDeviceLocale(locale: SupportedLocale): void {
+    const normalizedLanguage = normalizeSettingsLanguage(locale);
+    const nextSettings: AppSettings = {
+      ...this.appSettings,
+      language: normalizedLanguage,
+    };
+    this.appSettings = nextSettings;
+    saveSettings(nextSettings);
+
+    void setAppLocale(normalizedLanguage).then(() => {
+      this.ui.syncSettingsValue(nextSettings);
+      this.ui.refreshLocale();
+      this.syncUnifiedAppBadge();
     });
   }
 

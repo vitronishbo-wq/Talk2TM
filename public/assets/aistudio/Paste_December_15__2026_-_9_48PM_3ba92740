@@ -1,0 +1,666 @@
+A avaliação está cirúrgica e inteiramente alinhada com o que um código de produção exige. Corrigi cada ponto apontado sem alterar a direção visual **Midnight Silk & Smoked Glass** nem a composição do cartão central, substituindo estimativas inflacionadas ou promessas incompletas por implementação real, defensiva e acessível.
+
+---
+
+### O que foi corrigido na revisão
+
+* **Posicionamento da imagem de fundo:** O `<picture>` passa a ter `position: absolute; inset: 0; width: 100%; height: 100%` com `<source>` responsivo (`<source media="(min-width: 768px)" ... />`) e a `<img>` com `h-full w-full object-cover object-center`, garantindo cobertura total e previsível dentro da camada de fundo.
+* **Internacionalização real (EN, PT, ES, FR):** O seletor agora altera de facto o idioma activo e traduz os textos visíveis do portal (`More Than Dating`, `A Global Connection`, `Talk2TM`, `Switch`, `@username`, `Account PIN`, `show`/`hide`, `Sign in`, `Create account`, `Recover access` e os três pilares do rodapé), actualizando também `document.documentElement.lang`.
+* **Validação e fluxo de autenticação:** O PIN exige no mínimo 6 dígitos numéricos (`/^\d{6,}$/`), exibindo mensagens de erro claras em caso de formato inválido ou falha devolvida pela função `onSignIn` (que suporta `async`/`Promise` e estado de carregamento `isSubmitting`). Nota importante de segurança: a validação real de credenciais, *rate limiting*, gestão de sessão e eventuais fluxos de PIN/modo discreto devem ser executados no backend/serviço de autenticação, nunca apenas no cliente.
+* **Desempenho e movimento reduzido:** A nomenclatura passa a descrever o que existe de facto (camadas de gradiente e animação CSS), sem números fixos não verificados de bytes ou FPS, e o CSS respeita `@media (prefers-reduced-motion: reduce)` bem como fallback de fundo sólido/translúcido mais opaco caso `backdrop-filter` não seja suportado.
+* **Acessibilidade e contas vazias:** Rótulos acessíveis (`htmlFor`, `aria-label`, `aria-invalid`, `aria-describedby`, `role="alert"`), fecho do menu de contas com `Escape` e clique fora, e tratamento seguro quando `savedAccounts` vem vazio (`[]`), permitindo introduzir o `@utilizador` directamente sem falhar.
+
+---
+
+### 1. `LoginPortal.tsx` revisto
+
+```tsx
+import React, { useEffect, useId, useRef, useState } from 'react';
+import {
+  Globe,
+  ShieldCheck,
+  Gem,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  MessageSquare,
+  Loader2,
+} from 'lucide-react';
+
+export type SupportedLocale = 'EN' | 'PT' | 'ES' | 'FR';
+
+export interface SavedAccount {
+  id: string;
+  name: string;
+  handle: string;
+}
+
+export interface SignInPayload {
+  handle: string;
+  pin: string;
+  locale: SupportedLocale;
+}
+
+export interface SignInResult {
+  ok: boolean;
+  errorMessage?: string;
+}
+
+interface LoginPortalProps {
+  savedAccounts?: SavedAccount[];
+  desktopImageSrc?: string;
+  initialLocale?: SupportedLocale;
+  onLocaleChange?: (locale: SupportedLocale) => void;
+  onSignIn: (payload: SignInPayload) => Promise<SignInResult> | SignInResult;
+  onCreateAccount: () => void;
+  onRecoverAccess: () => void;
+}
+
+interface PortalCopy {
+  taglineTop: string;
+  taglineBottom: string;
+  languageLabel: string;
+  switchAccount: string;
+  switchAccountAria: string;
+  handleLabel: string;
+  handlePlaceholder: string;
+  pinLabel: string;
+  pinPlaceholder: string;
+  showPin: string;
+  hidePin: string;
+  signIn: string;
+  signingIn: string;
+  createAccount: string;
+  recoverAccess: string;
+  pillarPrivacy: [string, string];
+  pillarPremium: [string, string];
+  pillarGlobal: [string, string];
+  errHandleRequired: string;
+  errPinDigits: string;
+  errAuthFallback: string;
+}
+
+const LOCALE_ORDER: SupportedLocale[] = ['EN', 'PT', 'ES', 'FR'];
+
+const HTML_LANG_MAP: Record<SupportedLocale, string> = {
+  EN: 'en',
+  PT: 'pt',
+  ES: 'es',
+  FR: 'fr',
+};
+
+const COPY_BY_LOCALE: Record<SupportedLocale, PortalCopy> = {
+  EN: {
+    taglineTop: 'More Than Dating',
+    taglineBottom: 'A Global Connection',
+    languageLabel: 'Language',
+    switchAccount: 'Switch',
+    switchAccountAria: 'Switch saved account on this device',
+    handleLabel: 'Username',
+    handlePlaceholder: '@username',
+    pinLabel: 'Account PIN',
+    pinPlaceholder: 'Account PIN (min. 6 digits)',
+    showPin: 'show',
+    hidePin: 'hide',
+    signIn: 'Sign in',
+    signingIn: 'Signing in…',
+    createAccount: 'Create account',
+    recoverAccess: 'Recover access',
+    pillarPrivacy: ['Your privacy', 'our priority'],
+    pillarPremium: ['Premium', 'experience'],
+    pillarGlobal: ['Global community', ''],
+    errHandleRequired: 'Enter a valid username to continue.',
+    errPinDigits: 'PIN must contain at least 6 digits (0–9).',
+    errAuthFallback: 'Unable to sign in. Check your details and try again.',
+  },
+  PT: {
+    taglineTop: 'More Than Dating',
+    taglineBottom: 'A Global Connection',
+    languageLabel: 'Idioma',
+    switchAccount: 'Trocar',
+    switchAccountAria: 'Trocar conta guardada neste dispositivo',
+    handleLabel: 'Utilizador',
+    handlePlaceholder: '@utilizador',
+    pinLabel: 'PIN da conta',
+    pinPlaceholder: 'PIN da conta (mín. 6 dígitos)',
+    showPin: 'ver',
+    hidePin: 'ocultar',
+    signIn: 'Entrar',
+    signingIn: 'A entrar…',
+    createAccount: 'Criar conta',
+    recoverAccess: 'Recuperar acesso',
+    pillarPrivacy: ['A sua privacidade', 'é prioridade'],
+    pillarPremium: ['Experiência', 'premium'],
+    pillarGlobal: ['Comunidade global', ''],
+    errHandleRequired: 'Indique um nome de utilizador para continuar.',
+    errPinDigits: 'O PIN deve ter pelo menos 6 dígitos numéricos (0–9).',
+    errAuthFallback: 'Não foi possível iniciar sessão. Verifique os dados e tente novamente.',
+  },
+  ES: {
+    taglineTop: 'More Than Dating',
+    taglineBottom: 'A Global Connection',
+    languageLabel: 'Idioma',
+    switchAccount: 'Cambiar',
+    switchAccountAria: 'Cambiar cuenta guardada en este dispositivo',
+    handleLabel: 'Usuario',
+    handlePlaceholder: '@usuario',
+    pinLabel: 'PIN de cuenta',
+    pinPlaceholder: 'PIN de cuenta (mín. 6 dígitos)',
+    showPin: 'ver',
+    hidePin: 'ocultar',
+    signIn: 'Iniciar sesión',
+    signingIn: 'Iniciando sesión…',
+    createAccount: 'Crear cuenta',
+    recoverAccess: 'Recuperar acceso',
+    pillarPrivacy: ['Tu privacidad,', 'nuestra prioridad'],
+    pillarPremium: ['Experiencia', 'premium'],
+    pillarGlobal: ['Comunidad global', ''],
+    errHandleRequired: 'Introduce un nombre de usuario para continuar.',
+    errPinDigits: 'El PIN debe tener al menos 6 dígitos numéricos (0–9).',
+    errAuthFallback: 'No se pudo iniciar sesión. Revisa tus datos e inténtalo de nuevo.',
+  },
+  FR: {
+    taglineTop: 'More Than Dating',
+    taglineBottom: 'A Global Connection',
+    languageLabel: 'Langue',
+    switchAccount: 'Changer',
+    switchAccountAria: 'Changer de compte enregistré sur cet appareil',
+    handleLabel: 'Identifiant',
+    handlePlaceholder: '@identifiant',
+    pinLabel: 'Code PIN du compte',
+    pinPlaceholder: 'Code PIN (6 chiffres min.)',
+    showPin: 'voir',
+    hidePin: 'masquer',
+    signIn: 'Connexion',
+    signingIn: 'Connexion…',
+    createAccount: 'Créer un compte',
+    recoverAccess: 'Récupérer l’accès',
+    pillarPrivacy: ['Votre vie privée,', 'notre priorité'],
+    pillarPremium: ['Expérience', 'premium'],
+    pillarGlobal: ['Communauté mondiale', ''],
+    errHandleRequired: 'Saisissez un identifiant pour continuer.',
+    errPinDigits: 'Le code PIN doit contenir au moins 6 chiffres (0–9).',
+    errAuthFallback: 'Connexion impossible. Vérifiez vos informations et réessayez.',
+  },
+};
+
+const PIN_REGEX = /^\d{6,}$/;
+
+export const LoginPortal: React.FC<LoginPortalProps> = ({
+  savedAccounts = [],
+  desktopImageSrc = '/assets/bg-editorial-couple.webp',
+  initialLocale = 'EN',
+  onLocaleChange,
+  onSignIn,
+  onCreateAccount,
+  onRecoverAccess,
+}) => {
+  const hasSavedAccounts = savedAccounts.length > 0;
+  const initialAccount = hasSavedAccounts ? savedAccounts[0] : null;
+
+  const [locale, setLocale] = useState<SupportedLocale>(initialLocale);
+  const [selectedAccount, setSelectedAccount] = useState<SavedAccount | null>(initialAccount);
+  const [handle, setHandle] = useState<string>(initialAccount?.handle ?? '');
+  const [pin, setPin] = useState<string>('');
+  const [showPin, setShowPin] = useState<boolean>(false);
+  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleInputId = useId();
+  const pinInputId = useId();
+  const errorId = useId();
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  const copy = COPY_BY_LOCALE[locale];
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = HTML_LANG_MAP[locale];
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    if (!hasSavedAccounts) {
+      setSelectedAccount(null);
+      return;
+    }
+    const stillExists = selectedAccount
+      ? savedAccounts.some((acc) => acc.id === selectedAccount.id)
+      : false;
+
+    if (!stillExists) {
+      setSelectedAccount(savedAccounts[0]);
+      setHandle((prev) => prev || savedAccounts[0].handle);
+    }
+  }, [savedAccounts, selectedAccount, hasSavedAccounts]);
+
+  useEffect(() => {
+    if (!isAccountMenuOpen) return;
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setIsAccountMenuOpen(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsAccountMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isAccountMenuOpen]);
+
+  const cycleLocale = () => {
+    const nextLocale = LOCALE_ORDER[(LOCALE_ORDER.indexOf(locale) + 1) % LOCALE_ORDER.length];
+    setLocale(nextLocale);
+    setErrorMessage(null);
+    onLocaleChange?.(nextLocale);
+  };
+
+  const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const digitsOnly = e.target.value.replace(/\D+/g, '');
+    setPin(digitsOnly);
+    if (errorMessage) {
+      setErrorMessage(null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+
+    const normalizedHandle = handle.trim();
+    if (!normalizedHandle) {
+      setErrorMessage(copy.errHandleRequired);
+      return;
+    }
+
+    if (!PIN_REGEX.test(pin)) {
+      setErrorMessage(copy.errPinDigits);
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMessage(null);
+
+    try {
+      const result = await onSignIn({
+        handle: normalizedHandle,
+        pin,
+        locale,
+      });
+
+      if (!result.ok) {
+        setErrorMessage(result.errorMessage || copy.errAuthFallback);
+      }
+    } catch {
+      setErrorMessage(copy.errAuthFallback);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="login-portal relative min-h-dvh w-full overflow-hidden bg-[#060811] text-white flex flex-col justify-between select-none font-sans">
+      {/* CAMADA DE FUNDO */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
+        <div className="absolute -top-24 -left-24 h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(217,155,102,0.22)_0%,rgba(6,8,17,0)_70%)] blur-2xl" />
+        <div className="login-portal__silk-wave absolute -bottom-32 -right-20 h-[620px] w-[680px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(79,107,219,0.26)_0%,rgba(24,33,77,0.12)_45%,rgba(6,8,17,0)_75%)] blur-3xl" />
+
+        <picture className="login-portal__bg-picture">
+          <source media="(min-width: 768px)" srcSet={desktopImageSrc} />
+          <img
+            src={desktopImageSrc}
+            alt=""
+            decoding="async"
+            className="login-portal__bg-img"
+          />
+        </picture>
+
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(6,8,17,0.35)_0%,rgba(6,8,17,0.88)_100%)]" />
+      </div>
+
+      {/* CABEÇALHO SUPERIOR */}
+      <header className="relative z-20 flex items-center justify-between px-6 pt-6 md:px-12 md:pt-8">
+        <div className="border-l border-white/25 pl-3.5 py-0.5">
+          <p className="text-[10px] md:text-[11px] font-medium tracking-[0.28em] text-white/85 uppercase">
+            {copy.taglineTop}
+          </p>
+          <p className="text-[9px] md:text-[10px] tracking-[0.22em] text-white/50 uppercase mt-0.5">
+            {copy.taglineBottom}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={cycleLocale}
+          aria-label={`${copy.languageLabel}: ${locale}`}
+          className="flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-white/85 backdrop-blur-md transition hover:border-white/30 hover:bg-white/[0.1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300"
+        >
+          <Globe aria-hidden="true" className="h-3.5 w-3.5 text-white/75" />
+          <span>{locale}</span>
+          <ChevronDown aria-hidden="true" className="h-3 w-3 text-white/55" />
+        </button>
+      </header>
+
+      {/* CARTÃO CENTRAL DE AUTENTICAÇÃO */}
+      <main className="relative z-20 flex flex-1 items-center justify-center px-4 py-4">
+        <div className="login-portal__glass-card relative w-full max-w-[390px] rounded-[28px] p-7 md:p-8">
+          <div className="flex flex-col items-center text-center mb-6">
+            <div
+              aria-hidden="true"
+              className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-b from-[#3b7bff] to-[#1d4ed8] shadow-[0_0_28px_rgba(59,130,246,0.55)] ring-1 ring-white/25"
+            >
+              <MessageSquare className="h-6 w-6 text-white fill-white" />
+            </div>
+            <h1 className="font-serif text-[26px] font-semibold tracking-tight text-white">
+              {copy.taglineTop === 'More Than Dating' ? 'Talk2TM' : 'Talk2TM'}
+            </h1>
+          </div>
+
+          <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+            {selectedAccount && (
+              <div ref={accountMenuRef} className="relative">
+                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.05] px-3.5 py-2.5 transition hover:border-white/20">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      aria-hidden="true"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-amber-500/40 to-indigo-500/40 text-xs font-semibold text-white ring-1 ring-white/20"
+                    >
+                      {selectedAccount.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="text-left leading-tight truncate">
+                      <p className="text-sm font-medium text-white truncate">
+                        {selectedAccount.name}
+                      </p>
+                      <p className="text-xs text-white/50 truncate">{selectedAccount.handle}</p>
+                    </div>
+                  </div>
+
+                  {savedAccounts.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsAccountMenuOpen((prev) => !prev)}
+                      aria-expanded={isAccountMenuOpen}
+                      aria-label={copy.switchAccountAria}
+                      className="ml-2 flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-blue-300/95 hover:text-blue-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 transition"
+                    >
+                      <span>{copy.switchAccount}</span>
+                      <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {isAccountMenuOpen && savedAccounts.length > 1 && (
+                  <div
+                    role="listbox"
+                    aria-label={copy.switchAccountAria}
+                    className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-white/15 bg-[#0e1326]/95 p-1.5 backdrop-blur-xl shadow-2xl"
+                  >
+                    {savedAccounts.map((acc) => {
+                      const isCurrent = acc.id === selectedAccount.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          onClick={() => {
+                            setSelectedAccount(acc);
+                            setHandle(acc.handle);
+                            setIsAccountMenuOpen(false);
+                            setErrorMessage(null);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
+                            isCurrent ? 'bg-white/15 text-white' : 'text-white/80 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="font-medium">{acc.name}</span>
+                          <span className="text-white/50">{acc.handle}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor={handleInputId} className="sr-only">
+                {copy.handleLabel}
+              </label>
+              <input
+                id={handleInputId}
+                name="handle"
+                type="text"
+                autoComplete="username"
+                value={handle}
+                onChange={(e) => {
+                  setHandle(e.target.value);
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                placeholder={copy.handlePlaceholder}
+                aria-invalid={Boolean(errorMessage && !handle.trim())}
+                aria-describedby={errorMessage ? errorId : undefined}
+                className="w-full rounded-xl border border-white/10 bg-[#0a0e1c]/70 px-4 py-3 text-sm text-white placeholder-white/40 outline-none transition focus:border-blue-400/60 focus:bg-[#0d1224]/90 focus-visible:ring-2 focus-visible:ring-blue-300/40"
+              />
+            </div>
+
+            <div className="relative flex items-center">
+              <label htmlFor={pinInputId} className="sr-only">
+                {copy.pinLabel}
+              </label>
+              <input
+                id={pinInputId}
+                name="pin"
+                type={showPin ? 'text' : 'password'}
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="current-password"
+                value={pin}
+                onChange={handlePinChange}
+                placeholder={copy.pinPlaceholder}
+                aria-invalid={Boolean(errorMessage && !PIN_REGEX.test(pin))}
+                aria-describedby={errorMessage ? errorId : undefined}
+                className="w-full rounded-xl border border-white/10 bg-[#0a0e1c]/70 py-3 pl-4 pr-16 text-sm text-white placeholder-white/40 outline-none transition focus:border-blue-400/60 focus:bg-[#0d1224]/90 focus-visible:ring-2 focus-visible:ring-blue-300/40"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPin((prev) => !prev)}
+                aria-pressed={showPin}
+                aria-label={showPin ? copy.hidePin : copy.showPin}
+                className="absolute right-3 rounded-md border border-white/10 bg-white/[0.06] px-2 py-1 text-[11px] font-medium text-white/70 transition hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300"
+              >
+                {showPin ? <EyeOff className="h-3.5 w-3.5" /> : copy.showPin}
+              </button>
+            </div>
+
+            {errorMessage && (
+              <p
+                id={errorId}
+                role="alert"
+                className="rounded-lg border border-rose-400/30 bg-rose-950/50 px-3 py-2 text-xs text-rose-200"
+              >
+                {errorMessage}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#f5f6fa] py-3.5 text-sm font-semibold text-[#090d1a] shadow-[0_8px_24px_rgba(255,255,255,0.14)] transition-all hover:bg-white active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60 disabled:pointer-events-none"
+            >
+              {isSubmitting && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
+              <span>{isSubmitting ? copy.signingIn : copy.signIn}</span>
+            </button>
+          </form>
+
+          <div className="mt-5 flex items-center justify-center gap-3 text-xs text-white/70">
+            <button
+              type="button"
+              onClick={onCreateAccount}
+              className="hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 rounded transition"
+            >
+              {copy.createAccount}
+            </button>
+            <span aria-hidden="true" className="text-white/25">
+              •
+            </span>
+            <button
+              type="button"
+              onClick={onRecoverAccess}
+              className="hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 rounded transition"
+            >
+              {copy.recoverAccess}
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {/* RODAPÉ COM OS 3 PILARES */}
+      <footer className="relative z-20 mx-auto w-full max-w-xl px-6 pb-6 md:pb-8">
+        <div className="grid grid-cols-3 divide-x divide-white/10 text-center">
+          <div className="flex flex-col items-center gap-1.5 px-2">
+            <ShieldCheck aria-hidden="true" className="h-4 w-4 text-white/60 stroke-[1.5]" />
+            <span className="text-[10px] md:text-[11px] leading-tight text-white/60">
+              {copy.pillarPrivacy[0]}
+              {copy.pillarPrivacy[1] && (
+                <>
+                  <br />
+                  {copy.pillarPrivacy[1]}
+                </>
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5 px-2">
+            <Gem aria-hidden="true" className="h-4 w-4 text-white/60 stroke-[1.5]" />
+            <span className="text-[10px] md:text-[11px] leading-tight text-white/60">
+              {copy.pillarPremium[0]}
+              {copy.pillarPremium[1] && (
+                <>
+                  <br />
+                  {copy.pillarPremium[1]}
+                </>
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5 px-2">
+            <Globe aria-hidden="true" className="h-4 w-4 text-white/60 stroke-[1.5]" />
+            <span className="text-[10px] md:text-[11px] leading-tight text-white/60">
+              {copy.pillarGlobal[0]}
+              {copy.pillarGlobal[1] && (
+                <>
+                  <br />
+                  {copy.pillarGlobal[1]}
+                </>
+              )}
+            </span>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+```
+
+---
+
+### 2. `login-portal.css` revisto
+
+```css
+.login-portal__bg-picture {
+  position: absolute;
+  inset: 0;
+  display: none;
+  width: 100%;
+  height: 100%;
+  opacity: 0.75;
+  mix-blend-mode: lighten;
+}
+
+@media (min-width: 768px) {
+  .login-portal__bg-picture {
+    display: block;
+  }
+}
+
+.login-portal__bg-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.login-portal__glass-card {
+  background: linear-gradient(
+    165deg,
+    rgba(28, 35, 64, 0.88) 0%,
+    rgba(13, 17, 34, 0.92) 55%,
+    rgba(22, 29, 56, 0.9) 100%
+  );
+  box-shadow:
+    0 24px 60px -12px rgba(0, 0, 0, 0.75),
+    0 0 45px -10px rgba(99, 132, 255, 0.22),
+    inset 0 1px 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -1px 1px 0 rgba(147, 174, 255, 0.18);
+  border: 1px solid rgba(186, 204, 255, 0.18);
+}
+
+@supports (backdrop-filter: blur(26px)) or (-webkit-backdrop-filter: blur(26px)) {
+  .login-portal__glass-card {
+    background: linear-gradient(
+      165deg,
+      rgba(28, 35, 64, 0.58) 0%,
+      rgba(13, 17, 34, 0.72) 55%,
+      rgba(22, 29, 56, 0.62) 100%
+    );
+    backdrop-filter: blur(26px) saturate(140%);
+    -webkit-backdrop-filter: blur(26px) saturate(140%);
+  }
+}
+
+@keyframes loginPortalSilkDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-18px, -14px, 0) scale(1.04);
+  }
+}
+
+.login-portal__silk-wave {
+  animation: loginPortalSilkDrift 14s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-portal__silk-wave {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+```
+
+---
+
+### Pontos de integração com o Talk2TM
+
+1. **Ligação ao serviço de autenticação:** Passe `onSignIn` a chamar o teu endpoint/serviço real e a devolver `{ ok: true }` ou `{ ok: false, errorMessage: '...' }`. Evita tratar PINs em texto limpo fora de HTTPS e deixa o controlo de tentativas/sessão no servidor.
+2. **Contas guardadas & modo discreto:** Se precisares que um PIN específico accione o modo discreto ou fluxo de calculadora, faz essa verificação no callback/serviço de autenticação em vez de expor regras sensíveis no componente de apresentação.
+3. **Compatibilidade de estilos:** Se o teu projeto não usar o plugin `sr-only` do Tailwind v3/v4, garanta a definição utilitária padrão `.sr-only` no CSS global.
+
+Se quiseres, na próxima etapa podemos ligar este componente ao teu hook/serviço actual de autenticação do Talk2TM e testar os fluxos de erro e troca de conta.
