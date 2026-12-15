@@ -356,6 +356,8 @@ export class ChatUI {
   private navChatsBadgeEl!: HTMLElement;
   private navAccountBtnEl!: HTMLButtonElement;
   private navAccountLabelEl!: HTMLElement;
+  private hubStoryLine1El!: HTMLElement;
+  private hubStoryLine2El!: HTMLElement;
   private hubContentEl!: HTMLElement;
   private conversasSectionEl!: HTMLElement;
   private activeConnectSubtab: 'chats' | 'invites' = 'chats';
@@ -734,8 +736,22 @@ export class ChatUI {
 
     const brandEl = document.createElement('div');
     brandEl.className = 'ttm-brand';
+    const brandMark = document.createElement('span');
+    brandMark.className = 'ttm-brand-mark';
+    brandMark.setAttribute('aria-hidden', 'true');
+    brandMark.innerHTML =
+      '<svg viewBox="0 0 28 24" width="22" height="19" fill="none" aria-hidden="true">' +
+      '<defs><linearGradient id="ttmBrandGrad" x1="2" y1="2" x2="26" y2="22" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#fb7185"/><stop offset="55%" stop-color="#f43f5e"/><stop offset="100%" stop-color="#db2777"/>' +
+      '</linearGradient></defs>' +
+      '<path d="M10.4 20.4l-1.15-1.05C5.1 15.6 2.4 13.14 2.4 9.95 2.4 7.36 4.42 5.35 7 5.35c1.48 0 2.9.7 3.82 1.82' +
+      '" stroke="url(#ttmBrandGrad)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M17.2 19.6l-.98-.9C12.7 15.5 10.4 13.4 10.4 10.55c0-2.28 1.78-4.05 4.05-4.05 1.28 0 2.5.6 3.3 1.56.8-.96 2.02-1.56 3.3-1.56 2.27 0 4.05 1.77 4.05 4.05 0 2.85-2.3 4.95-5.82 8.15l-2.08 1.9z"' +
+      ' stroke="url(#ttmBrandGrad)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>';
     const brandTitle = document.createElement('strong');
     brandTitle.textContent = 'Talk2TM';
+    brandEl.appendChild(brandMark);
     brandEl.appendChild(brandTitle);
 
     this.statusEl = document.createElement('div');
@@ -1660,6 +1676,32 @@ export class ChatUI {
     this.connectViewEl.className = 'ttm-connect-box';
     this.connectViewEl.style.display = 'none';
 
+    const ambientWrap = document.createElement('div');
+    ambientWrap.className = 'ttm-hub-ambient';
+    ambientWrap.setAttribute('aria-hidden', 'true');
+    ambientWrap.innerHTML =
+      '<svg class="ttm-hub-ambient-svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none">' +
+      '<defs>' +
+      '<linearGradient id="ttmSilkRibbonA" x1="80" y1="740" x2="1410" y2="290" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#f43f5e" stop-opacity="0"/>' +
+      '<stop offset="28%" stop-color="#fb7185" stop-opacity="0.72"/>' +
+      '<stop offset="68%" stop-color="#ec4899" stop-opacity="0.58"/>' +
+      '<stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>' +
+      '</linearGradient>' +
+      '<linearGradient id="ttmSilkRibbonB" x1="120" y1="840" x2="1440" y2="500" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#e11d48" stop-opacity="0"/>' +
+      '<stop offset="35%" stop-color="#f43f5e" stop-opacity="0.45"/>' +
+      '<stop offset="78%" stop-color="#d946ef" stop-opacity="0.5"/>' +
+      '<stop offset="100%" stop-color="#7e22ce" stop-opacity="0"/>' +
+      '</linearGradient>' +
+      '</defs>' +
+      '<path class="ttm-hub-ribbon-halo" d="M-80 860 C 170 810, 290 610, 470 595 C 660 578, 860 660, 1110 535 C 1270 455, 1365 360, 1520 315" stroke="url(#ttmSilkRibbonA)" stroke-width="8" stroke-linecap="round"/>' +
+      '<path class="ttm-hub-ribbon-core" d="M-80 860 C 170 810, 290 610, 470 595 C 660 578, 860 660, 1110 535 C 1270 455, 1365 360, 1520 315" stroke="url(#ttmSilkRibbonA)" stroke-width="1.6" stroke-linecap="round"/>' +
+      '<path class="ttm-hub-ribbon-halo" d="M-40 910 C 310 835, 590 795, 895 725 C 1140 668, 1315 585, 1510 515" stroke="url(#ttmSilkRibbonB)" stroke-width="6" stroke-linecap="round"/>' +
+      '<path class="ttm-hub-ribbon-core" d="M-40 910 C 310 835, 590 795, 895 725 C 1140 668, 1315 585, 1510 515" stroke="url(#ttmSilkRibbonB)" stroke-width="1.25" stroke-linecap="round"/>' +
+      '</svg>';
+    this.connectViewEl.appendChild(ambientWrap);
+
     this.hubNavEl = document.createElement('nav');
     this.hubNavEl.className = 'ttm-hub-nav';
     this.hubNavEl.setAttribute('aria-label', 'Talk2TM');
@@ -1705,6 +1747,25 @@ export class ChatUI {
     this.hubNavEl.appendChild(this.navMatchesBtnEl);
     this.hubNavEl.appendChild(this.navChatsBtnEl);
     this.hubNavEl.appendChild(this.navAccountBtnEl);
+
+    const storyFooter = document.createElement('div');
+    storyFooter.className = 'ttm-hub-story-footer';
+    const storyDivider = document.createElement('div');
+    storyDivider.className = 'ttm-hub-story-divider';
+    storyDivider.innerHTML =
+      '<span class="ttm-hub-story-line"></span>' +
+      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>' +
+      '<span class="ttm-hub-story-line"></span>';
+    this.hubStoryLine1El = document.createElement('span');
+    this.hubStoryLine1El.className = 'ttm-hub-story-primary';
+    this.hubStoryLine1El.textContent = t('hub.storyLine1');
+    this.hubStoryLine2El = document.createElement('span');
+    this.hubStoryLine2El.className = 'ttm-hub-story-accent';
+    this.hubStoryLine2El.textContent = t('hub.storyLine2');
+    storyFooter.appendChild(storyDivider);
+    storyFooter.appendChild(this.hubStoryLine1El);
+    storyFooter.appendChild(this.hubStoryLine2El);
+    this.hubNavEl.appendChild(storyFooter);
 
     this.hubContentEl = document.createElement('div');
     this.hubContentEl.className = 'ttm-hub-content';
@@ -7552,6 +7613,8 @@ export class ChatUI {
     this.navMatchesLabelEl.textContent = t('nav.matches');
     this.navChatsLabelEl.textContent = t('nav.chats');
     this.navAccountLabelEl.textContent = t('nav.account');
+    if (this.hubStoryLine1El) this.hubStoryLine1El.textContent = t('hub.storyLine1');
+    if (this.hubStoryLine2El) this.hubStoryLine2El.textContent = t('hub.storyLine2');
     this.accountEditDatingBtnEl.textContent = t('account.myProfileBtn');
     this.syncDatingTabLabel();
     this.datingPanel.refreshLocale();

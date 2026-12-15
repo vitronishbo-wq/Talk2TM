@@ -18,6 +18,8 @@ export const fr: TranslationDictionary = {
   'nav.matches': 'Matchs',
   'nav.chats': 'Messages',
   'nav.account': 'Compte',
+  'hub.storyLine1': 'Là Où Les Liens',
+  'hub.storyLine2': 'Deviennent Histoires',
 
   'lock.subtitleDefault': "Saisissez votre code PIN d'accès",
   'lock.subtitleNoVault': 'Saisissez votre code PIN ou créez un compte',

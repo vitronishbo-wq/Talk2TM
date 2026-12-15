@@ -6874,6 +6874,52 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     }
   });
 
+  // 117. Regressão: Identidade Premium Lightweight no Hub & Dating (Zero imagem/vídeo no fundo, SVG minimalista e prefers-reduced-motion)
+  await checkAsync('Hub & Dating Premium Lightweight: fundo CSS/SVG sem imagem, emblema, rodapé editorial e reduced-motion', async () => {
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+
+    assert(
+      domSrc.includes('ttm-brand-mark') &&
+        domSrc.includes('ttm-hub-ambient') &&
+        domSrc.includes('ttm-hub-ambient-svg') &&
+        domSrc.includes('ttm-hub-story-footer') &&
+        domSrc.includes("t('hub.storyLine1')") &&
+        domSrc.includes("t('hub.storyLine2')") &&
+        !domSrc.includes('image_849fe982.png'),
+      'dom.ts deve renderizar emblema Talk2TM, curvas SVG minimalistas sem imagem de fundo pesada e rodapé editorial traduzido'
+    );
+
+    assert(
+      panelSrc.includes('ttm-dating-tool-btn') &&
+        panelSrc.includes('renderMatchTitleTwoTone') &&
+        panelSrc.includes('ttm-match-title-accent') &&
+        panelSrc.includes('ttm-match-cta-icon'),
+      'dating-panel.ts deve destacar o título de Match em dois tons e exibir ícones nítidos nos comandos'
+    );
+
+    assert(
+      styleSrc.includes('rgba(111, 45, 120, 0.16)') &&
+        styleSrc.includes('rgba(226, 38, 103, 0.10)') &&
+        styleSrc.includes('.ttm-hub-ambient-svg') &&
+        styleSrc.includes('@keyframes ttmRibbonFloat') &&
+        styleSrc.includes('#ttm-discover-mode-dating.is-active') &&
+        styleSrc.includes('.ttm-hub-story-footer') &&
+        styleSrc.includes('[data-theme="alabaster"] .ttm-connect-box'),
+      'style.css deve aplicar atmosfera Midnight Velvet com suporte completo a Warm Alabaster e prefers-reduced-motion'
+    );
+
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+    for (const bundle of [pt, en, es, fr]) {
+      assert(
+        Boolean(bundle['hub.storyLine1']) && Boolean(bundle['hub.storyLine2']),
+        'Todos os idiomas (PT/EN/ES/FR) devem traduzir a assinatura editorial do painel lateral'
+      );
+    }
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }

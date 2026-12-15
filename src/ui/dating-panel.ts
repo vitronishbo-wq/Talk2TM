@@ -197,7 +197,9 @@ export class DatingPanel {
   // Discover mode switch & isolated Public People slot
   private discoverModeTabsEl!: HTMLElement;
   private modeDatingBtnEl!: HTMLButtonElement;
+  private modeDatingLabelEl!: HTMLSpanElement;
   private modePeopleBtnEl!: HTMLButtonElement;
+  private modePeopleLabelEl!: HTMLSpanElement;
   private publicPeopleSlotEl!: HTMLElement;
 
   // Discovery elements
@@ -208,7 +210,9 @@ export class DatingPanel {
   private quotaSegmentBars: HTMLElement[] = [];
   private quotaEl!: HTMLElement;
   private filtersToggleBtn!: HTMLButtonElement;
+  private filtersToggleLabelEl!: HTMLSpanElement;
   private profileBtn!: HTMLButtonElement;
+  private profileBtnLabelEl!: HTMLSpanElement;
   private statusBannerEl!: HTMLElement;
   private statusBannerTextEl!: HTMLElement;
   private reactivateBtn!: HTMLButtonElement;
@@ -223,6 +227,7 @@ export class DatingPanel {
   private matchBannerTitleEl!: HTMLElement;
   private matchBannerDescEl!: HTMLElement;
   private matchOpenChatBtn!: HTMLButtonElement;
+  private matchOpenChatLabelEl!: HTMLSpanElement;
   private matchContinueBtn!: HTMLButtonElement;
 
   private filtersCardEl!: HTMLElement;
@@ -418,7 +423,11 @@ export class DatingPanel {
     this.modeDatingBtnEl.type = 'button';
     this.modeDatingBtnEl.id = 'ttm-discover-mode-dating';
     this.modeDatingBtnEl.className = 'ttm-segmented-btn is-active';
-    this.modeDatingBtnEl.textContent = t('discover.modeDating');
+    this.modeDatingBtnEl.innerHTML =
+      '<svg class="ttm-seg-icon" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+    this.modeDatingLabelEl = document.createElement('span');
+    this.modeDatingLabelEl.textContent = t('discover.modeDating');
+    this.modeDatingBtnEl.appendChild(this.modeDatingLabelEl);
     this.modeDatingBtnEl.addEventListener('click', () => {
       this.setDiscoverMode('dating');
     });
@@ -427,7 +436,11 @@ export class DatingPanel {
     this.modePeopleBtnEl.type = 'button';
     this.modePeopleBtnEl.id = 'ttm-discover-mode-people';
     this.modePeopleBtnEl.className = 'ttm-segmented-btn';
-    this.modePeopleBtnEl.textContent = t('discover.modePeople');
+    this.modePeopleBtnEl.innerHTML =
+      '<svg class="ttm-seg-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+    this.modePeopleLabelEl = document.createElement('span');
+    this.modePeopleLabelEl.textContent = t('discover.modePeople');
+    this.modePeopleBtnEl.appendChild(this.modePeopleLabelEl);
     this.modePeopleBtnEl.addEventListener('click', () => {
       this.setDiscoverMode('people');
     });
@@ -472,7 +485,11 @@ export class DatingPanel {
 
     this.filtersToggleBtn = document.createElement('button');
     this.filtersToggleBtn.type = 'button';
-    this.filtersToggleBtn.className = 'ttm-btn-mini';
+    this.filtersToggleBtn.className = 'ttm-btn-mini ttm-dating-tool-btn';
+    this.filtersToggleBtn.innerHTML =
+      '<svg class="ttm-tool-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
+    this.filtersToggleLabelEl = document.createElement('span');
+    this.filtersToggleBtn.appendChild(this.filtersToggleLabelEl);
     this.filtersToggleBtn.addEventListener('click', () => {
       this.showFilters = !this.showFilters;
       this.filtersCardEl.style.display = this.showFilters ? 'flex' : 'none';
@@ -481,7 +498,11 @@ export class DatingPanel {
 
     this.profileBtn = document.createElement('button');
     this.profileBtn.type = 'button';
-    this.profileBtn.className = 'ttm-btn-mini';
+    this.profileBtn.className = 'ttm-btn-mini ttm-dating-tool-btn';
+    this.profileBtn.innerHTML =
+      '<svg class="ttm-tool-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+    this.profileBtnLabelEl = document.createElement('span');
+    this.profileBtn.appendChild(this.profileBtnLabelEl);
     this.profileBtn.addEventListener('click', () => {
       this.openProfileEditor();
     });
@@ -637,6 +658,10 @@ export class DatingPanel {
     this.matchOpenChatBtn = document.createElement('button');
     this.matchOpenChatBtn.type = 'button';
     this.matchOpenChatBtn.className = 'ttm-btn ttm-btn-dating-like';
+    this.matchOpenChatBtn.innerHTML =
+      '<svg class="ttm-match-cta-icon" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v17.5a.5.5 0 0 0 .85.35L6.7 18H20a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-4.6 8.2l-3.4 3.2-3.4-3.2a2.1 2.1 0 0 1 2.9-3l.5.5.5-.5a2.1 2.1 0 0 1 2.9 3z"/></svg>';
+    this.matchOpenChatLabelEl = document.createElement('span');
+    this.matchOpenChatBtn.appendChild(this.matchOpenChatLabelEl);
     this.matchOpenChatBtn.addEventListener('click', () => {
       void this.handleOpenCelebratedMatchChat();
     });
@@ -1363,13 +1388,31 @@ export class DatingPanel {
     this.filterCountrySelect.value = prevFilterCountry;
   }
 
+  private renderMatchTitleTwoTone(rawTitle: string): void {
+    this.matchBannerTitleEl.textContent = '';
+    const m = rawTitle.match(/(Match[!?\s]*)$/i);
+    if (!m || m.index === undefined) {
+      this.matchBannerTitleEl.textContent = rawTitle;
+      return;
+    }
+    const prefix = rawTitle.slice(0, m.index);
+    const highlight = m[0];
+    if (prefix) {
+      this.matchBannerTitleEl.appendChild(document.createTextNode(prefix));
+    }
+    const accentSpan = document.createElement('span');
+    accentSpan.className = 'ttm-match-title-accent';
+    accentSpan.textContent = highlight;
+    this.matchBannerTitleEl.appendChild(accentSpan);
+  }
+
   public refreshLocale(): void {
     this.populateSelectOptions();
 
-    this.modeDatingBtnEl.textContent = t('discover.modeDating');
-    this.modePeopleBtnEl.textContent = t('discover.modePeople');
-    this.filtersToggleBtn.textContent = t('dating.filtersBtn');
-    this.profileBtn.textContent = t('dating.profileBtn');
+    this.modeDatingLabelEl.textContent = t('discover.modeDating');
+    this.modePeopleLabelEl.textContent = t('discover.modePeople');
+    this.filtersToggleLabelEl.textContent = t('dating.filtersBtn');
+    this.profileBtnLabelEl.textContent = t('dating.profileBtn');
     this.reactivateBtn.textContent = t('dating.reactivateBtn');
 
     this.filterMinAgeLabelEl.textContent = t('dating.filterAgeMin');
@@ -1379,8 +1422,8 @@ export class DatingPanel {
     this.filterCityInput.placeholder = t('dating.filterCity');
     this.filterApplyBtn.textContent = t('dating.filterApplyBtn');
 
-    this.matchBannerTitleEl.textContent = t('dating.matchBannerTitle');
-    this.matchOpenChatBtn.textContent = t('dating.matchOpenChatBtn');
+    this.renderMatchTitleTwoTone(t('dating.matchBannerTitle'));
+    this.matchOpenChatLabelEl.textContent = t('dating.matchOpenChatBtn');
     this.matchContinueBtn.textContent = t('dating.matchContinueBtn');
 
     this.passBtn.setAttribute('aria-label', t('dating.passBtn'));

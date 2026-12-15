@@ -640,13 +640,27 @@ html, body {
 #chat-header .ttm-brand,
 .ttm-brand {
   display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   font-family: var(--font-display);
   line-height: 1;
   white-space: nowrap;
   margin: 0;
   padding: 0;
+}
+
+.ttm-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.35));
+}
+
+[data-theme="alabaster"] .ttm-brand-mark {
+  filter: none;
 }
 
 #chat-header .ttm-brand strong,
@@ -1320,32 +1334,110 @@ html, body {
    8. HUB DE CONEXÕES BILATERAIS (CONTA A <-> CONTA B)
    ========================================================= */
 .talk2tm-shell.is-hub-active .ttm-header {
-  padding: max(6px, env(safe-area-inset-top)) 14px 6px 14px;
+  padding: max(8px, env(safe-area-inset-top)) 16px 8px 16px;
   gap: 0;
+  background-color: rgba(8, 9, 16, 0.84);
+  border-bottom-color: rgba(255, 255, 255, 0.075);
+}
+
+[data-theme="alabaster"] .talk2tm-shell.is-hub-active .ttm-header {
+  background-color: var(--header-scrim);
+  border-bottom-color: var(--border-color);
 }
 
 .ttm-connect-box {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
   padding: 0;
-  background-color: var(--bg-dark);
+  background:
+    radial-gradient(ellipse at 85% 15%, rgba(111, 45, 120, 0.16), transparent 42%),
+    radial-gradient(ellipse at 10% 90%, rgba(226, 38, 103, 0.10), transparent 38%),
+    linear-gradient(135deg, #080910 0%, #10101c 55%, #090912 100%);
+}
+
+.ttm-connect-box::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.018), transparent 55%);
+}
+
+[data-theme="alabaster"] .ttm-connect-box {
+  background:
+    radial-gradient(ellipse at 85% 15%, rgba(225, 29, 72, 0.055), transparent 45%),
+    radial-gradient(ellipse at 12% 88%, rgba(124, 58, 237, 0.045), transparent 42%),
+    linear-gradient(135deg, #f7f5f0 0%, #f2ede6 55%, #f7f5f0 100%);
+}
+
+[data-theme="alabaster"] .ttm-connect-box::before {
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.55), transparent 60%);
+}
+
+.ttm-hub-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ttm-hub-ambient-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0.92;
+  transform: translate3d(0, 0, 0);
+}
+
+.ttm-hub-ribbon-halo {
+  opacity: 0.24;
+}
+
+.ttm-hub-ribbon-core {
+  opacity: 0.85;
+}
+
+[data-theme="alabaster"] .ttm-hub-ambient-svg {
+  opacity: 0.28;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ttm-hub-ambient-svg {
+    animation: ttmRibbonFloat 24s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes ttmRibbonFloat {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(0, -10px, 0) scale(1.018);
+  }
 }
 
 .ttm-hub-content {
+  position: relative;
+  z-index: 1;
   order: 1;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 10px 14px 10px;
+  padding: 12px 12px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ttm-hub-nav {
+  position: relative;
   order: 2;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1361,6 +1453,10 @@ html, body {
   z-index: 20;
 }
 
+.ttm-hub-story-footer {
+  display: none;
+}
+
 .ttm-hub-nav-item {
   position: relative;
   display: flex;
@@ -1368,15 +1464,15 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 3px 2px;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
   cursor: pointer;
   border-radius: 10px;
-  transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
 }
 
 .ttm-hub-nav-item:active {
@@ -1409,11 +1505,11 @@ html, body {
   position: absolute;
   top: 4px;
   right: calc(50% - 19px);
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
   border-radius: 999px;
-  background-color: var(--accent-coral);
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
   color: #ffffff;
   font-size: 10px;
   font-weight: 700;
@@ -1421,6 +1517,7 @@ html, body {
   align-items: center;
   justify-content: center;
   line-height: 1;
+  box-shadow: 0 2px 8px rgba(225, 29, 72, 0.35);
 }
 
 @media (min-width: 900px) {
@@ -1431,27 +1528,34 @@ html, body {
 
   .ttm-hub-nav {
     order: 0;
-    width: 216px;
-    min-width: 216px;
+    width: 224px;
+    min-width: 224px;
     height: auto;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: 5px;
-    padding: 16px 12px;
+    gap: 6px;
+    padding: 18px 14px 20px 14px;
     border-top: none;
-    border-right: 1px solid var(--border-color);
-    background-color: var(--bg-surface);
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(180deg, rgba(11, 12, 22, 0.86) 0%, rgba(14, 12, 24, 0.78) 100%);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  [data-theme="alabaster"] .ttm-hub-nav {
+    background: var(--bg-surface);
+    border-right-color: var(--border-color);
   }
 
   .ttm-hub-nav-item {
     flex-direction: row;
     justify-content: flex-start;
     gap: 11px;
-    padding: 10px 12px;
-    min-height: 42px;
-    border-radius: 10px;
+    padding: 10px 13px;
+    min-height: 44px;
+    border-radius: 12px;
   }
 
   .ttm-hub-nav-item:hover {
@@ -1460,8 +1564,17 @@ html, body {
   }
 
   .ttm-hub-nav-item.is-active {
-    background-color: rgba(244, 63, 94, 0.12);
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.2) 0%, rgba(190, 24, 93, 0.08) 100%);
+    border-color: rgba(244, 63, 94, 0.34);
+    color: #fb7185;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  [data-theme="alabaster"] .ttm-hub-nav-item.is-active {
+    background: rgba(225, 29, 72, 0.09);
+    border-color: rgba(225, 29, 72, 0.24);
     color: var(--accent-coral);
+    box-shadow: none;
   }
 
   .ttm-nav-label {
@@ -1473,9 +1586,56 @@ html, body {
     margin-left: auto;
   }
 
+  .ttm-hub-story-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 5px;
+    margin-top: auto;
+    padding: 18px 8px 4px;
+    user-select: none;
+  }
+
+  .ttm-hub-story-divider {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: rgba(251, 113, 133, 0.72);
+    margin-bottom: 4px;
+  }
+
+  .ttm-hub-story-line {
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  }
+
+  [data-theme="alabaster"] .ttm-hub-story-line {
+    background: linear-gradient(90deg, transparent, rgba(15, 23, 42, 0.14), transparent);
+  }
+
+  .ttm-hub-story-primary {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--text-muted);
+  }
+
+  .ttm-hub-story-accent {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--accent-pink);
+  }
+
   .ttm-hub-content {
     order: 1;
-    padding: 20px 28px;
+    padding: 22px 28px;
     align-items: center;
   }
 
@@ -1547,23 +1707,32 @@ html, body {
 }
 
 .ttm-panel-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
+  background-color: rgba(15, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 16px;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .ttm-connect-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
+  background-color: rgba(15, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 16px;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="alabaster"] .ttm-panel-card,
+[data-theme="alabaster"] .ttm-connect-card {
+  background-color: var(--bg-surface);
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-card);
 }
 
 .ttm-connect-section-title {
@@ -2503,11 +2672,10 @@ html, body {
   height: clamp(320px, 42vw, 560px);
   background: radial-gradient(
     circle,
-    rgba(226, 168, 114, 0.24) 0%,
-    rgba(164, 108, 72, 0.1) 42%,
+    rgba(226, 168, 114, 0.2) 0%,
+    rgba(164, 108, 72, 0.08) 44%,
     rgba(6, 8, 17, 0) 72%
   );
-  filter: blur(28px);
 }
 
 .ttm-lock-orb--silk {
@@ -2517,11 +2685,10 @@ html, body {
   height: clamp(360px, 48vw, 660px);
   background: radial-gradient(
     ellipse at center,
-    rgba(91, 122, 236, 0.28) 0%,
-    rgba(30, 44, 98, 0.14) 48%,
-    rgba(6, 8, 17, 0) 76%
+    rgba(91, 122, 236, 0.24) 0%,
+    rgba(30, 44, 98, 0.11) 48%,
+    rgba(6, 8, 17, 0) 74%
   );
-  filter: blur(42px);
   animation: ttmSilkDrift 15s ease-in-out infinite;
   will-change: transform;
 }
@@ -2533,11 +2700,10 @@ html, body {
   height: clamp(220px, 28vw, 380px);
   background: radial-gradient(
     circle,
-    rgba(148, 175, 255, 0.14) 0%,
-    rgba(49, 68, 148, 0.06) 52%,
+    rgba(148, 175, 255, 0.12) 0%,
+    rgba(49, 68, 148, 0.05) 52%,
     rgba(6, 8, 17, 0) 74%
   );
-  filter: blur(36px);
 }
 
 .ttm-lock-silk-svg {
@@ -2690,7 +2856,7 @@ html, body {
   padding: 0 14px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(14, 18, 34, 0.72);
   color: rgba(248, 250, 252, 0.9);
   font-family: inherit;
   font-size: 12px;
@@ -2699,13 +2865,6 @@ html, body {
   cursor: pointer;
   flex-shrink: 0;
   transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.14s ease;
-}
-
-@supports (backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px)) {
-  .ttm-lock-lang-btn {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-  }
 }
 
 .ttm-lock-lang-btn:hover {
@@ -2787,6 +2946,19 @@ html, body {
     backdrop-filter: blur(26px) saturate(145%);
     -webkit-backdrop-filter: blur(26px) saturate(145%);
   }
+
+  @media (max-width: 767px), (hover: none), (pointer: coarse) {
+    .ttm-lock-card {
+      background: linear-gradient(
+        165deg,
+        rgba(28, 35, 64, 0.76) 0%,
+        rgba(13, 17, 34, 0.84) 55%,
+        rgba(22, 29, 56, 0.8) 100%
+      );
+      backdrop-filter: blur(12px) saturate(120%);
+      -webkit-backdrop-filter: blur(12px) saturate(120%);
+    }
+  }
 }
 
 .ttm-lock-card-sheen {
@@ -2801,6 +2973,12 @@ html, body {
     transparent 74%
   );
   z-index: 0;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ttm-lock-card-sheen {
+    display: none;
+  }
 }
 
 .ttm-lock-card > *:not(.ttm-lock-card-sheen) {
@@ -3203,7 +3381,7 @@ html, body {
   position: fixed;
   inset: 0;
   z-index: 200;
-  background: rgba(4, 6, 14, 0.76);
+  background: rgba(4, 6, 14, 0.82);
 }
 
 .ttm-lock-shell .ttm-lock-modal-box {
@@ -3211,17 +3389,10 @@ html, body {
   padding: 18px;
   gap: 12px;
   border-radius: 20px;
-  background: linear-gradient(165deg, rgba(22, 28, 54, 0.96) 0%, rgba(10, 14, 28, 0.98) 100%);
+  background: linear-gradient(165deg, rgba(22, 28, 54, 0.97) 0%, rgba(10, 14, 28, 0.99) 100%);
   border: 1px solid rgba(186, 204, 255, 0.22);
   color: #f8fafc;
   box-shadow: 0 26px 64px rgba(0, 0, 0, 0.72);
-}
-
-@supports (backdrop-filter: blur(22px)) or (-webkit-backdrop-filter: blur(22px)) {
-  .ttm-lock-shell .ttm-lock-modal-box {
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
-  }
 }
 
 .ttm-lock-modal-header {
@@ -3430,8 +3601,8 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 2px 2px 4px;
-  min-height: 30px;
+  padding: 4px 2px 8px;
+  min-height: 38px;
 }
 
 .ttm-dating-quota-wrap {
@@ -3451,12 +3622,17 @@ html, body {
   width: 16px;
   height: 4px;
   border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+[data-theme="alabaster"] .ttm-quota-seg {
   background-color: var(--border-strong);
-  transition: background-color 0.2s ease;
 }
 
 .ttm-quota-seg.is-used {
-  background-color: var(--accent-coral);
+  background: linear-gradient(90deg, #f43f5e, #fb7185);
+  box-shadow: 0 0 8px rgba(244, 63, 94, 0.35);
 }
 
 .ttm-dating-quota {
@@ -3471,13 +3647,35 @@ html, body {
 .ttm-dating-top-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+}
+
+.ttm-dating-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border-color: rgba(255, 255, 255, 0.1);
+  background-color: rgba(18, 20, 34, 0.72);
+}
+
+[data-theme="alabaster"] .ttm-dating-tool-btn {
+  border-color: var(--border-color);
+  background-color: var(--bg-surface);
+}
+
+.ttm-tool-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 
 .ttm-dating-top-actions .ttm-btn-mini.is-active {
   border-color: rgba(244, 63, 94, 0.55);
   color: var(--accent-pink);
-  background-color: rgba(244, 63, 94, 0.12);
+  background-color: rgba(244, 63, 94, 0.14);
 }
 
 .ttm-dating-banner {
@@ -3669,11 +3867,22 @@ html, body {
     max-width: 820px;
     align-items: stretch;
     padding: 14px;
-    border: 1px solid var(--border-color);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     background:
       radial-gradient(
         circle at 26% 45%,
         rgba(var(--stage-ambient-rgb, 244, 63, 94), 0.22),
+        transparent 62%
+      ),
+      rgba(13, 14, 25, 0.56);
+  }
+
+  [data-theme="alabaster"] .ttm-dating-stage-layout {
+    border-color: var(--border-color);
+    background:
+      radial-gradient(
+        circle at 26% 45%,
+        rgba(var(--stage-ambient-rgb, 244, 63, 94), 0.14),
         transparent 62%
       ),
       var(--surface-subtle);
@@ -3716,8 +3925,13 @@ html, body {
     gap: 6px;
     padding: 14px;
     border-radius: 14px;
+    background-color: rgba(15, 16, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+  }
+
+  [data-theme="alabaster"] .ttm-dating-desk-bio-wrap {
     background-color: var(--bg-surface);
-    border: 1px solid var(--border-color);
+    border-color: var(--border-color);
   }
 
   .ttm-dating-desk-label {
@@ -3743,8 +3957,13 @@ html, body {
     gap: 10px;
     padding: 10px 12px;
     border-radius: 12px;
-    border: 1px solid var(--border-color);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    background-color: rgba(15, 16, 28, 0.72);
+  }
+
+  [data-theme="alabaster"] .ttm-dating-desk-filter-row {
     background-color: var(--bg-surface);
+    border-color: var(--border-color);
   }
 
   .ttm-dating-desk-filter-text {
@@ -3782,8 +4001,14 @@ html, body {
   gap: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 18px;
-  border: 1px solid var(--border-color);
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background-color: rgba(15, 16, 28, 0.86);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="alabaster"] .ttm-dating-card {
+  border-color: var(--border-color);
   background-color: var(--bg-surface);
   box-shadow: var(--shadow-card);
 }
@@ -3795,7 +4020,7 @@ html, body {
   height: clamp(340px, 53dvh, 470px);
   max-height: none;
   overflow: hidden;
-  background-color: #161b26;
+  background-color: #10111c;
   flex-shrink: 0;
 }
 
@@ -4100,26 +4325,60 @@ html, body {
 }
 
 .ttm-btn-dating-like {
-  background-color: var(--accent-coral);
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(90deg, #e11d48 0%, #f43f5e 52%, #fb7185 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: #ffffff;
   font-weight: 700;
-  border-radius: 12px;
-  min-height: 46px;
+  border-radius: 14px;
+  min-height: 48px;
+  box-shadow: 0 10px 26px rgba(244, 63, 94, 0.34);
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), filter 0.16s ease, box-shadow 0.16s ease;
 }
 
 .ttm-btn-dating-like:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.07);
+  box-shadow: 0 12px 30px rgba(244, 63, 94, 0.44);
+}
+
+.ttm-btn-dating-like:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.ttm-match-cta-icon {
+  flex-shrink: 0;
 }
 
 .ttm-dating-match-banner {
-  border-color: rgba(244, 63, 94, 0.42);
-  background: radial-gradient(circle at top, rgba(244, 63, 94, 0.16), var(--bg-surface) 70%);
-  border-radius: 20px;
-  padding: 28px 22px;
+  position: relative;
+  border: 1px solid rgba(244, 63, 94, 0.42);
+  background:
+    radial-gradient(circle at 50% 0%, rgba(226, 38, 103, 0.22), transparent 62%),
+    linear-gradient(170deg, rgba(24, 15, 32, 0.88) 0%, rgba(14, 14, 26, 0.94) 100%);
+  border-radius: 24px;
+  padding: 32px 24px 26px;
   align-items: center;
   text-align: center;
-  gap: 12px;
+  gap: 14px;
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.58),
+    0 0 42px rgba(226, 38, 103, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@media (min-width: 900px) {
+  .ttm-dating-match-banner {
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+}
+
+[data-theme="alabaster"] .ttm-dating-match-banner {
+  border-color: rgba(225, 29, 72, 0.3);
+  background: radial-gradient(circle at top, rgba(225, 29, 72, 0.09), var(--bg-surface) 70%);
   box-shadow: var(--shadow-card);
 }
 
@@ -4132,8 +4391,13 @@ html, body {
 }
 
 .ttm-match-avatar-item {
-  border: 3px solid var(--bg-surface);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  border: 3px solid rgba(22, 16, 30, 0.96);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="alabaster"] .ttm-match-avatar-item {
+  border-color: var(--bg-surface);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
 }
 
 .ttm-match-avatar-item.is-left {
@@ -4149,46 +4413,73 @@ html, body {
 .ttm-match-heart-pin {
   position: relative;
   z-index: 2;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background-color: var(--accent-coral);
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--bg-surface);
-  box-shadow: 0 4px 12px rgba(244, 63, 94, 0.35);
+  border: 2px solid rgba(22, 16, 30, 0.96);
+  box-shadow: 0 6px 18px rgba(244, 63, 94, 0.48);
+}
+
+[data-theme="alabaster"] .ttm-match-heart-pin {
+  border-color: var(--bg-surface);
 }
 
 .ttm-dating-match-title {
   font-family: var(--font-display);
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 600;
-  color: var(--text-main);
-  letter-spacing: -0.02em;
+  color: var(--text-bright);
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.ttm-match-title-accent {
+  color: #fb7185;
+}
+
+[data-theme="alabaster"] .ttm-match-title-accent {
+  color: var(--accent-coral);
 }
 
 .ttm-dating-match-desc {
   font-family: var(--font-sans);
   font-size: 13.5px;
   color: var(--text-muted);
-  line-height: 1.45;
-  max-width: 340px;
+  line-height: 1.5;
+  max-width: 320px;
 }
 
 .ttm-dating-match-actions {
   display: flex;
   flex-direction: column;
   width: 100%;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 10px;
+  padding-top: 6px;
 }
 
 .ttm-dating-match-actions .ttm-btn {
   width: 100%;
-  min-height: 46px;
-  border-radius: 12px;
+  min-height: 48px;
+  border-radius: 14px;
+}
+
+.ttm-dating-match-actions .ttm-btn-secondary {
+  background-color: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+[data-theme="alabaster"] .ttm-dating-match-actions .ttm-btn-secondary {
+  background-color: var(--bg-input);
+  border-color: var(--border-color);
+  color: var(--text-main);
 }
 
 .ttm-dating-matches-card {
@@ -4318,10 +4609,14 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ttm-hub-ambient-svg,
   .ttm-btn-circle-pass,
   .ttm-btn-circle-like,
+  .ttm-btn-dating-like,
   .ttm-card-share-btn,
-  .ttm-hub-nav-item {
+  .ttm-hub-nav-item,
+  .ttm-segmented-btn {
+    animation: none;
     transition: none;
   }
 }
@@ -5447,30 +5742,66 @@ html, body {
 .ttm-segmented-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 11px;
+  gap: 5px;
+  padding: 5px;
+  border-radius: 16px;
+  background: rgba(16, 17, 30, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="alabaster"] .ttm-segmented-tabs {
   background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  border-color: var(--border-color);
+  box-shadow: none;
 }
 
 .ttm-segmented-btn {
-  min-height: 34px;
-  border: none;
-  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ttm-segmented-btn:hover:not(.is-active) {
+  color: var(--text-main);
+}
+
+.ttm-seg-icon {
+  flex-shrink: 0;
 }
 
 .ttm-segmented-btn.is-active {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-bright);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+[data-theme="alabaster"] .ttm-segmented-btn.is-active {
   background: var(--bg-surface);
+  border-color: var(--border-color);
   color: var(--text-main);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+
+#ttm-discover-mode-dating.is-active {
+  background: linear-gradient(90deg, #e11d48 0%, #f43f5e 60%, #fb7185 100%);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(244, 63, 94, 0.34);
 }
 
 .ttm-connect-mode-wrap {

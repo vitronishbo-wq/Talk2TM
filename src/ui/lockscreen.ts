@@ -494,12 +494,13 @@ export class Talk2TMLockScreen {
       'pointermove',
       (e) => {
         if (!this.isVisible || e.pointerType === 'touch') return;
-        if (
-          typeof window !== 'undefined' &&
-          typeof window.matchMedia === 'function' &&
-          window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ) {
-          return;
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+          if (
+            !window.matchMedia('(hover: hover) and (pointer: fine)').matches ||
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ) {
+            return;
+          }
         }
         if (this.pointerRafId !== null) return;
         const clientX = e.clientX;

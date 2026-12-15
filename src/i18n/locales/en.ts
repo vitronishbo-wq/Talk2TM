@@ -16,6 +16,8 @@ export const en = {
   'nav.matches': 'Matches',
   'nav.chats': 'Chats',
   'nav.account': 'Account',
+  'hub.storyLine1': 'Where Connections',
+  'hub.storyLine2': 'Become Stories',
 
   'lock.subtitleDefault': 'Enter your access PIN',
   'lock.subtitleNoVault': 'Enter your PIN or create an account',
