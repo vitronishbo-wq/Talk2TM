@@ -58,11 +58,13 @@ export function getUserByPin(pin: string): AllowedUser | null {
 }
 
 export type AppAppearanceMode = 'talk2tm' | 'calculator';
+export type AppThemeMode = 'obsidian' | 'alabaster';
 
 export interface AppSettings {
   sessionTimeoutMinutes: number; // 0 = desativado, ou 1, 5, 15, 30, 60
   inactivityLockSeconds: number; // 0 = desativado, 60 = 1 min, 300 = 5 min (padrão), etc.
   appearance?: AppAppearanceMode; // 'talk2tm' (padrão) ou 'calculator' (modo discreto local)
+  theme?: AppThemeMode; // 'obsidian' (padrão) ou 'alabaster' (tema claro editorial)
   language?: LanguagePreference; // 'auto' (padrão) ou 'pt' | 'en' | 'fr' | 'es' (apenas neste dispositivo)
   pushEnabled?: boolean; // Notificações Web Push discretas neste dispositivo (opt-in)
   pushMatchEnabled?: boolean; // Alertas genéricos de novo Match
@@ -74,6 +76,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionTimeoutMinutes: 5, // Padrão pré-definido de 5 minutos
   inactivityLockSeconds: 300, // Padrão pré-definido de 5 minutos (300 segundos sem teclar bloqueia)
   appearance: 'talk2tm', // Entrada padrão direta Talk2TM
+  theme: 'obsidian', // Tema padrão Obsidian Editorial
   language: 'auto', // Detecção automática do idioma do dispositivo por padrão
   pushEnabled: false,
   pushMatchEnabled: true,
@@ -83,6 +86,22 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export function normalizeAppearanceMode(value: unknown): AppAppearanceMode {
   return value === 'calculator' ? 'calculator' : 'talk2tm';
+}
+
+export function normalizeThemeMode(value: unknown): AppThemeMode {
+  return value === 'alabaster' ? 'alabaster' : 'obsidian';
+}
+
+export function applyThemeToDocument(theme: AppThemeMode | unknown): AppThemeMode {
+  const normalized = normalizeThemeMode(theme);
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = normalized;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', normalized === 'alabaster' ? '#F7F5F0' : '#09090B');
+    }
+  }
+  return normalized;
 }
 
 export function normalizeSettingsLanguage(value: unknown): LanguagePreference {
@@ -118,6 +137,7 @@ export function loadSettings(): AppSettings {
           sessionTimeoutMinutes: typeof parsed.sessionTimeoutMinutes === 'number' && parsed.sessionTimeoutMinutes > 0 ? parsed.sessionTimeoutMinutes : DEFAULT_SETTINGS.sessionTimeoutMinutes,
           inactivityLockSeconds: DEFAULT_SETTINGS.inactivityLockSeconds,
           appearance: normalizeAppearanceMode(parsed.appearance),
+          theme: normalizeThemeMode(parsed.theme),
           language: normalizeSettingsLanguage(parsed.language),
           ...notif,
           version: 2,
@@ -130,6 +150,7 @@ export function loadSettings(): AppSettings {
         sessionTimeoutMinutes: typeof parsed.sessionTimeoutMinutes === 'number' ? parsed.sessionTimeoutMinutes : DEFAULT_SETTINGS.sessionTimeoutMinutes,
         inactivityLockSeconds: typeof parsed.inactivityLockSeconds === 'number' ? parsed.inactivityLockSeconds : DEFAULT_SETTINGS.inactivityLockSeconds,
         appearance: normalizeAppearanceMode(parsed.appearance),
+        theme: normalizeThemeMode(parsed.theme),
         language: normalizeSettingsLanguage(parsed.language),
         ...notif,
         version: 2,
@@ -149,6 +170,7 @@ export function saveSettings(settings: AppSettings): void {
     const payload: AppSettings = {
       ...settings,
       appearance: normalizeAppearanceMode(settings.appearance),
+      theme: normalizeThemeMode(settings.theme),
       language: normalizeSettingsLanguage(settings.language),
       ...notif,
       version: settings.version ?? DEFAULT_SETTINGS.version,

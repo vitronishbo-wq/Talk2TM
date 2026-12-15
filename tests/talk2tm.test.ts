@@ -15,9 +15,11 @@ import {
   loadSettings,
   saveSettings,
   normalizeAppearanceMode,
+  normalizeThemeMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
 } from '../src/config';
+import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../src/utils/color';
 import { getTalk2TMIconSvg, resolveLocalProfileIdentifier } from '../src/ui/lockscreen';
 import {
   sanitizeMessageText,
@@ -6695,6 +6697,120 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         en['dating.fallbackBadge'] === 'Outside filters',
       'DatingPanel e locales devem exibir badge discreto para sugestões fora dos filtros e reservar "No profiles available" apenas para plataforma sem perfis elegíveis'
     );
+  });
+
+  // 18. Elevação Visual Editorial (Obsidian / Warm Alabaster), Tipografia, Desk de Contexto & Zero Custo
+  await checkAsync('Elevação Visual Editorial: temas Obsidian/Alabaster, tipografia, cor ambiente, desk desktop e preservação de invariantes', async () => {
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const pwaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/pwa-prompt.ts'), 'utf8');
+
+    // 1. Tipografia editorial e theme-color Obsidian
+    assert(
+      indexHtml.includes('Fraunces') &&
+        indexHtml.includes('Plus+Jakarta+Sans') &&
+        indexHtml.includes('JetBrains+Mono') &&
+        indexHtml.includes('content="#09090B"'),
+      'index.html deve carregar Fraunces, Plus Jakarta Sans e JetBrains Mono com theme-color #09090B'
+    );
+
+    // 2. Temas Obsidian Editorial e Warm Alabaster em config.ts
+    assert(
+      DEFAULT_SETTINGS.theme === 'obsidian' &&
+        normalizeThemeMode('alabaster') === 'alabaster' &&
+        normalizeThemeMode('anything-else') === 'obsidian',
+      'Tema predefinido deve ser obsidian e normalizeThemeMode deve validar alabaster/obsidian com segurança'
+    );
+
+    const fakeThemeStore: Record<string, string> = {};
+    const origLs = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k: string) => (Object.prototype.hasOwnProperty.call(fakeThemeStore, k) ? fakeThemeStore[k] : null),
+      setItem: (k: string, v: string) => { fakeThemeStore[k] = String(v); },
+      removeItem: (k: string) => { delete fakeThemeStore[k]; },
+      clear: () => { Object.keys(fakeThemeStore).forEach((k) => delete fakeThemeStore[k]); },
+      key: (i: number) => Object.keys(fakeThemeStore)[i] ?? null,
+      get length() { return Object.keys(fakeThemeStore).length; },
+    } as unknown as Storage;
+    try {
+      saveSettings({
+        ...DEFAULT_SETTINGS,
+        theme: 'alabaster',
+      });
+      assert(loadSettings().theme === 'alabaster', 'Preferência de tema alabaster deve persistir em ttm_settings');
+      saveSettings({
+        ...DEFAULT_SETTINGS,
+        theme: 'obsidian',
+      });
+      assert(loadSettings().theme === 'obsidian', 'Preferência de tema obsidian deve persistir em ttm_settings');
+    } finally {
+      globalThis.localStorage = origLs;
+    }
+
+    // 3. Utilitário de cor ambiente zero-custo (Node-safe e determinístico)
+    const fallbackRgb = getFallbackAmbientRgb(0);
+    const invalidUrlRgb = await extractAmbientRgbFromDataUrl('https://evil.example/a.jpg', 2);
+    const nullUrlRgb = await extractAmbientRgbFromDataUrl(null, 1);
+    assert(
+      /^\d+,\s*\d+,\s*\d+$/.test(fallbackRgb) &&
+        invalidUrlRgb === getFallbackAmbientRgb(2) &&
+        nullUrlRgb === getFallbackAmbientRgb(1),
+      'extractAmbientRgbFromDataUrl deve rejeitar URLs externas sem CORS e devolver paleta editorial determinística'
+    );
+
+    // 4. Palco editorial Discover, barras segmentadas de cota, localização com pin SVG e sem bandeirola na carta
+    assert(
+      panelSrc.includes('ttm-dating-stage-layout') &&
+        panelSrc.includes('ttm-dating-context-desk') &&
+        panelSrc.includes('ttm-dating-quota-segments') &&
+        panelSrc.includes('ttm-pin-icon') &&
+        !panelSrc.includes('${country.flag}') &&
+        panelSrc.includes("'ArrowLeft'") &&
+        panelSrc.includes("'ArrowRight'"),
+      'DatingPanel deve incluir desk editorial desktop, cota segmentada, pin SVG limpo e navegação por setas'
+    );
+
+    // 5. Cabeçalho limpo sem sufixo "1:1", seletor de tema em Definições e toast PWA sem cor hardcoded
+    assert(
+      domSrc.includes('themeSelectEl') &&
+        !domSrc.includes("brandDesc") &&
+        pwaSrc.includes("is-instruction") &&
+        !pwaSrc.includes('#38bdf8'),
+      'DOM e PWA Prompt devem incluir seletor de tema, cabeçalho editorial limpo e estilos adaptáveis aos dois temas'
+    );
+
+    // 6. CSS preserva invariantes críticos e mantém calculadora #000000 mesmo em modo Alabaster
+    assert(
+      styleSrc.includes('[data-theme="alabaster"]') &&
+        styleSrc.includes('.ttm-dating-stage-layout') &&
+        styleSrc.includes('.talk2tm-shell.is-hub-active') &&
+        styleSrc.includes('aspect-ratio: 3 / 4;') &&
+        styleSrc.includes('height: clamp(340px, 53dvh, 470px);') &&
+        styleSrc.includes('max-width: 400px;') &&
+        styleSrc.includes('.ttm-calc-shell') &&
+        styleSrc.includes('background-color: #000000;') &&
+        !styleSrc.includes('#182030') &&
+        !styleSrc.includes('#1c212c') &&
+        !styleSrc.includes('#202533'),
+      'style.css deve suportar Alabaster, manter calculadora #000000 camuflada, remover hexes escuros residuais e preservar todos os invariantes de layout'
+    );
+
+    // 7. Chaves de idioma em PT / EN / ES / FR
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+    for (const bundle of [pt, en, es, fr]) {
+      assert(
+        Boolean(bundle['settings.themeLabel']) &&
+          Boolean(bundle['settings.themeObsidian']) &&
+          Boolean(bundle['settings.themeAlabaster']) &&
+          Boolean(bundle['dating.quotaShort']) &&
+          Boolean(bundle['dating.deskDetailsTitle']) &&
+          Boolean(bundle['dating.deskEditFilters']),
+        'Todos os idiomas (PT/EN/ES/FR) devem traduzir o seletor de tema e o palco editorial Discover'
+      );
+    }
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

@@ -43,9 +43,11 @@ import {
 import { VALID_REPORT_REASONS } from '../safety';
 import {
   AppSettings,
+  AppThemeMode,
   normalizeAppearanceMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
+  normalizeThemeMode,
 } from '../config';
 import {
   getWebNotificationPermission,
@@ -589,12 +591,14 @@ export class ChatUI {
   private settingsSessionLabelEl!: HTMLElement;
   private settingsInactivityLabelEl!: HTMLElement;
   private settingsAppearanceLabelEl!: HTMLElement;
+  private settingsThemeLabelEl!: HTMLElement;
   private settingsLanguageLabelEl!: HTMLElement;
   private settingsSaveBtnEl!: HTMLButtonElement;
   private settingsCancelBtnEl!: HTMLButtonElement;
   private sessionSelectEl!: HTMLSelectElement;
   private inactivitySelectEl!: HTMLSelectElement;
   private appearanceSelectEl!: HTMLSelectElement;
+  private themeSelectEl!: HTMLSelectElement;
   private languageSelectEl!: HTMLSelectElement;
   private settingsPushLabelEl!: HTMLElement;
   private pushEnabledCheckboxEl!: HTMLInputElement;
@@ -727,10 +731,7 @@ export class ChatUI {
     brandEl.className = 'ttm-brand';
     const brandTitle = document.createElement('strong');
     brandTitle.textContent = 'Talk2TM';
-    const brandDesc = document.createElement('span');
-    brandDesc.textContent = '1:1';
     brandEl.appendChild(brandTitle);
-    brandEl.appendChild(brandDesc);
 
     this.statusEl = document.createElement('div');
     this.statusEl.className = 'ttm-status';
@@ -3346,6 +3347,21 @@ export class ChatUI {
     appearanceGroup.appendChild(appearanceLabel);
     appearanceGroup.appendChild(this.appearanceSelectEl);
 
+    // Configuração 3b: Tema visual (Obsidian Escuro vs Alabaster Claro)
+    const themeGroup = document.createElement('div');
+    themeGroup.className = 'ttm-setting-group';
+
+    const themeLabel = document.createElement('label');
+    themeLabel.className = 'ttm-setting-label';
+    themeLabel.textContent = t('settings.themeLabel');
+    this.settingsThemeLabelEl = themeLabel;
+
+    this.themeSelectEl = document.createElement('select');
+    this.themeSelectEl.className = 'ttm-select';
+
+    themeGroup.appendChild(themeLabel);
+    themeGroup.appendChild(this.themeSelectEl);
+
     // Configuração 4: Idioma local neste dispositivo (Automático / pt / en / fr / es)
     const languageGroup = document.createElement('div');
     languageGroup.className = 'ttm-setting-group';
@@ -3453,6 +3469,7 @@ export class ChatUI {
         sessionTimeoutMinutes: Number(this.sessionSelectEl.value),
         inactivityLockSeconds: Number(this.inactivitySelectEl.value),
         appearance: normalizeAppearanceMode(this.appearanceSelectEl.value),
+        theme: normalizeThemeMode(this.themeSelectEl.value),
         language: normalizeSettingsLanguage(this.languageSelectEl.value),
         pushEnabled: this.pushEnabledCheckboxEl.checked,
         pushMatchEnabled: this.pushMatchCheckboxEl.checked,
@@ -3487,6 +3504,7 @@ export class ChatUI {
     modalBox.appendChild(sessionGroup);
     modalBox.appendChild(inactivityGroup);
     modalBox.appendChild(appearanceGroup);
+    modalBox.appendChild(themeGroup);
     modalBox.appendChild(languageGroup);
     modalBox.appendChild(pushGroup);
     modalBox.appendChild(modalActions);
@@ -3594,6 +3612,22 @@ export class ChatUI {
       this.appearanceSelectEl.appendChild(option);
     });
 
+    const themeOptions: Array<{ val: AppThemeMode; label: string }> = [
+      { val: 'obsidian', label: t('settings.themeObsidian') },
+      { val: 'alabaster', label: t('settings.themeAlabaster') },
+    ];
+    const currentTheme = normalizeThemeMode(this.settings.theme);
+    this.themeSelectEl.innerHTML = '';
+    themeOptions.forEach((opt) => {
+      const option = document.createElement('option');
+      option.value = opt.val;
+      option.textContent = opt.label;
+      if (opt.val === currentTheme) {
+        option.selected = true;
+      }
+      this.themeSelectEl.appendChild(option);
+    });
+
     const currentLang = normalizeSettingsLanguage(this.settings.language);
     const languageOptions: Array<{ val: string; label: string }> = [
       { val: 'auto', label: t('settings.languageAuto') },
@@ -3629,6 +3663,7 @@ export class ChatUI {
     this.sessionSelectEl.value = String(this.settings.sessionTimeoutMinutes);
     this.inactivitySelectEl.value = String(this.settings.inactivityLockSeconds);
     this.appearanceSelectEl.value = normalizeAppearanceMode(this.settings.appearance);
+    this.themeSelectEl.value = normalizeThemeMode(this.settings.theme);
     this.languageSelectEl.value = normalizeSettingsLanguage(this.settings.language);
     const notif = normalizeNotificationSettings(this.settings);
     this.pushEnabledCheckboxEl.checked = notif.pushEnabled;
@@ -6084,9 +6119,9 @@ export class ChatUI {
       const countryLabel = country ? getCountryDisplayName(country) : '';
       const cityText = (target.city || '').trim();
       if (country && cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()) {
-        metaParts.push(`${country.flag} ${cityText}, ${countryLabel}`);
+        metaParts.push(`${cityText}, ${countryLabel}`);
       } else if (country) {
-        metaParts.push(`${country.flag} ${countryLabel}`);
+        metaParts.push(`${countryLabel}`);
       } else if (cityText) {
         metaParts.push(cityText);
       }
@@ -7717,6 +7752,7 @@ export class ChatUI {
     this.settingsSessionLabelEl.textContent = t('settings.sessionLabel');
     this.settingsInactivityLabelEl.textContent = t('settings.inactivityLabel');
     this.settingsAppearanceLabelEl.textContent = t('settings.appearanceLabel');
+    this.settingsThemeLabelEl.textContent = t('settings.themeLabel');
     this.settingsLanguageLabelEl.textContent = t('settings.languageLabel');
     this.settingsPushLabelEl.textContent = t('settings.pushLabel');
     this.settingsPushEnableTextEl.textContent = t('settings.pushMasterToggle');

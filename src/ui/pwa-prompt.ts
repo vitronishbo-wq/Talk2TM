@@ -325,7 +325,7 @@ export class PWAPromptBar {
     this.hintTextEl = textSpan;
     textSpan.textContent =
       mode === 'ios' ? t('pwa.iosInstruction') : t('pwa.desktopHint');
-    textSpan.style.color = '#38bdf8';
+    textSpan.classList.add('is-instruction');
 
     const actionsDiv = this.bannerEl.querySelector('.ttm-pwa-actions') as HTMLElement | null;
     if (actionsDiv) {

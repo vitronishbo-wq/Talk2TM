@@ -12,8 +12,10 @@ import {
   CONFIG,
   ACCESS_CONFIG,
   AppSettings,
+  applyThemeToDocument,
   loadSettings,
   normalizeSettingsLanguage,
+  normalizeThemeMode,
   saveSettings,
 } from './config';
 import { initI18n, prefetchLocaleChunks, setAppLocale, t } from './i18n';
@@ -371,6 +373,7 @@ export class Talk2TMApp {
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
+    applyThemeToDocument(this.appSettings.theme);
 
     this.ui = new ChatUI(container, this.appSettings, {
       onUnlockByPin: (password: string) => this.unlockChatWithPassword(password),
@@ -1532,9 +1535,15 @@ export class Talk2TMApp {
 
   public updateSettings(newSettings: AppSettings): void {
     const normalizedLanguage = normalizeSettingsLanguage(newSettings.language);
-    const nextSettings: AppSettings = { ...newSettings, language: normalizedLanguage };
+    const normalizedTheme = normalizeThemeMode(newSettings.theme);
+    const nextSettings: AppSettings = {
+      ...newSettings,
+      theme: normalizedTheme,
+      language: normalizedLanguage,
+    };
     this.appSettings = nextSettings;
     saveSettings(nextSettings);
+    applyThemeToDocument(normalizedTheme);
 
     if (this.currentSession) {
       this.startSessionTimeout();
@@ -4523,6 +4532,7 @@ export async function startApp(container?: HTMLElement): Promise<Talk2TMApp> {
   if (!root) throw new Error('Elemento #root não encontrado no DOM');
 
   const savedSettings = loadSettings();
+  applyThemeToDocument(savedSettings.theme);
   await initI18n(savedSettings.language);
 
   const app = new Talk2TMApp(root);

@@ -820,5 +820,16 @@ export const pt: TranslationDictionary = {
   'media.pillNewRequestSub': 'Pediu {kind} antes de gostar',
   'media.pillNewMediaTitle': '{name}',
   'media.pillNewMediaSub': 'Enviou {kind} direto para o seu cofre',
+
+  'settings.themeLabel': 'Tema visual neste dispositivo:',
+  'settings.themeObsidian': 'Obsidian Editorial (Escuro)',
+  'settings.themeAlabaster': 'Alabaster Editorial (Claro)',
+  'dating.quotaShort': 'Hoje {used}/{limit}',
+  'dating.deskDetailsTitle': 'Nota editorial',
+  'dating.deskFilterSummary': 'Filtros ativos: {summary}',
+  'dating.deskFilterSummaryAll': 'Todos os perfis (+18)',
+  'dating.deskEditFilters': 'Ajustar filtros',
+  'dating.deskViewFullProfile': 'Ver perfil e mídia',
+  'dating.deskShortcutsHint': '← Passar · → Gostar · Enter Perfil',
 };
 

@@ -818,5 +818,16 @@ export const en = {
   'media.pillNewRequestSub': 'Asked for {kind} before liking',
   'media.pillNewMediaTitle': '{name}',
   'media.pillNewMediaSub': 'Sent {kind} straight to your vault',
+
+  'settings.themeLabel': 'Visual theme on this device:',
+  'settings.themeObsidian': 'Obsidian Editorial (Dark)',
+  'settings.themeAlabaster': 'Alabaster Editorial (Light)',
+  'dating.quotaShort': 'Today {used}/{limit}',
+  'dating.deskDetailsTitle': 'Editorial note',
+  'dating.deskFilterSummary': 'Active filters: {summary}',
+  'dating.deskFilterSummaryAll': 'All profiles (+18)',
+  'dating.deskEditFilters': 'Adjust filters',
+  'dating.deskViewFullProfile': 'View profile & media',
+  'dating.deskShortcutsHint': '← Pass · → Like · Enter Profile',
 } as const;
 

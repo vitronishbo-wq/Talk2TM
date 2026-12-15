@@ -820,5 +820,16 @@ export const fr: TranslationDictionary = {
   'media.pillNewRequestSub': 'A demandé ({kind}) avant de liker',
   'media.pillNewMediaTitle': '{name}',
   'media.pillNewMediaSub': 'A envoyé ({kind}) dans votre coffre local',
+
+  'settings.themeLabel': 'Thème visuel sur cet appareil :',
+  'settings.themeObsidian': 'Obsidian Éditorial (Sombre)',
+  'settings.themeAlabaster': 'Alabaster Éditorial (Clair)',
+  'dating.quotaShort': 'Aujourd’hui {used}/{limit}',
+  'dating.deskDetailsTitle': 'Note éditoriale',
+  'dating.deskFilterSummary': 'Filtres actifs : {summary}',
+  'dating.deskFilterSummaryAll': 'Tous les profils (+18)',
+  'dating.deskEditFilters': 'Ajuster les filtres',
+  'dating.deskViewFullProfile': 'Voir profil & média',
+  'dating.deskShortcutsHint': '← Passer · → J’aime · Entrée Profil',
 };
 

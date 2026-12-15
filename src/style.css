@@ -1,22 +1,71 @@
-/* Talk2TM — Mobile-First & Camuflagem por Calculadora */
-:root {
-  --bg-black: #000000;
-  --bg-dark: #0b0e14;
-  --bg-surface: #131823;
-  --bg-input: #1a2130;
-  --text-main: #f3f6fb;
-  --text-muted: #93a0b4;
-  --border-color: #252e3f;
-  --accent-blue: #58a6ff;
+/* Talk2TM — Obsidian Editorial (Default) & Warm Alabaster */
+:root,
+[data-theme="obsidian"] {
+  --bg-black: #060709;
+  --bg-dark: #09090b;
+  --bg-surface: #121318;
+  --bg-input: #1a1c23;
+  --bg-elevated: #22252f;
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-subtle: rgba(255, 255, 255, 0.025);
+  --text-main: #f4f4f5;
+  --text-bright: #ffffff;
+  --text-muted: #9499a6;
+  --text-dim: #717684;
+  --border-color: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --accent-primary: #f4f4f5;
+  --text-on-primary: #09090b;
+  --accent-blue: #93c5fd;
+  --accent-blue-soft: rgba(147, 197, 253, 0.14);
   --accent-pink: #fb7185;
   --accent-coral: #f43f5e;
+  --accent-green: #34d399;
   --calc-orange: #ff9f0a;
   --calc-btn-bg: #26262e;
   --calc-fn-bg: #3a3a44;
-  --error-color: #f85149;
-  --success-color: #3fb950;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --error-color: #f87171;
+  --danger: #f87171;
+  --success-color: #34d399;
+  --header-scrim: rgba(9, 9, 11, 0.88);
+  --nav-scrim: rgba(12, 13, 18, 0.92);
+  --modal-backdrop: rgba(6, 7, 9, 0.78);
+  --shadow-card: 0 18px 44px rgba(0, 0, 0, 0.48);
+  --shadow-sheet: 0 24px 56px rgba(0, 0, 0, 0.65);
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+[data-theme="alabaster"] {
+  --bg-black: #e8e3d9;
+  --bg-dark: #f7f5f0;
+  --bg-surface: #ffffff;
+  --bg-input: #efece5;
+  --bg-elevated: #e5e0d6;
+  --surface-hover: rgba(15, 23, 42, 0.05);
+  --surface-subtle: rgba(15, 23, 42, 0.025);
+  --text-main: #121318;
+  --text-bright: #09090b;
+  --text-muted: #5c6270;
+  --text-dim: #737a89;
+  --border-color: rgba(15, 23, 42, 0.095);
+  --border-strong: rgba(15, 23, 42, 0.2);
+  --accent-primary: #121318;
+  --text-on-primary: #ffffff;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: rgba(37, 99, 235, 0.11);
+  --accent-pink: #e11d48;
+  --accent-coral: #e11d48;
+  --accent-green: #059669;
+  --error-color: #dc2626;
+  --danger: #dc2626;
+  --success-color: #059669;
+  --header-scrim: rgba(247, 245, 240, 0.9);
+  --nav-scrim: rgba(255, 255, 255, 0.94);
+  --modal-backdrop: rgba(18, 19, 24, 0.56);
+  --shadow-card: 0 14px 36px rgba(15, 23, 42, 0.09);
+  --shadow-sheet: 0 22px 48px rgba(15, 23, 42, 0.16);
 }
 
 * {
@@ -34,7 +83,7 @@ html, body {
   color: var(--text-main);
   font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.45;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   touch-action: manipulation;
@@ -55,28 +104,28 @@ html, body {
   height: 100dvh;
   max-width: 480px;
   margin: 0 auto;
-  background-color: var(--bg-black);
+  background-color: var(--bg-dark);
   position: relative;
   overflow: hidden;
 }
 
 @media (min-width: 900px) {
   .talk2tm-shell.is-hub-active {
-    max-width: 1120px;
+    max-width: 1260px;
     background-color: var(--bg-dark);
     border-left: 1px solid var(--border-color);
     border-right: 1px solid var(--border-color);
   }
 
   .talk2tm-shell.is-desktop-split {
-    max-width: 1220px;
+    max-width: 1280px;
     background-color: var(--bg-dark);
     border-left: 1px solid var(--border-color);
     border-right: 1px solid var(--border-color);
   }
 
   .talk2tm-shell.is-desktop-split .ttm-header {
-    padding: max(6px, env(safe-area-inset-top)) 14px 6px 14px;
+    padding: max(8px, env(safe-area-inset-top)) 16px 8px 16px;
   }
 
   .talk2tm-shell.is-desktop-split .ttm-main {
@@ -107,33 +156,48 @@ html, body {
   }
 }
 
-/* Notificação Fina de Instalação PWA */
+/* Floating PWA Install Toast (Zero-Push Floating Card) */
 .ttm-pwa-bar {
+  position: fixed;
+  right: 14px;
+  bottom: max(66px, calc(58px + env(safe-area-inset-bottom)));
+  width: min(350px, calc(100vw - 28px));
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 4px 12px;
-  min-height: 32px;
-  background-color: #12161f;
-  border-bottom: 1px solid #242b35;
-  color: #94a3b8;
-  font-size: 11px;
-  line-height: 1.2;
-  z-index: 99;
-  animation: pwaSlideDown 0.25s ease-out;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 12px;
+  background-color: var(--nav-scrim);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.3;
+  z-index: 95;
+  animation: pwaSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (min-width: 900px) {
+  .ttm-pwa-bar {
+    right: 22px;
+    bottom: 22px;
+  }
 }
 
 .ttm-pwa-bar.ttm-pwa-bar-hiding {
   opacity: 0;
-  transform: translateY(-100%);
+  transform: translateY(14px);
   transition: all 0.2s ease-in;
 }
 
-@keyframes pwaSlideDown {
+@keyframes pwaSlideUp {
   from {
     opacity: 0;
-    transform: translateY(-100%);
+    transform: translateY(14px);
   }
   to {
     opacity: 1;
@@ -143,11 +207,17 @@ html, body {
 
 .ttm-pwa-text {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-  letter-spacing: 0.2px;
+  color: var(--text-muted);
+}
+
+.ttm-pwa-text.is-instruction {
+  white-space: normal;
+  color: var(--text-main);
 }
 
 .ttm-pwa-actions {
@@ -159,10 +229,10 @@ html, body {
 
 .ttm-pwa-btn {
   font-family: inherit;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 4px;
+  padding: 5px 10px;
+  border-radius: 7px;
   cursor: pointer;
   border: none;
   transition: all 0.15s ease;
@@ -170,32 +240,32 @@ html, body {
 }
 
 .ttm-pwa-btn-install {
-  background-color: var(--accent-blue);
-  color: #0d1117;
+  background-color: var(--accent-primary);
+  color: var(--text-on-primary);
 }
 
 .ttm-pwa-btn-install:active {
   transform: scale(0.96);
-  filter: brightness(0.9);
+  opacity: 0.9;
 }
 
 .ttm-pwa-btn-continue {
   background-color: transparent;
-  color: #64748b;
-  border: 1px solid #334155;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
 }
 
 .ttm-pwa-btn-continue:hover {
-  color: #cbd5e1;
-  border-color: #475569;
+  color: var(--text-main);
+  border-color: var(--border-strong);
 }
 
 .ttm-pwa-btn-continue:active {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: var(--surface-hover);
 }
 
 /* =========================================================
-   1. CAMUFLAGEM: CALCULADORA MÓVEL ULTRAMINIMALISTA
+   1. CAMUFLAGEM: CALCULADORA MÓVEL ULTRAMINIMALISTA (SEMPRE ESCURA)
    ========================================================= */
 .ttm-calc-shell {
   display: flex;
@@ -204,7 +274,8 @@ html, body {
   height: 100%;
   height: 100dvh;
   padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)) 16px;
-  background-color: var(--bg-black);
+  background-color: #000000;
+  color: #ffffff;
   justify-content: flex-end;
 }
 
@@ -426,26 +497,33 @@ html, body {
 }
 
 .ttm-btn-primary {
-  border-color: var(--accent-blue);
-  color: var(--accent-blue);
-  background-color: rgba(88, 166, 255, 0.1);
+  border-color: var(--accent-primary);
+  color: var(--text-on-primary);
+  background-color: var(--accent-primary);
+  font-weight: 600;
 }
 
 .ttm-btn-primary:hover {
-  background-color: rgba(88, 166, 255, 0.18);
+  opacity: 0.92;
 }
 
 .ttm-btn-primary:active {
-  background-color: rgba(88, 166, 255, 0.28);
+  transform: scale(0.98);
 }
 
 .ttm-btn-secondary {
   border-color: var(--border-color);
   color: var(--text-muted);
+  background-color: var(--surface-subtle);
+}
+
+.ttm-btn-secondary:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
 }
 
 .ttm-btn-secondary:active {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: var(--surface-hover);
 }
 
 .ttm-btn-lock {
@@ -453,23 +531,23 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border-color: rgba(248, 81, 73, 0.55);
-  background-color: rgba(248, 81, 73, 0.1);
-  color: #ff7b72;
+  border-color: rgba(248, 81, 73, 0.42);
+  background-color: rgba(248, 81, 73, 0.08);
+  color: var(--error-color);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 0 9px;
-  height: 28px;
+  padding: 0 10px;
+  height: 30px;
   line-height: 1;
-  border-radius: 6px;
+  border-radius: 8px;
   white-space: nowrap;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .ttm-btn-lock:hover {
-  background-color: rgba(248, 81, 73, 0.18);
-  border-color: #f85149;
+  background-color: rgba(248, 81, 73, 0.16);
+  border-color: var(--error-color);
 }
 
 .ttm-btn-def {
@@ -478,42 +556,45 @@ html, body {
   justify-content: center;
   gap: 4px;
   border-color: var(--border-color);
-  background-color: rgba(255, 255, 255, 0.03);
+  background-color: var(--surface-subtle);
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
-  padding: 0 9px;
-  height: 28px;
+  padding: 0 10px;
+  height: 30px;
   line-height: 1;
-  border-radius: 6px;
+  border-radius: 8px;
   white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .ttm-btn-def:hover {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: var(--surface-hover);
   color: var(--text-main);
-  border-color: #3d4450;
+  border-color: var(--border-strong);
 }
 
 .ttm-btn-def.ttm-btn-icon {
-  width: 28px;
+  width: 30px;
   padding: 0;
 }
 
 /* =========================================================
-   3. TELA DE CHAT MOBILE: TALK2TM
+   3. CABEÇALHO EDITORIAL & CHAT
    ========================================================= */
 #chat-header,
 .ttm-header {
-  padding: max(6px, env(safe-area-inset-top)) 10px 5px 10px;
+  padding: max(8px, env(safe-area-inset-top)) 14px 8px 14px;
   margin: 0;
   border-bottom: 1px solid var(--border-color);
-  background-color: var(--bg-dark);
+  background-color: var(--header-scrim);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   display: flex;
   flex-direction: column;
   gap: 4px;
+  z-index: 30;
 }
 
 #chat-header .ttm-header-row,
@@ -521,8 +602,8 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  min-height: 28px;
+  gap: 10px;
+  min-height: 30px;
   margin: 0;
   padding: 0;
 }
@@ -531,7 +612,7 @@ html, body {
 .ttm-header-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   margin: 0;
   padding: 0;
   flex-shrink: 0;
@@ -541,8 +622,8 @@ html, body {
 .ttm-brand {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
-  font-family: var(--font-sans);
+  gap: 6px;
+  font-family: var(--font-display);
   line-height: 1;
   white-space: nowrap;
   margin: 0;
@@ -553,18 +634,17 @@ html, body {
 .ttm-brand strong {
   color: var(--text-main);
   font-weight: 700;
-  font-size: 14px;
-  letter-spacing: -0.2px;
+  font-size: 18px;
+  letter-spacing: -0.025em;
   line-height: 1;
 }
 
 #chat-header .ttm-brand span,
 .ttm-brand span {
-  color: var(--accent-blue);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  opacity: 0.85;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -591,12 +671,12 @@ html, body {
 
 .ttm-status[data-state="online"],
 .ttm-status.is-online {
-  color: #3fb950;
+  color: var(--success-color);
 }
 
 .ttm-status[data-state="offline"],
 .ttm-status.is-offline {
-  color: #f85149;
+  color: var(--error-color);
 }
 
 .ttm-status[data-state="sincronizando"],
@@ -611,7 +691,7 @@ html, body {
   justify-content: space-between;
   gap: 8px;
   padding-top: 5px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--border-color);
   font-family: var(--font-sans);
   font-size: 11.5px;
   line-height: 1.2;
@@ -764,16 +844,20 @@ html, body {
 
 .ttm-msg-row:not(.ttm-msg-self) {
   align-self: flex-start;
-  background-color: #171e2b;
-  border-color: rgba(148, 163, 184, 0.16);
+  background-color: var(--bg-surface);
+  border-color: var(--border-color);
   border-bottom-left-radius: 3px;
 }
 
 .ttm-msg-row.ttm-msg-self {
   align-self: flex-end;
-  background-color: rgba(37, 99, 235, 0.24);
-  border-color: rgba(59, 130, 246, 0.42);
+  background-color: var(--accent-blue-soft);
+  border-color: rgba(147, 197, 253, 0.28);
   border-bottom-right-radius: 3px;
+}
+
+[data-theme="alabaster"] .ttm-msg-row.ttm-msg-self {
+  border-color: rgba(37, 99, 235, 0.26);
 }
 
 /* Separador Discreto de Data (1ª mensagem de cada dia) */
@@ -827,7 +911,7 @@ html, body {
 
   .ttm-msg-del:hover {
     opacity: 1 !important;
-    color: #f85149;
+    color: var(--error-color);
     background-color: rgba(248, 81, 73, 0.15);
   }
 }
@@ -839,7 +923,8 @@ html, body {
 
 .ttm-msg-row .msg-time {
   color: var(--text-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
 }
 
 .ttm-msg-row .msg-sender {
@@ -876,7 +961,7 @@ html, body {
 }
 
 .ttm-msg-row .msg-status[data-status="read"] {
-  color: #38bdf8;
+  color: var(--accent-blue);
   letter-spacing: -1.5px;
   font-weight: 600;
 }
@@ -1077,8 +1162,8 @@ html, body {
   left: 0;
   width: 100%;
   height: 100%;
-  background-color: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(4px);
+  background-color: var(--modal-backdrop);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1088,19 +1173,22 @@ html, body {
 
 .ttm-modal-box {
   width: 100%;
-  max-width: 380px;
+  max-width: 392px;
+  max-height: 90dvh;
+  overflow-y: auto;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: 16px;
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  gap: 14px;
+  box-shadow: var(--shadow-sheet);
 }
 
 .ttm-modal-title {
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: 18px;
   font-weight: 600;
   color: var(--text-main);
   border-bottom: 1px solid var(--border-color);
@@ -1243,11 +1331,12 @@ html, body {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   align-items: center;
-  height: 52px;
-  min-height: 52px;
+  height: 54px;
+  min-height: 54px;
   padding: 3px 6px max(3px, env(safe-area-inset-bottom)) 6px;
-  background-color: rgba(15, 19, 28, 0.94);
-  backdrop-filter: blur(8px);
+  background-color: var(--nav-scrim);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-top: 1px solid var(--border-color);
   flex-shrink: 0;
   z-index: 20;
@@ -1267,7 +1356,7 @@ html, body {
   color: var(--text-muted);
   font-family: var(--font-sans);
   cursor: pointer;
-  border-radius: 9px;
+  border-radius: 10px;
   transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
 }
 
@@ -1323,15 +1412,15 @@ html, body {
 
   .ttm-hub-nav {
     order: 0;
-    width: 196px;
-    min-width: 196px;
+    width: 216px;
+    min-width: 216px;
     height: auto;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: 4px;
-    padding: 14px 10px;
+    gap: 5px;
+    padding: 16px 12px;
     border-top: none;
     border-right: 1px solid var(--border-color);
     background-color: var(--bg-surface);
@@ -1340,14 +1429,14 @@ html, body {
   .ttm-hub-nav-item {
     flex-direction: row;
     justify-content: flex-start;
-    gap: 10px;
-    padding: 9px 12px;
-    min-height: 40px;
-    border-radius: 9px;
+    gap: 11px;
+    padding: 10px 12px;
+    min-height: 42px;
+    border-radius: 10px;
   }
 
   .ttm-hub-nav-item:hover {
-    background-color: rgba(255, 255, 255, 0.04);
+    background-color: var(--surface-hover);
     color: var(--text-main);
   }
 
@@ -1357,7 +1446,7 @@ html, body {
   }
 
   .ttm-nav-label {
-    font-size: 13px;
+    font-size: 13.5px;
   }
 
   .ttm-nav-badge {
@@ -1367,13 +1456,13 @@ html, body {
 
   .ttm-hub-content {
     order: 1;
-    padding: 18px 24px;
+    padding: 20px 28px;
     align-items: center;
   }
 
   .ttm-hub-content > * {
     width: 100%;
-    max-width: 760px;
+    max-width: 860px;
   }
 
   .ttm-hub-content > .ttm-account-grid {
@@ -1417,7 +1506,7 @@ html, body {
 .ttm-section {
   background: transparent;
   border: none;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-bottom: 1px solid var(--border-color);
   border-radius: 0;
   padding: 6px 2px 14px;
   display: flex;
@@ -1435,42 +1524,41 @@ html, body {
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.55px;
+  letter-spacing: 0.06em;
 }
 
 .ttm-panel-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
 }
 
 .ttm-connect-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 11px 13px;
+  border-radius: 14px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .ttm-connect-section-title {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-muted);
-  letter-spacing: 0.25px;
+  letter-spacing: 0.01em;
 }
 
 .ttm-btn.is-dirty {
-  background-color: rgba(88, 166, 255, 0.2);
-  border-color: var(--accent-blue);
-  color: #ffffff;
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-primary);
   font-weight: 600;
-  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.26);
 }
 
 .ttm-chats-head-row {
@@ -1482,14 +1570,13 @@ html, body {
 
 .ttm-chats-invite-shortcut {
   color: var(--accent-blue);
-  border-color: rgba(88, 166, 255, 0.32);
-  background-color: rgba(88, 166, 255, 0.08);
+  border-color: var(--border-strong);
+  background-color: var(--accent-blue-soft);
   font-weight: 600;
 }
 
 .ttm-chats-invite-shortcut:hover {
-  background-color: rgba(88, 166, 255, 0.16);
-  border-color: rgba(88, 166, 255, 0.55);
+  border-color: var(--accent-blue);
 }
 
 .ttm-chats-search-wrap {
@@ -1513,12 +1600,12 @@ html, body {
 }
 
 .ttm-chat-list-row.is-active-chat {
-  background-color: rgba(88, 166, 255, 0.13);
+  background-color: var(--accent-blue-soft);
   border-bottom-color: transparent;
 }
 
 .ttm-chat-list-row.is-active-chat .ttm-connect-item-name {
-  color: #ffffff;
+  color: var(--text-main);
 }
 
 .ttm-chat-row-top {
@@ -2066,7 +2153,7 @@ html, body {
 
 .ttm-country-item:hover {
   border-color: var(--border-color);
-  background-color: #202533;
+  background-color: var(--bg-elevated);
 }
 
 .ttm-country-item.is-selected {
@@ -2364,7 +2451,7 @@ html, body {
   min-height: 100%;
   min-height: 100dvh;
   padding: max(24px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom)) 18px;
-  background-color: var(--bg-dark);
+  background: radial-gradient(circle at 50% 28%, rgba(244, 63, 94, 0.09), transparent 56%), var(--bg-dark);
   align-items: center;
   justify-content: center;
   overflow-y: auto;
@@ -2372,23 +2459,24 @@ html, body {
 
 .ttm-lock-card {
   width: 100%;
-  max-width: 368px;
+  max-width: 374px;
   margin: auto 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 20px;
-  padding: 28px 20px 22px;
+  border-radius: 22px;
+  padding: 30px 22px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 18px;
+  box-shadow: var(--shadow-card);
 }
 
 .ttm-lock-hero {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .ttm-lock-logo-wrap {
@@ -2396,6 +2484,7 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  filter: drop-shadow(0 6px 18px rgba(37, 99, 235, 0.28));
 }
 
 .ttm-lock-logo {
@@ -2421,12 +2510,12 @@ html, body {
 }
 
 .ttm-lock-title {
-  font-family: var(--font-sans);
-  font-size: 21px;
+  font-family: var(--font-display);
+  font-size: 24px;
   font-weight: 600;
   color: var(--text-main);
-  letter-spacing: 0.2px;
-  line-height: 1.2;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
 .ttm-lock-profiles {
@@ -2441,7 +2530,7 @@ html, body {
   padding: 8px 12px;
   border-radius: 12px;
   border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-subtle);
   color: var(--text-main);
   font-family: inherit;
   display: flex;
@@ -2454,21 +2543,21 @@ html, body {
 }
 
 .ttm-lock-account-trigger.has-selected {
-  border-color: rgba(59, 130, 246, 0.45);
-  background: rgba(37, 99, 235, 0.08);
+  border-color: var(--border-strong);
+  background: var(--accent-blue-soft);
 }
 
 .ttm-lock-account-trigger:hover {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.7);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .ttm-lock-account-avatar {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(59, 130, 246, 0.24);
-  color: #e2e8f0;
+  background: rgba(59, 130, 246, 0.18);
+  color: var(--text-main);
   font-size: 13px;
   font-weight: 700;
   display: inline-flex;
@@ -2611,8 +2700,8 @@ html, body {
 
 .ttm-lock-modal-item:hover,
 .ttm-lock-modal-other:hover {
-  background: #1c212c;
-  border-color: rgba(59, 130, 246, 0.55);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .ttm-lock-modal-item.is-active {
@@ -2788,16 +2877,43 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 4px;
+  min-height: 30px;
+}
+
+.ttm-dating-quota-wrap {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  padding: 0 2px;
-  min-height: 26px;
+  min-width: 0;
+}
+
+.ttm-dating-quota-segments {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ttm-quota-seg {
+  width: 16px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--border-strong);
+  transition: background-color 0.2s ease;
+}
+
+.ttm-quota-seg.is-used {
+  background-color: var(--accent-coral);
 }
 
 .ttm-dating-quota {
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--accent-pink);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .ttm-dating-top-actions {
@@ -2973,14 +3089,151 @@ html, body {
   line-height: 1.35;
 }
 
+.ttm-dating-stage-layout {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  width: 100%;
+  max-width: 400px;
+  align-self: center;
+  border-radius: 22px;
+  padding: 2px 0;
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgba(var(--stage-ambient-rgb, 244, 63, 94), 0.2),
+    transparent 68%
+  );
+  transition: background 0.35s ease;
+}
+
+.ttm-dating-context-desk {
+  display: none;
+}
+
+@media (min-width: 1120px) {
+  .ttm-dating-stage-layout {
+    max-width: 820px;
+    align-items: stretch;
+    padding: 14px;
+    border: 1px solid var(--border-color);
+    background:
+      radial-gradient(
+        circle at 26% 45%,
+        rgba(var(--stage-ambient-rgb, 244, 63, 94), 0.22),
+        transparent 62%
+      ),
+      var(--surface-subtle);
+  }
+
+  .ttm-dating-stage-layout .ttm-dating-card {
+    flex: 0 0 388px;
+  }
+
+  .ttm-dating-context-desk {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 260px;
+    padding: 12px 10px 10px 4px;
+    gap: 14px;
+    justify-content: space-between;
+  }
+
+  .ttm-dating-desk-heading {
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 600;
+    color: var(--text-main);
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  .ttm-dating-desk-meta {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-muted);
+    margin-top: -8px;
+  }
+
+  .ttm-dating-desk-bio-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px;
+    border-radius: 14px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+  }
+
+  .ttm-dating-desk-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+  }
+
+  .ttm-dating-desk-bio {
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--text-main);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .ttm-dating-desk-filter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+  }
+
+  .ttm-dating-desk-filter-text {
+    font-size: 12px;
+    color: var(--text-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ttm-dating-desk-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .ttm-dating-desk-actions .ttm-btn {
+    width: 100%;
+    min-height: 44px;
+    border-radius: 11px;
+    font-weight: 600;
+  }
+
+  .ttm-dating-desk-shortcuts {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    letter-spacing: 0.02em;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-color);
+  }
+}
+
 .ttm-dating-card {
   gap: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: 18px;
   border: 1px solid var(--border-color);
   background-color: var(--bg-surface);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
+  box-shadow: var(--shadow-card);
 }
 
 .ttm-dating-hero-media {
@@ -3023,7 +3276,8 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ttm-dating-card-photo {
+  .ttm-dating-card-photo,
+  .ttm-dating-stage-layout {
     transition: none;
   }
 }
@@ -3037,43 +3291,55 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   padding-bottom: 58px;
+  overflow: hidden;
+}
+
+.ttm-dating-hero-fallback::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 34%, rgba(255, 255, 255, 0.14), transparent 62%);
+  pointer-events: none;
 }
 
 .ttm-dating-hero-medallion {
-  width: 92px;
-  height: 92px;
+  position: relative;
+  width: 104px;
+  height: 104px;
   border-radius: 50%;
-  background-color: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  background-color: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 10px rgba(255, 255, 255, 0.04);
   color: #ffffff;
-  font-family: var(--font-sans);
-  font-size: 32px;
-  font-weight: 700;
-  letter-spacing: 1px;
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   display: flex;
   align-items: center;
   justify-content: center;
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
 }
 
 .ttm-dating-hero-tag {
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
   color: rgba(255, 255, 255, 0.72);
-  letter-spacing: 0.2px;
 }
 
 .ttm-card-share-btn {
   position: absolute;
   top: 12px;
   right: 12px;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background-color: rgba(11, 14, 20, 0.56);
+  background-color: rgba(9, 9, 11, 0.56);
   backdrop-filter: blur(8px);
   color: #ffffff;
   display: inline-flex;
@@ -3085,7 +3351,7 @@ html, body {
 }
 
 .ttm-card-share-btn:hover {
-  background-color: rgba(11, 14, 20, 0.78);
+  background-color: rgba(9, 9, 11, 0.8);
   transform: scale(1.04);
 }
 
@@ -3100,42 +3366,43 @@ html, body {
   z-index: 3;
   display: inline-flex;
   align-items: center;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background-color: rgba(11, 14, 20, 0.68);
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-color: rgba(9, 9, 11, 0.68);
   backdrop-filter: blur(8px);
   font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.15px;
-  color: rgba(243, 246, 251, 0.9);
+  color: rgba(244, 244, 245, 0.92);
   pointer-events: none;
 }
 
 .ttm-dating-hero-scrim {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 40px 14px 12px 14px;
+  padding: 48px 16px 14px 16px;
   background: linear-gradient(
     to top,
-    rgba(8, 10, 16, 0.94) 0%,
-    rgba(8, 10, 16, 0.65) 55%,
-    rgba(8, 10, 16, 0) 100%
+    rgba(6, 7, 9, 0.94) 0%,
+    rgba(6, 7, 9, 0.66) 56%,
+    rgba(6, 7, 9, 0) 100%
   );
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   z-index: 2;
 }
 
 .ttm-dating-card-name {
-  font-family: var(--font-sans);
-  font-size: 21px;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 600;
   color: #ffffff;
-  line-height: 1.15;
-  letter-spacing: -0.3px;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 .ttm-dating-hero-meta {
@@ -3145,12 +3412,20 @@ html, body {
   gap: 6px;
   font-family: var(--font-sans);
   font-size: 12.5px;
-  color: rgba(243, 246, 251, 0.88);
+  color: rgba(244, 244, 245, 0.9);
   line-height: 1.3;
 }
 
 .ttm-dating-card-loc {
-  color: rgba(243, 246, 251, 0.88);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: rgba(244, 244, 245, 0.9);
+}
+
+.ttm-pin-icon {
+  flex-shrink: 0;
+  opacity: 0.86;
 }
 
 .ttm-meta-sep {
@@ -3163,17 +3438,17 @@ html, body {
 }
 
 .ttm-dating-card-body {
-  padding: 10px 14px 8px 14px;
+  padding: 12px 16px 10px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .ttm-dating-card-bio {
   font-family: var(--font-sans);
   font-size: 13.5px;
   color: var(--text-main);
-  line-height: 1.38;
+  line-height: 1.42;
   white-space: pre-wrap;
   word-break: break-word;
   display: -webkit-box;
@@ -3187,27 +3462,28 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 24px;
-  padding: 0;
+  padding: 2px 0;
 }
 
 .ttm-btn-circle-pass {
-  width: 50px;
-  height: 50px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-strong);
   background-color: var(--bg-input);
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s ease, color 0.15s ease;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 
 .ttm-btn-circle-pass:hover:not(:disabled) {
   color: var(--text-main);
-  border-color: #4b5563;
-  transform: scale(1.05);
+  border-color: var(--text-muted);
+  background-color: var(--bg-elevated);
+  transform: scale(1.04);
 }
 
 .ttm-btn-circle-pass:active:not(:disabled) {
@@ -3215,23 +3491,23 @@ html, body {
 }
 
 .ttm-btn-circle-like {
-  width: 56px;
-  height: 56px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   border: none;
-  background: linear-gradient(135deg, #fb7185, #f43f5e);
+  background-color: var(--accent-coral);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(244, 63, 94, 0.34);
+  box-shadow: 0 8px 20px rgba(244, 63, 94, 0.28);
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), filter 0.15s ease;
 }
 
 .ttm-btn-circle-like:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: scale(1.05);
+  filter: brightness(1.08);
+  transform: scale(1.04);
 }
 
 .ttm-btn-circle-like:active:not(:disabled) {
@@ -3249,18 +3525,22 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
 }
 
 .ttm-dating-empty {
   align-items: flex-start;
   gap: 10px;
-  padding: 20px 18px;
+  padding: 22px 20px;
+}
+
+.ttm-dating-empty .ttm-dating-card-name {
+  color: var(--text-main);
 }
 
 .ttm-btn-dating-like {
-  background: linear-gradient(135deg, #fb7185, #f43f5e);
+  background-color: var(--accent-coral);
   border: none;
   color: #ffffff;
   font-weight: 700;
@@ -3269,17 +3549,18 @@ html, body {
 }
 
 .ttm-btn-dating-like:hover:not(:disabled) {
-  filter: brightness(1.06);
+  filter: brightness(1.08);
 }
 
 .ttm-dating-match-banner {
-  border-color: rgba(244, 63, 94, 0.48);
-  background: radial-gradient(circle at top, rgba(244, 63, 94, 0.18), rgba(19, 24, 35, 0.98) 70%);
+  border-color: rgba(244, 63, 94, 0.42);
+  background: radial-gradient(circle at top, rgba(244, 63, 94, 0.16), var(--bg-surface) 70%);
   border-radius: 20px;
-  padding: 26px 20px;
+  padding: 28px 22px;
   align-items: center;
   text-align: center;
   gap: 12px;
+  box-shadow: var(--shadow-card);
 }
 
 .ttm-match-avatars {
@@ -3292,7 +3573,7 @@ html, body {
 
 .ttm-match-avatar-item {
   border: 3px solid var(--bg-surface);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
 
 .ttm-match-avatar-item.is-left {
@@ -3311,21 +3592,21 @@ html, body {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #fb7185, #f43f5e);
+  background-color: var(--accent-coral);
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   border: 2px solid var(--bg-surface);
-  box-shadow: 0 4px 12px rgba(244, 63, 94, 0.42);
+  box-shadow: 0 4px 12px rgba(244, 63, 94, 0.35);
 }
 
 .ttm-dating-match-title {
-  font-family: var(--font-sans);
-  font-size: 22px;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.2px;
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--text-main);
+  letter-spacing: -0.02em;
 }
 
 .ttm-dating-match-desc {
@@ -3400,10 +3681,10 @@ html, body {
   top: calc(100% + 4px);
   z-index: 40;
   min-width: 172px;
-  background-color: #182030;
-  border: 1px solid var(--border-color);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-sheet);
   padding: 4px;
   display: none;
   flex-direction: column;
@@ -4103,10 +4384,10 @@ html, body {
 }
 
 .ttm-sheet-title {
-  font-family: var(--font-sans);
-  font-size: 19px;
-  font-weight: 700;
-  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--text-main);
   line-height: 1.25;
 }
 
@@ -4176,7 +4457,7 @@ html, body {
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-subtle);
   color: var(--text-main);
   text-align: left;
   cursor: pointer;
@@ -4185,8 +4466,8 @@ html, body {
 
 .ttm-picker-item:hover:not(:disabled),
 .ttm-picker-item:focus-visible:not(:disabled) {
-  background: rgba(37, 99, 235, 0.16);
-  border-color: rgba(59, 130, 246, 0.55);
+  background: var(--accent-blue-soft);
+  border-color: var(--border-strong);
   outline: none;
 }
 
@@ -4205,7 +4486,7 @@ html, body {
 .ttm-picker-name {
   font-size: 14.5px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4373,20 +4654,20 @@ html, body {
 }
 
 .ttm-explore-title {
-  font-family: var(--font-sans);
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-main);
+  letter-spacing: -0.02em;
 }
 
 .ttm-explore-refresh-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--accent-blue);
@@ -4396,7 +4677,7 @@ html, body {
 }
 
 .ttm-explore-refresh-btn:hover:not(:disabled) {
-  background: rgba(88, 166, 255, 0.12);
+  background: var(--accent-blue-soft);
 }
 
 .ttm-explore-refresh-btn:disabled {
@@ -4410,9 +4691,9 @@ html, body {
 
 .ttm-explore-subtitle {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-muted);
-  line-height: 1.35;
+  line-height: 1.4;
   margin-bottom: 0;
 }
 
@@ -4427,14 +4708,14 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 6px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--border-color);
   border-radius: 8px;
   transition: background-color 0.15s ease;
 }
 
 .ttm-explore-row:hover {
-  background-color: rgba(255, 255, 255, 0.035);
+  background-color: var(--surface-hover);
 }
 
 .ttm-explore-row:last-child {
@@ -4451,9 +4732,9 @@ html, body {
 }
 
 .ttm-avatar-circle.is-neutral-monogram {
-  background: #2b3547;
-  border-color: rgba(148, 163, 184, 0.24);
-  color: #f1f5f9;
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-main);
 }
 
 .ttm-explore-info {
@@ -4474,9 +4755,9 @@ html, body {
 
 .ttm-explore-name {
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4493,9 +4774,9 @@ html, body {
 
 .ttm-explore-note {
   font-family: var(--font-sans);
-  font-size: 11.5px;
-  color: #cbd5e1;
-  line-height: 1.3;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
   margin-top: 1px;
   display: -webkit-box;
   -webkit-line-clamp: 1;
@@ -4518,7 +4799,7 @@ html, body {
 }
 
 .ttm-explore-status-badge.is-available {
-  color: #34d399;
+  color: var(--success-color);
 }
 
 .ttm-explore-status-badge.is-muted {
@@ -4540,20 +4821,20 @@ html, body {
 
 .ttm-explore-action-btn,
 .ttm-explore-view-btn {
-  min-height: 26px;
-  padding: 2px 8px;
-  font-size: 11px;
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 11.5px;
 }
 
 .ttm-explore-view-btn {
   color: var(--text-muted);
-  border-color: rgba(148, 163, 184, 0.24);
+  border-color: var(--border-color);
 }
 
 .ttm-explore-text-link {
   background: transparent;
   border: none;
-  color: #3b82f6;
+  color: var(--accent-blue);
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 600;
@@ -4563,7 +4844,7 @@ html, body {
 }
 
 .ttm-explore-text-link:hover:not(:disabled) {
-  color: var(--accent-blue);
+  opacity: 0.85;
   text-decoration: underline;
 }
 
@@ -4607,28 +4888,29 @@ html, body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  padding: 3px;
-  border-radius: 9px;
+  padding: 4px;
+  border-radius: 11px;
   background: var(--bg-input);
   border: 1px solid var(--border-color);
 }
 
 .ttm-segmented-btn {
-  min-height: 32px;
+  min-height: 34px;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .ttm-segmented-btn.is-active {
-  background: rgba(59, 130, 246, 0.22);
-  color: #ffffff;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
 .ttm-connect-mode-wrap {
@@ -4662,7 +4944,7 @@ html, body {
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 600;
-  color: #e2e8f0;
+  color: var(--text-main);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4771,7 +5053,7 @@ html, body {
 }
 
 .ttm-privacy-blocked-hint {
-  color: #fbbf24;
+  color: var(--accent-coral);
   font-style: italic;
 }
 
@@ -4806,7 +5088,7 @@ html, body {
 }
 
 .ttm-privacy-legacy-hint {
-  color: #fbbf24;
+  color: var(--accent-coral);
 }
 
 .ttm-direct-link-box {
@@ -5069,11 +5351,11 @@ html, body {
   min-height: 54px;
   padding: 8px 10px;
   border-radius: 14px;
-  background-color: rgba(15, 23, 42, 0.94);
+  background-color: var(--nav-scrim);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(96, 165, 250, 0.34);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
   display: flex;
   align-items: center;
   gap: 10px;
