@@ -457,7 +457,11 @@ export const en = {
   'dating.emptyLimitTitle': 'Daily limit reached ({used}/{limit})',
   'dating.emptyLimitDesc': 'Come back tomorrow for up to 5 new suggestions.',
   'dating.emptyNoMatchesTitle': 'No profiles available',
-  'dating.emptyNoMatchesDesc': 'There are no other active profiles available right now.',
+  'dating.emptyNoMatchesDesc':
+    'Only members who created a Dating (+18) profile appear here. General accounts are in People.',
+  'dating.emptyNoMatchesEvaluatedDesc':
+    'You already liked all active Dating profiles available today ({used}/{limit}). You can also browse general accounts in People.',
+  'dating.openPeopleBtn': 'Explore People',
   'dating.fallbackBadge': 'Outside filters',
   'dating.fallbackBadgeTitle': 'General suggestion outside your selected filters',
   'dating.refreshBtn': 'Check again',

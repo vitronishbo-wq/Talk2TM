@@ -13,7 +13,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -1072,6 +1074,27 @@ async function createDefaultFirestoreDeps(uid: string): Promise<Required<DatingP
   };
 }
 
+function isTransientOfflineFirestoreError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  if (
+    code.includes('permission-denied') ||
+    code.includes('failed-precondition') ||
+    code.includes('unauthenticated') ||
+    code.includes('invalid-argument')
+  ) {
+    return false;
+  }
+  return (
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('network') ||
+    msg.includes('client is offline') ||
+    msg.includes('network') ||
+    msg.includes('unavailable')
+  );
+}
+
 export async function getOwnDatingProfile(uid: string): Promise<DatingProfile | null> {
   const cached = loadSavedDatingProfile(uid);
   await initFirebase();
@@ -1081,8 +1104,23 @@ export async function getOwnDatingProfile(uid: string): Promise<DatingProfile | 
     return cached;
   }
 
+  const ref = doc(db, 'datingProfiles', uid);
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   try {
-    const snap = await getDoc(doc(db, 'datingProfiles', uid));
+    let snap;
+    if (isOnline) {
+      try {
+        snap = await getDocFromServer(ref);
+      } catch (srvErr) {
+        if (isTransientOfflineFirestoreError(srvErr)) {
+          snap = await getDoc(ref);
+        } else {
+          throw srvErr;
+        }
+      }
+    } else {
+      snap = await getDoc(ref);
+    }
     if (!snap.exists()) {
       return null;
     }
@@ -1486,10 +1524,23 @@ export async function syncEvaluationsFromFirestore(uid: string): Promise<void> {
   const auth = getFirebaseAuth();
   if (!db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
 
+  const evalQuery = query(collection(db, 'datingProfiles', uid, 'evaluations'), limit(300));
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   try {
-    const snap = await getDocs(
-      query(collection(db, 'datingProfiles', uid, 'evaluations'), limit(300))
-    );
+    let snap;
+    if (isOnline) {
+      try {
+        snap = await getDocsFromServer(evalQuery);
+      } catch (srvErr) {
+        if (isTransientOfflineFirestoreError(srvErr)) {
+          snap = await getDocs(evalQuery);
+        } else {
+          throw srvErr;
+        }
+      }
+    } else {
+      snap = await getDocs(evalQuery);
+    }
     const localMap = loadLocalEvaluations(uid);
     snap.forEach((d) => {
       const rec = d.data() as DatingEvaluationRecord;
@@ -1603,9 +1654,23 @@ export async function discoverDatingProfiles(params: {
       }
       constraints.push(limit(scopeParams.pageSize));
 
+      const scopeQuery = query(collection(db, 'datingProfiles'), ...constraints);
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       let snap;
       try {
-        snap = await getDocs(query(collection(db, 'datingProfiles'), ...constraints));
+        if (isOnline) {
+          try {
+            snap = await getDocsFromServer(scopeQuery);
+          } catch (srvErr) {
+            if (isTransientOfflineFirestoreError(srvErr)) {
+              snap = await getDocs(scopeQuery);
+            } else {
+              throw srvErr;
+            }
+          }
+        } else {
+          snap = await getDocs(scopeQuery);
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, 'datingProfiles');
       }

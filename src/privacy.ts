@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -476,8 +477,12 @@ export async function fetchPublicDirectoryPeople(params: {
     ];
 
     const q = query(collection(db, 'publicDirectory'), ...constraints);
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const readPromise = isOnline
+      ? getDocsFromServer(q).catch(() => getDocs(q))
+      : getDocs(q);
     const snap = await Promise.race([
-      getDocs(q),
+      readPromise,
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
     if (!snap) {

@@ -172,6 +172,17 @@ export async function getFirebaseAppOptions(): Promise<FirebaseOptions | null> {
   return firebaseApp ? firebaseApp.options : null;
 }
 
+export function trackOngoingAuthPromise(promise: Promise<User | null>): Promise<User | null> {
+  const tracked = promise.catch(() => null);
+  ongoingAuthPromise = tracked;
+  void tracked.finally(() => {
+    if (ongoingAuthPromise === tracked) {
+      ongoingAuthPromise = null;
+    }
+  });
+  return promise;
+}
+
 /**
  * Aguarda a conclusão de qualquer processo de autenticação em andamento ou restaura sessão.
  * Camada 2.2: Disponibiliza promessa que permite aguardar a conclusão antes de operações Firestore.

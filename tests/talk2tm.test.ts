@@ -6687,15 +6687,24 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     // UI + Locales: badge discreto para fallback e texto de estado vazio "No profiles available"
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const datingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/dating.ts'), 'utf8');
+    const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
     assert(
       panelSrc.includes('candidateFallbackBadgeEl') &&
         panelSrc.includes('doesCandidateMatchActiveFilters(') &&
+        panelSrc.includes('openPeopleBtn') &&
         styleSrc.includes('.ttm-dating-fallback-badge') &&
+        styleSrc.includes('.ttm-dating-empty-actions') &&
+        datingSrc.includes('getDocsFromServer') &&
+        datingSrc.includes('getDocFromServer') &&
+        identitySrc.includes('trackOngoingAuthPromise(') &&
         en['dating.emptyNoMatchesTitle'] === 'No profiles available' &&
         pt['dating.emptyNoMatchesTitle'] === 'Sem perfis disponíveis' &&
+        en['dating.openPeopleBtn'] === 'Explore People' &&
+        pt['dating.openPeopleBtn'] === 'Explorar Pessoas' &&
         pt['dating.fallbackBadge'] === 'Fora dos filtros' &&
         en['dating.fallbackBadge'] === 'Outside filters',
-      'DatingPanel e locales devem exibir badge discreto para sugestões fora dos filtros e reservar "No profiles available" apenas para plataforma sem perfis elegíveis'
+      'DatingPanel e locales devem exibir badge discreto para sugestões fora dos filtros, fallback server-first e CTA para explorar Pessoas no estado vazio'
     );
   });
 

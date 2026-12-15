@@ -3535,6 +3535,14 @@ html, body {
   padding: 22px 20px;
 }
 
+.ttm-dating-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 .ttm-dating-empty .ttm-dating-card-name {
   color: var(--text-main);
 }

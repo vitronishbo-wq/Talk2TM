@@ -191,6 +191,8 @@ export class DatingPanel {
   private activeDiscoveryRequestId = 0;
   private inFlightLoadUid: string | null = null;
   private inFlightLoadPromise: Promise<void> | null = null;
+  private lastLoadSuccessUid: string | null = null;
+  private lastLoadSuccessAt = 0;
 
   // Discover mode switch & isolated Public People slot
   private discoverModeTabsEl!: HTMLElement;
@@ -270,6 +272,8 @@ export class DatingPanel {
   private emptyCardEl!: HTMLElement;
   private emptyTitleEl!: HTMLElement;
   private emptyDescEl!: HTMLElement;
+  private emptyActionsEl!: HTMLElement;
+  private openPeopleBtn!: HTMLButtonElement;
   private refreshBtn!: HTMLButtonElement;
   private discoveryFeedbackEl!: HTMLElement;
 
@@ -904,15 +908,25 @@ export class DatingPanel {
     this.emptyTitleEl.className = 'ttm-dating-card-name';
     this.emptyDescEl = document.createElement('div');
     this.emptyDescEl.className = 'ttm-connect-empty';
+    this.emptyActionsEl = document.createElement('div');
+    this.emptyActionsEl.className = 'ttm-dating-empty-actions';
+    this.openPeopleBtn = document.createElement('button');
+    this.openPeopleBtn.type = 'button';
+    this.openPeopleBtn.className = 'ttm-btn ttm-btn-primary';
+    this.openPeopleBtn.addEventListener('click', () => {
+      this.setDiscoverMode('people');
+    });
     this.refreshBtn = document.createElement('button');
     this.refreshBtn.type = 'button';
     this.refreshBtn.className = 'ttm-btn ttm-btn-secondary';
     this.refreshBtn.addEventListener('click', () => {
       void this.handleApplyFilters();
     });
+    this.emptyActionsEl.appendChild(this.openPeopleBtn);
+    this.emptyActionsEl.appendChild(this.refreshBtn);
     this.emptyCardEl.appendChild(this.emptyTitleEl);
     this.emptyCardEl.appendChild(this.emptyDescEl);
-    this.emptyCardEl.appendChild(this.refreshBtn);
+    this.emptyCardEl.appendChild(this.emptyActionsEl);
 
     this.discoveryFeedbackEl = document.createElement('div');
     this.discoveryFeedbackEl.className = 'ttm-connect-feedback';
@@ -1381,6 +1395,7 @@ export class DatingPanel {
     this.matchesHintEl.textContent = t('dating.matchesHint');
     this.candidateReportBtn.textContent = t('dating.reportBtn');
     this.candidateBlockBtn.textContent = t('dating.blockBtn');
+    this.openPeopleBtn.textContent = t('dating.openPeopleBtn');
     this.refreshBtn.textContent = t('dating.refreshBtn');
     this.deskBioTitleEl.textContent = t('dating.deskDetailsTitle');
     this.deskFilterEditBtn.textContent = t('dating.deskEditFilters');
@@ -2129,6 +2144,8 @@ export class DatingPanel {
     this.isEditingProfile = false;
     this.showFilters = false;
     this.lastError = '';
+    this.lastLoadSuccessUid = null;
+    this.lastLoadSuccessAt = 0;
     this.matches = [];
     this.celebratingMatch = null;
     this.openMatchMenuId = null;
@@ -2211,6 +2228,16 @@ export class DatingPanel {
     if (this.inFlightLoadPromise && this.inFlightLoadUid === targetUid) {
       return this.inFlightLoadPromise;
     }
+    if (
+      this.activeUid === targetUid &&
+      this.lastLoadSuccessUid === targetUid &&
+      !this.lastError &&
+      !this.isLoading &&
+      Date.now() - this.lastLoadSuccessAt < 4000
+    ) {
+      this.render();
+      return;
+    }
 
     if (this.activeUid !== targetUid) {
       const preservedMode = this.discoverMode;
@@ -2234,6 +2261,8 @@ export class DatingPanel {
         const workspace = await this.callbacks.onLoadWorkspace!();
         if (this.activeUid !== targetUid || this.activeDiscoveryRequestId !== reqId) return;
 
+        this.lastLoadSuccessUid = targetUid;
+        this.lastLoadSuccessAt = Date.now();
         this.currentProfile = workspace.profile;
         this.currentFilters = workspace.filters;
         this.syncFiltersToInputs();
@@ -2303,6 +2332,8 @@ export class DatingPanel {
         }
       } catch (err: any) {
         if (this.activeUid === targetUid && this.activeDiscoveryRequestId === reqId) {
+          this.lastLoadSuccessAt = 0;
+          this.lastLoadSuccessUid = null;
           this.lastError = err?.message || t('app.unexpectedError');
         }
       } finally {
@@ -3110,7 +3141,9 @@ export class DatingPanel {
       this.emptyCardEl.style.display = 'flex';
       this.emptyTitleEl.textContent = '';
       this.emptyDescEl.textContent = t('dating.loading');
+      this.emptyActionsEl.style.display = 'none';
       this.refreshBtn.style.display = 'none';
+      this.openPeopleBtn.style.display = 'none';
       return;
     }
 
@@ -3121,6 +3154,8 @@ export class DatingPanel {
       this.emptyCardEl.style.display = 'flex';
       this.emptyTitleEl.textContent = '';
       this.emptyDescEl.textContent = this.lastError;
+      this.emptyActionsEl.style.display = 'flex';
+      this.openPeopleBtn.style.display = 'none';
       this.refreshBtn.style.display = 'inline-flex';
       return;
     }
@@ -3136,6 +3171,8 @@ export class DatingPanel {
         limit: DATING_DAILY_DISCOVERY_LIMIT,
       });
       this.emptyDescEl.textContent = t('dating.emptyLimitDesc');
+      this.emptyActionsEl.style.display = 'flex';
+      this.openPeopleBtn.style.display = 'inline-flex';
       this.refreshBtn.style.display = 'none';
       return;
     }
@@ -3282,7 +3319,15 @@ export class DatingPanel {
     this.stageCardEl.style.display = 'none';
     this.emptyCardEl.style.display = 'flex';
     this.emptyTitleEl.textContent = t('dating.emptyNoMatchesTitle');
-    this.emptyDescEl.textContent = t('dating.emptyNoMatchesDesc');
+    this.emptyDescEl.textContent =
+      this.usedToday > 0
+        ? t('dating.emptyNoMatchesEvaluatedDesc', {
+            used: this.usedToday,
+            limit: DATING_DAILY_DISCOVERY_LIMIT,
+          })
+        : t('dating.emptyNoMatchesDesc');
+    this.emptyActionsEl.style.display = 'flex';
+    this.openPeopleBtn.style.display = 'inline-flex';
     this.refreshBtn.style.display = viewerCanBrowse ? 'inline-flex' : 'none';
   }
 }

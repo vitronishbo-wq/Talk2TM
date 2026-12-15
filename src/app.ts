@@ -4055,7 +4055,7 @@ export class Talk2TMApp {
     }
     const sessionUid = this.currentSession.userId;
     if (!isAuthValidAndNonAnonymous() || getCurrentAuthUser()?.uid !== sessionUid) {
-      await waitForAuthCompletion(3000);
+      await waitForAuthCompletion(4500);
     }
     const authUser = getCurrentAuthUser();
     if (authUser && !authUser.isAnonymous && authUser.uid !== sessionUid) {

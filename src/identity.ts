@@ -27,6 +27,7 @@ import {
   getFirebaseAuth,
   initFirebase,
   syncAuthState,
+  trackOngoingAuthPromise,
 } from './firebase/firestore';
 import {
   createUserWithEmailAndPassword,
@@ -1555,100 +1556,116 @@ export async function authenticateVaultIdentity(
   pin?: string,
   options?: { persistLocally?: boolean }
 ): Promise<{ user: User | null; displayName: string; identity: LocalIdentity }> {
-  const persistLocally = options?.persistLocally !== false;
-  await initFirebase();
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDB();
-  if (!auth) {
-    return { user: null, displayName: identity.displayName, identity };
-  }
+  let resolveAuthReady!: (u: User | null) => void;
+  const authReadyPromise = new Promise<User | null>((resolve) => {
+    resolveAuthReady = resolve;
+  });
+  void trackOngoingAuthPromise(authReadyPromise);
 
-  let currentIdentity = identity;
+  try {
+    const persistLocally = options?.persistLocally !== false;
+    await initFirebase();
+    const auth = getFirebaseAuth();
+    const db = getFirebaseDB();
+    if (!auth) {
+      resolveAuthReady(null);
+      return { user: null, displayName: identity.displayName, identity };
+    }
 
-  if (!auth.currentUser || auth.currentUser.uid !== currentIdentity.uid) {
-    const hadDifferentAuthUser = Boolean(auth.currentUser && auth.currentUser.uid !== currentIdentity.uid);
-    let secret: string | null = null;
+    let currentIdentity = identity;
+
     try {
-      if (pin) {
-        secret = await unsealAuthSecretWithPin(currentIdentity, pin);
-      } else if (currentIdentity.internalSecret) {
-        secret = currentIdentity.internalSecret;
-      }
+      if (!auth.currentUser || auth.currentUser.uid !== currentIdentity.uid) {
+        const hadDifferentAuthUser = Boolean(auth.currentUser && auth.currentUser.uid !== currentIdentity.uid);
+        let secret: string | null = null;
+        try {
+          if (pin) {
+            secret = await unsealAuthSecretWithPin(currentIdentity, pin);
+          } else if (currentIdentity.internalSecret) {
+            secret = currentIdentity.internalSecret;
+          }
 
-      if (secret) {
-        const cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
-        if (cred.user.uid !== currentIdentity.uid) {
-          await signOut(auth).catch(() => {});
-          syncAuthState(null);
-          throw new Error(t('err.localAccountNotFound'));
+          if (secret) {
+            const cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
+            if (cred.user.uid !== currentIdentity.uid) {
+              await signOut(auth).catch(() => {});
+              syncAuthState(null);
+              throw new Error(t('err.localAccountNotFound'));
+            }
+            syncAuthState(cred.user);
+          } else if (hadDifferentAuthUser) {
+            await signOut(auth).catch(() => {});
+            syncAuthState(null);
+          }
+        } catch (err) {
+          if (auth.currentUser && auth.currentUser.uid !== currentIdentity.uid) {
+            await signOut(auth).catch(() => {});
+            syncAuthState(null);
+          }
+          throw err;
         }
-        syncAuthState(cred.user);
-      } else if (hadDifferentAuthUser) {
-        await signOut(auth).catch(() => {});
-        syncAuthState(null);
+      } else {
+        syncAuthState(auth.currentUser);
       }
-    } catch (err) {
-      if (auth.currentUser && auth.currentUser.uid !== currentIdentity.uid) {
-        await signOut(auth).catch(() => {});
-        syncAuthState(null);
+    } finally {
+      resolveAuthReady(auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
+    }
+
+    const isLegacyAccount = currentIdentity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    if (auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
+      if (!isLegacyAccount && !auth.currentUser.emailVerified && typeof navigator !== 'undefined' && navigator.onLine) {
+        await auth.currentUser.reload().catch(() => {});
       }
-      throw err;
+      const activeEmail = auth.currentUser.email?.toLowerCase();
+      const nextEmailVerified = isLegacyAccount ? true : Boolean(auth.currentUser.emailVerified);
+      if (
+        (activeEmail && activeEmail !== currentIdentity.internalEmail.toLowerCase()) ||
+        currentIdentity.emailVerified !== nextEmailVerified
+      ) {
+        currentIdentity = {
+          ...currentIdentity,
+          ...(activeEmail ? { internalEmail: activeEmail } : {}),
+          emailVerified: nextEmailVerified,
+        };
+      }
     }
-  } else {
-    syncAuthState(auth.currentUser);
-  }
 
-  const isLegacyAccount = currentIdentity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
-  if (auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
-    if (!isLegacyAccount && !auth.currentUser.emailVerified && typeof navigator !== 'undefined' && navigator.onLine) {
-      await auth.currentUser.reload().catch(() => {});
+    if (persistLocally) {
+      upsertLocalIdentity(currentIdentity, true);
     }
-    const activeEmail = auth.currentUser.email?.toLowerCase();
-    const nextEmailVerified = isLegacyAccount ? true : Boolean(auth.currentUser.emailVerified);
-    if (
-      (activeEmail && activeEmail !== currentIdentity.internalEmail.toLowerCase()) ||
-      currentIdentity.emailVerified !== nextEmailVerified
-    ) {
-      currentIdentity = {
-        ...currentIdentity,
-        ...(activeEmail ? { internalEmail: activeEmail } : {}),
-        emailVerified: nextEmailVerified,
-      };
-    }
-  }
 
-  if (persistLocally) {
-    upsertLocalIdentity(currentIdentity, true);
-  }
-
-  let latestDisplayName = currentIdentity.displayName;
-  if (db && auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
-    try {
-      const profileSnap = await getDoc(doc(db, 'userProfiles', currentIdentity.talk2tmId));
-      if (profileSnap.exists()) {
-        const profile = profileSnap.data() as UserProfile;
-        const nextUsername = profile.username || currentIdentity.username;
-        if (
-          (profile.displayName && profile.displayName !== currentIdentity.displayName) ||
-          (nextUsername && nextUsername !== currentIdentity.username)
-        ) {
-          latestDisplayName = profile.displayName || latestDisplayName;
-          currentIdentity = {
-            ...currentIdentity,
-            displayName: latestDisplayName,
-            ...(nextUsername ? { username: nextUsername } : {}),
-          };
-          if (persistLocally) {
-            upsertLocalIdentity(currentIdentity, true);
+    let latestDisplayName = currentIdentity.displayName;
+    if (db && auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
+      try {
+        const profileSnap = await getDoc(doc(db, 'userProfiles', currentIdentity.talk2tmId));
+        if (profileSnap.exists()) {
+          const profile = profileSnap.data() as UserProfile;
+          const nextUsername = profile.username || currentIdentity.username;
+          if (
+            (profile.displayName && profile.displayName !== currentIdentity.displayName) ||
+            (nextUsername && nextUsername !== currentIdentity.username)
+          ) {
+            latestDisplayName = profile.displayName || latestDisplayName;
+            currentIdentity = {
+              ...currentIdentity,
+              displayName: latestDisplayName,
+              ...(nextUsername ? { username: nextUsername } : {}),
+            };
+            if (persistLocally) {
+              upsertLocalIdentity(currentIdentity, true);
+            }
           }
         }
+      } catch {
+        // Offline ou timeout — mantém nome local
       }
-    } catch {
-      // Offline ou timeout — mantém nome local
     }
-  }
 
-  return { user: auth.currentUser, displayName: latestDisplayName, identity: currentIdentity };
+    return { user: auth.currentUser, displayName: latestDisplayName, identity: currentIdentity };
+  } catch (err) {
+    resolveAuthReady(null);
+    throw err;
+  }
 }
 
 export interface LoginWithIdentifierParams {

@@ -459,7 +459,11 @@ export const fr: TranslationDictionary = {
   'dating.emptyLimitTitle': 'Limite quotidienne atteinte ({used}/{limit})',
   'dating.emptyLimitDesc': 'Revenez demain pour jusqu’à 5 nouvelles suggestions.',
   'dating.emptyNoMatchesTitle': 'Aucun profil disponible',
-  'dating.emptyNoMatchesDesc': 'Aucun autre profil actif n’est disponible pour le moment.',
+  'dating.emptyNoMatchesDesc':
+    'Seuls les membres ayant créé un profil Rencontres (+18) apparaissent ici. Les comptes généraux sont dans Personnes.',
+  'dating.emptyNoMatchesEvaluatedDesc':
+    'Vous avez déjà envoyé J’aime à tous les profils Rencontres actifs disponibles aujourd’hui ({used}/{limit}). Explorez les comptes généraux dans Personnes.',
+  'dating.openPeopleBtn': 'Explorer Personnes',
   'dating.fallbackBadge': 'Hors filtres',
   'dating.fallbackBadgeTitle': 'Suggestion générale hors de vos filtres sélectionnés',
   'dating.refreshBtn': 'Vérifier à nouveau',
