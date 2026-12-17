@@ -20,6 +20,10 @@ import {
 } from './config';
 import { initI18n, prefetchLocaleChunks, setAppLocale, type SupportedLocale, t } from './i18n';
 import {
+  Activity,
+  ActivityExpiryPreset,
+  ActivityProposalInput,
+  ActivityType,
   Conversation,
   ConversationInvite,
   ConnectionState,
@@ -40,6 +44,15 @@ import {
   UserPrivacySettings,
   UserSession,
 } from './types';
+import {
+  cancelActivityProposal,
+  confirmActivityProposal,
+  createActivityProposal,
+  proposeActivityAlternative,
+  submitActivityPrivateFeedback,
+  subscribeToUserActivities,
+  verifyActivityCheckIn,
+} from './activities';
 import {
   ensureInitialPublicDirectorySync,
   fetchExplorableProfileDetails,
@@ -350,6 +363,10 @@ export class Talk2TMApp {
   private unsubscribeUserBlocks: Unsubscribe | null = null;
   private unsubscribeDatingMatches: Unsubscribe | null = null;
   private unsubscribeActiveChatMatch: Unsubscribe | null = null;
+  private unsubscribeActivities: Unsubscribe | null = null;
+  private unsubscribeActivitiesAuthWait: Unsubscribe | null = null;
+  private activitiesSubscribedUid: string | null = null;
+  private hubActivities: Activity[] = [];
   private datingPhotoAbortController: AbortController | null = null;
   private blockedPeerUids: Set<string> = new Set();
   private hubDatingMatches: DatingMatch[] = [];
@@ -626,6 +643,54 @@ export class Talk2TMApp {
       },
       onDeleteVaultMedia: async (transferId: string) => {
         await this.mediaCoordinator.deleteVaultMedia(transferId);
+      },
+      onCreateActivityProposal: async (input: ActivityProposalInput) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        const { activity } = await createActivityProposal(uid, input);
+        this.upsertLocalHubActivity(activity, uid);
+        return activity;
+      },
+      onConfirmActivityProposal: async (activityId: string, decision: 'accepted' | 'declined' = 'accepted') => {
+        const uid = await this.ensureActiveNonAnonUid();
+        const updated = await confirmActivityProposal(uid, activityId, decision);
+        this.upsertLocalHubActivity(updated, uid);
+        return updated;
+      },
+      onProposeActivityAlternative: async (
+        activityId: string,
+        patch: {
+          type: ActivityType;
+          description: string;
+          city: string;
+          publicSpot: string;
+          scheduledAtMs: number;
+          expiryPreset: ActivityExpiryPreset;
+          customExpiresAtMs?: number;
+        }
+      ) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        const { activity } = await proposeActivityAlternative(uid, activityId, patch);
+        this.upsertLocalHubActivity(activity, uid);
+        return activity;
+      },
+      onCancelActivityProposal: async (activityId: string) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        const cancelled = await cancelActivityProposal(uid, activityId);
+        this.upsertLocalHubActivity(cancelled, uid);
+        return cancelled;
+      },
+      onVerifyActivityCheckIn: async (activityId: string, code: string) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        const verified = await verifyActivityCheckIn(uid, activityId, code);
+        this.upsertLocalHubActivity(verified, uid);
+        return verified;
+      },
+      onSubmitActivityPrivateFeedback: async (
+        activityId: string,
+        input: { attended: boolean; aligned: boolean }
+      ) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        return await submitActivityPrivateFeedback(uid, activityId, input);
       },
     });
 
@@ -1151,6 +1216,67 @@ export class Talk2TMApp {
     });
   }
 
+  private upsertLocalHubActivity(activity: Activity, uid: string): void {
+    const idx = this.hubActivities.findIndex((a) => a.activityId === activity.activityId);
+    if (idx >= 0) {
+      this.hubActivities = this.hubActivities.map((a, i) => (i === idx ? activity : a));
+    } else {
+      this.hubActivities = [activity, ...this.hubActivities];
+    }
+    this.ui.updateActivities(this.hubActivities, uid);
+  }
+
+  private stopActivitiesSubscription(): void {
+    if (this.unsubscribeActivities) {
+      this.unsubscribeActivities();
+      this.unsubscribeActivities = null;
+    }
+    if (this.unsubscribeActivitiesAuthWait) {
+      this.unsubscribeActivitiesAuthWait();
+      this.unsubscribeActivitiesAuthWait = null;
+    }
+    this.activitiesSubscribedUid = null;
+  }
+
+  private attachActivitiesSubscription(uid?: string): void {
+    if (!uid || isProtectedLegacyUid(uid)) return;
+    if (this.unsubscribeActivities && this.activitiesSubscribedUid === uid) {
+      this.ui.updateActivities(this.hubActivities, uid);
+      return;
+    }
+    this.stopActivitiesSubscription();
+
+    if (!isAuthValidAndNonAnonymous()) {
+      const auth = getFirebaseAuth();
+      const switchNonce = this.activeSwitchNonce;
+      if (auth) {
+        this.unsubscribeActivitiesAuthWait = onAuthStateChanged(auth, (resolved) => {
+          if (
+            resolved &&
+            !resolved.isAnonymous &&
+            resolved.uid === uid &&
+            this.activeSwitchNonce === switchNonce &&
+            this.currentSession?.userId === uid
+          ) {
+            if (this.unsubscribeActivitiesAuthWait) {
+              this.unsubscribeActivitiesAuthWait();
+              this.unsubscribeActivitiesAuthWait = null;
+            }
+            this.attachActivitiesSubscription(uid);
+          }
+        });
+      }
+      return;
+    }
+
+    this.activitiesSubscribedUid = uid;
+    this.unsubscribeActivities = subscribeToUserActivities(uid, (activities) => {
+      if (this.activitiesSubscribedUid !== uid) return;
+      this.hubActivities = activities;
+      this.ui.updateActivities(activities, uid);
+    });
+  }
+
   private abortActiveDatingPhotoUpload(): void {
     if (this.datingPhotoAbortController) {
       try {
@@ -1188,6 +1314,8 @@ export class Talk2TMApp {
     this.stopConnectHubListeners();
     this.stopOwnProfileSubscription();
     this.stopUserBlocksSubscription();
+    this.stopActivitiesSubscription();
+    this.hubActivities = [];
     this.stopBackgroundMonitor();
     this.stopMediaExchangeCoordinator?.();
 
@@ -3361,6 +3489,7 @@ export class Talk2TMApp {
       this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
     }
     this.attachUserBlocksSubscription(effectiveUid);
+    this.attachActivitiesSubscription(effectiveUid);
     this.attachConnectHubListeners(hubSession);
     this.startMediaCoordinatorIfEligible(hubSession);
     if (this.mediaCoordinator.getPendingContextRequests().length > 0) {
@@ -3469,6 +3598,7 @@ export class Talk2TMApp {
               this.attachOwnProfileSuspensionGuard(session.talk2tmId);
             }
             this.attachUserBlocksSubscription(resolved.uid);
+            this.attachActivitiesSubscription(resolved.uid);
             this.attachConnectHubListeners({ ...session, userId: resolved.uid });
             void this.refreshOwnReferralMetrics(resolved.uid, session.displayName);
           }
@@ -4450,6 +4580,7 @@ export class Talk2TMApp {
       this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
     }
     this.attachUserBlocksSubscription(effectiveUid);
+    this.attachActivitiesSubscription(effectiveUid);
     this.startMediaCoordinatorIfEligible(this.currentSession);
 
     // Carrega metadados da conversa bilateral para resolver nomes de participantA/participantB e lastRead

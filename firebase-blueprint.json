@@ -777,6 +777,64 @@
         }
       },
       "required": ["uid", "publicJwk", "updatedAt"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Proposta estruturada de encontro e prática em local público com expiração automática, check-in por hash SHA-256 e sem GPS.",
+      "type": "object",
+      "properties": {
+        "activityId": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "type": { "type": "string", "enum": ["coffee", "walk", "culture", "debate", "interest"] },
+        "description": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "location": {
+          "type": "object",
+          "properties": {
+            "city": { "type": "string", "minLength": 1, "maxLength": 60 },
+            "publicSpot": { "type": "string", "minLength": 1, "maxLength": 100 }
+          },
+          "required": ["city", "publicSpot"]
+        },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["open", "modified", "confirmed", "cancelled", "completed"] },
+        "confirmations": { "type": "object" },
+        "checkIn": {
+          "type": "object",
+          "properties": {
+            "codeHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "verifiedBy": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["codeHash", "verifiedBy"]
+        },
+        "conversationId": { "type": ["string", "null"], "maxLength": 160 },
+        "matchId": { "type": ["string", "null"], "maxLength": 160 },
+        "lastEditedByUid": { "type": ["string", "null"], "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "activityId", "creatorId", "participantIds", "type", "description",
+        "location", "scheduledAt", "expiresAt", "status", "confirmations",
+        "checkIn", "createdAt", "updatedAt"
+      ]
+    },
+    "ActivityPrivateFeedback": {
+      "title": "ActivityPrivateFeedback",
+      "description": "Feedback privado pós-encontro isolado por utilizador sem exposição cruzada nem score público.",
+      "type": "object",
+      "properties": {
+        "attended": { "type": "boolean" },
+        "aligned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attended", "aligned", "createdAt"]
     }
   },
   "firestore": {
@@ -875,6 +933,14 @@
     "/mediaKeys/{uid}": {
       "schema": "MediaKey",
       "description": "Chave pública ECDH P-256 para entrega assíncrona via Relay Cifrado."
+    },
+    "/activities/{activityId}": {
+      "schema": "Activity",
+      "description": "Encontros e práticas temporários entre 1 e 8 participantes com check-in criptográfico por hash."
+    },
+    "/activities/{activityId}/privateFeedback/{uid}": {
+      "schema": "ActivityPrivateFeedback",
+      "description": "Subcolecção estritamente privada de feedback pós-encontro acessível apenas ao próprio UID."
     }
   }
 }

@@ -205,6 +205,8 @@ import {
   cacheCandidatePhotoUrl,
   clearDatingMemoryFallbackForTests,
   clearDatingRuntimeStateForTests,
+  computeCandidateCompatibilityReason,
+  computeDatingRecentActivity,
   discoverDatingProfiles,
   doesCandidateMatchActiveFilters,
   doesProfileMatchFilters,
@@ -216,22 +218,27 @@ import {
   getDatingPhotoGeneration,
   getDiscoveryRecycleTier,
   getOwnCachedPhotoUrl,
+  getPassedCandidateHistoryCount,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
+  inspectActiveDatingFilters,
   isActiveDatingProfile,
   isExactDiscoveryMatch,
   isGenderCompatible,
   loadLocalDatingMatches,
+  loadPassedCandidatesForReview,
   loadSavedDatingFilters,
   loadSavedDatingProfile,
   normalizeCityKey,
   rankDiscoveryCandidatesWithFallback,
   recordLocalEvaluation,
   removeOwnDatingPhoto,
+  removePassedCandidateSnapshot,
   resolveInitialDiscoverMode,
   saveLocalDatingFilters,
   saveLocalDatingMatches,
   saveLocalDatingProfile,
+  savePassedCandidateSnapshot,
   scoreDiscoveryCandidate,
   shouldDisplayCandidatePhoto,
   updateOwnDatingPhoto,
@@ -239,6 +246,26 @@ import {
   validateDatingFilters,
   validateDatingProfileInput,
 } from '../src/dating';
+import {
+  ACTIVITY_CHECKIN_CODE_LENGTH,
+  checkActivityCheckInRateLimit,
+  clearActivityCheckInMemoryForTests,
+  clearLocalActivityCheckInCode,
+  computeActivityCheckInHash,
+  computeNextConfirmationState,
+  filterVisibleActivitiesForUser,
+  findActiveActivityForConversation,
+  findActiveActivityWithPeer,
+  formatActivityCodeForDisplay,
+  generateActivityCheckInCode,
+  generateRandomInvalidationHash,
+  getLocalActivityCheckInCode,
+  isActivityFeedbackPendingForUser,
+  recordFailedActivityCheckInAttempt,
+  resetActivityCheckInRateLimit,
+  resolveExpiresAt,
+  saveLocalActivityCheckInCode,
+} from '../src/activities';
 import {
   DATING_PHOTO_BLUR_MAX_LEN,
   DATING_PHOTO_MAX_BYTES,
@@ -3739,11 +3766,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       unsubscribeRoom: makeUnsub(),
       unsubscribeRealtimeAuthWait: makeUnsub(),
       unsubscribeLegacyBgAuthWait: makeUnsub(),
+      unsubscribeActivities: makeUnsub(),
+      unsubscribeActivitiesAuthWait: makeUnsub(),
+      activitiesSubscribedUid: 'uid_a',
       blockedPeerUids: new Set(['peer_a']),
       hubIncomingInvites: [{ inviteId: 'inv_1' }],
       hubOutgoingInvites: [{ inviteId: 'inv_2' }],
       hubConversations: [{ conversationId: 'conv_a' }],
       hubDatingMatches: [{ matchId: 'match_a' }],
+      hubActivities: [{ activityId: 'act_a' }],
       hubHasRemoteConversationsSnapshot: true,
       knownAcceptedInviteIds: new Set(['inv_acc']),
       notifiedUnseenMatchIds: new Set(['m_seen']),
@@ -3765,6 +3796,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       stopConnectHubListeners: () => {},
       stopOwnProfileSubscription: () => {},
       stopUserBlocksSubscription: () => {},
+      stopActivitiesSubscription: (Talk2TMApp.prototype as any).stopActivitiesSubscription,
       stopBackgroundMonitor: () => {},
       ui: {
         resetSessionCaches: () => {
@@ -3778,17 +3810,20 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       Talk2TMApp.prototype.resetSessionStateForSwitch.call(mockApp);
       assert(mockApp.activeSwitchNonce === step, `Nonce deve incrementar para ${step} na troca ${step}`);
       assert(mockApp.currentSession === null && mockApp.currentRoom === null, 'Sessão e sala devem ser zeradas antes do próximo perfil');
-      assert(mockApp.blockedPeerUids.size === 0 && mockApp.hubConversations.length === 0 && mockApp.hubDatingMatches.length === 0, 'Caches do perfil anterior devem ser esvaziados');
+      assert(mockApp.blockedPeerUids.size === 0 && mockApp.hubConversations.length === 0 && mockApp.hubDatingMatches.length === 0 && mockApp.hubActivities.length === 0, 'Caches do perfil anterior devem ser esvaziados');
+      assert(mockApp.unsubscribeActivities === null && mockApp.unsubscribeActivitiesAuthWait === null && mockApp.activitiesSubscribedUid === null, 'Listener único de activities deve ser totalmente limpo na troca de sessão');
       assert(mockApp.pendingActivationIdentity === null && mockApp.pendingActivationPin === null, 'Estado de ativação pendente deve ser limpo');
 
       // Re-popula como se o perfil seguinte tivesse iniciado sessão
       mockApp.unsubscribeMessages = makeUnsub();
       mockApp.unsubscribeRoom = makeUnsub();
+      mockApp.unsubscribeActivities = makeUnsub();
+      mockApp.activitiesSubscribedUid = `uid_step_${step}`;
       mockApp.currentSession = { userId: `uid_step_${step}`, displayName: `Perfil_${step}`, roomId: `conv_${step}` };
       mockApp.hubConversations = [{ conversationId: `conv_${step}` }];
     }
 
-    assert(unsubCount === 10, 'Todos os listeners (iniciais e reanexados) devem ser encerrados em cada troca');
+    assert(unsubCount === 15, `Todos os listeners (iniciais e reanexados, incl. activities) devem ser encerrados em cada troca (esperado 15, obtido ${unsubCount})`);
     assert(uiResetCount === 4, 'ui.resetSessionCaches deve ser chamado em todas as trocas');
     clearInMemoryHiddenMessageCache();
     assert(isMessageHiddenLocally('conv_switch_test', 'msg_secret_a') === false, 'Cache RAM de mensagens ocultas deve ficar vazio após clearInMemoryHiddenMessageCache');
@@ -6917,6 +6952,418 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         Boolean(bundle['hub.storyLine1']) && Boolean(bundle['hub.storyLine2']),
         'Todos os idiomas (PT/EN/ES/FR) devem traduzir a assinatura editorial do painel lateral'
       );
+    }
+  });
+
+  // 118. Regressão: Descoberta sem becos sem saída, micro-legenda de cota e cartão enriquecido (zero custo extra)
+  await checkAsync('Descoberta Fase 1: recuperação inteligente, revisão de passados sem nova coleção, cota e compatibilidade cliente', async () => {
+    const fakeStore: Record<string, string> = {};
+    const origLs = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k: string) => (Object.prototype.hasOwnProperty.call(fakeStore, k) ? fakeStore[k] : null),
+      setItem: (k: string, v: string) => { fakeStore[k] = String(v); },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+      clear: () => { Object.keys(fakeStore).forEach((k) => delete fakeStore[k]); },
+      key: (i: number) => Object.keys(fakeStore)[i] ?? null,
+      get length() { return Object.keys(fakeStore).length; },
+    } as unknown as Storage;
+    clearDatingMemoryFallbackForTests();
+    clearSafetyMemoryForTests();
+
+    try {
+      const makeProfile = (
+        uid: string,
+        overrides: Partial<import('../src/types').DatingProfile> = {}
+      ): import('../src/types').DatingProfile => ({
+        uid,
+        talk2tmId: `TTM-${uid.toUpperCase()}`,
+        displayName: `Perfil ${uid}`,
+        age: 28,
+        gender: 'woman',
+        seeking: 'all',
+        countryCode: 'PT',
+        city: 'Lisboa',
+        cityKey: 'lisboa',
+        intent: 'serious',
+        bio: 'Gosto de fotografia, cinema independente e viagens.',
+        discoverable: true,
+        paused: false,
+        suspended: false,
+        adultConfirmed: true,
+        termsAcceptedAt: '2026-12-01T10:00:00.000Z',
+        termsVersion: '2026-11',
+        createdAt: '2026-12-01T10:00:00.000Z',
+        updatedAt: '2026-12-16T10:00:00.000Z',
+        ...overrides,
+      });
+
+      const viewer = makeProfile('viewer_p1', {
+        gender: 'man',
+        intent: 'serious',
+        bio: 'Amo cinema, livros e cafés tranquilos ao fim da tarde.',
+      });
+
+      // 1. Snapshot e revisão de passados reutilizando histórico local de avaliações
+      const candPassed = makeProfile('cand_passed_1');
+      const candLiked = makeProfile('cand_liked_1');
+      const candMatched = makeProfile('cand_matched_1');
+      savePassedCandidateSnapshot(viewer.uid, candPassed);
+      savePassedCandidateSnapshot(viewer.uid, candMatched);
+      recordLocalEvaluation(viewer.uid, candPassed.uid, 'pass');
+      recordLocalEvaluation(viewer.uid, candLiked.uid, 'like');
+      recordLocalEvaluation(viewer.uid, candMatched.uid, 'pass');
+
+      const excludedMatches = new Set([candMatched.uid]);
+      assert(
+        getPassedCandidateHistoryCount(viewer.uid, excludedMatches) === 1,
+        'Contagem de revisão deve excluir likes e matches já formados sem criar nova coleção'
+      );
+      const loadedPassed = loadPassedCandidatesForReview(viewer.uid, excludedMatches);
+      assert(
+        loadedPassed.length === 1 && loadedPassed[0].uid === candPassed.uid,
+        'loadPassedCandidatesForReview deve devolver apenas os perfis passados recuperáveis'
+      );
+      removePassedCandidateSnapshot(viewer.uid, candPassed.uid);
+      assert(
+        loadPassedCandidatesForReview(viewer.uid, excludedMatches).length === 0,
+        'removePassedCandidateSnapshot deve limpar imediatamente o snapshot após nova decisão'
+      );
+
+      // 2. Inspeção de filtros ativos
+      const openFilters: import('../src/types').DatingDiscoveryFilters = {
+        minAge: 18,
+        maxAge: 99,
+        seeking: 'all',
+        countryCode: '',
+        city: '',
+      };
+      assert(
+        !inspectActiveDatingFilters(openFilters).hasAnyFilter &&
+          inspectActiveDatingFilters({ ...openFilters, city: 'Lisboa' }).hasLocationFilter &&
+          inspectActiveDatingFilters({ ...openFilters, minAge: 24 }).hasAgeFilter &&
+          inspectActiveDatingFilters({ ...openFilters, seeking: 'women' }).hasSeekingFilter,
+        'inspectActiveDatingFilters deve identificar corretamente filtros de distância/local, idade e preferência'
+      );
+
+      // 3. Atividade recente baseada em timestamps existentes
+      const nowMs = Date.parse('2026-12-16T12:00:00.000Z');
+      assert(
+        computeDatingRecentActivity(makeProfile('a1', { updatedAt: '2026-12-16T08:00:00.000Z' }), nowMs).kind === 'recent' &&
+          computeDatingRecentActivity(makeProfile('a2', { updatedAt: '2026-12-11T08:00:00.000Z' }), nowMs).kind === 'week' &&
+          computeDatingRecentActivity(makeProfile('a3', { updatedAt: '2026-12-01T08:00:00.000Z' }), nowMs).kind === 'month' &&
+          computeDatingRecentActivity(makeProfile('a4', { updatedAt: '2026-08-01T08:00:00.000Z', createdAt: '2026-08-01T08:00:00.000Z' }), nowMs).kind === 'older' &&
+          computeDatingRecentActivity(makeProfile('a5', { updatedAt: 'invalid', createdAt: '' }), nowMs).kind === 'unknown',
+        'computeDatingRecentActivity deve classificar janelas de atividade e lidar com timestamps inválidos'
+      );
+
+      // 4. Motivo transparente de compatibilidade (zero custo no cliente)
+      const sharedInterest = computeCandidateCompatibilityReason({
+        candidate: makeProfile('c_interest', { city: 'Porto', cityKey: 'porto', intent: 'meet_people' }),
+        viewerProfile: viewer,
+        filters: openFilters,
+      });
+      assert(
+        sharedInterest.kind === 'shared_interest' && sharedInterest.sharedInterest === 'cinema',
+        `Deve detetar interesse em comum na bio (esperado: cinema, obtido: ${sharedInterest.kind}:${sharedInterest.sharedInterest})`
+      );
+
+      const sameCityAndIntent = computeCandidateCompatibilityReason({
+        candidate: makeProfile('c2', { bio: 'Caminhadas na serra' }),
+        viewerProfile: viewer,
+        filters: openFilters,
+      });
+      assert(
+        sameCityAndIntent.kind === 'same_city_and_intent',
+        'Quando partilha cidade e intenção, deve destacar cidade + intenção'
+      );
+
+      const emptyFallbackReason = computeCandidateCompatibilityReason({
+        candidate: makeProfile('c3', { countryCode: 'BR', city: '', cityKey: '', bio: '', intent: 'chat' }),
+        viewerProfile: null,
+        filters: openFilters,
+      });
+      assert(
+        emptyFallbackReason.kind === 'general_discovery',
+        'Sem perfil local ou bio preenchida, deve usar fallback seguro general_discovery'
+      );
+
+      // 5. Regressão de UI, CSS e Locales
+      const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+      const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+      const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+
+      assert(
+        panelSrc.includes('quotaHintEl') &&
+          panelSrc.includes('widenFiltersBtn') &&
+          panelSrc.includes('reviewPassedBtn') &&
+          panelSrc.includes('candidateIntentBadgeEl') &&
+          panelSrc.includes('candidateActivityEl') &&
+          panelSrc.includes('candidateCompatEl') &&
+          domSrc.includes('ttm-people-recovery') &&
+          domSrc.includes("setDiscoverMode('dating')"),
+        'DatingPanel e DOM devem expor recuperação de descoberta, revisão de passados, legenda da cota e cartão enriquecido'
+      );
+
+      assert(
+        styleSrc.includes('.ttm-dating-quota-hint') &&
+          styleSrc.includes('.ttm-dating-intent-badge') &&
+          styleSrc.includes('.ttm-dating-compat-reason') &&
+          styleSrc.includes('.ttm-dating-recovery') &&
+          styleSrc.includes('.ttm-people-recovery'),
+        'style.css deve estilizar legenda da cota, badge de intenção, compatibilidade e recuperação em Midnight Silk / Alabaster'
+      );
+
+      const { es } = await import('../src/i18n/locales/es');
+      const { fr } = await import('../src/i18n/locales/fr');
+      for (const bundle of [pt, en, es, fr]) {
+        assert(
+          Boolean(bundle['dating.quotaMicroUsed']) &&
+            Boolean(bundle['dating.quotaTooltip']) &&
+            Boolean(bundle['dating.recoveryWidenFiltersBtn']) &&
+            Boolean(bundle['dating.recoveryReviewPassedBtn']) &&
+            Boolean(bundle['explore.recoveryTitle']) &&
+            Boolean(bundle['explore.recoverySwitchDatingBtn']) &&
+            Boolean(bundle['dating.intentBadgeSerious']) &&
+            Boolean(bundle['dating.compatSharedInterest']) &&
+            Boolean(bundle['dating.activityRecent']),
+          'Todos os idiomas (PT/EN/ES/FR) devem conter as chaves da Fase 1 de descoberta e cartão enriquecido'
+        );
+      }
+    } finally {
+      clearDatingMemoryFallbackForTests();
+      clearSafetyMemoryForTests();
+      globalThis.localStorage = origLs;
+    }
+  });
+
+  // 119. Camada 1 — Encontros & Prática (Spec v2): expiração de domingo, CSPRNG check-in, rate limit, estados O(1), regras e UI
+  await checkAsync('Camada 1 Encontros & Prática: weekend no domingo (+7d), CSPRNG/SHA-256, cooldown, estados e regras Spark-safe', async () => {
+    const fakeStore: Record<string, string> = {};
+    const origLs = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k: string) => (Object.prototype.hasOwnProperty.call(fakeStore, k) ? fakeStore[k] : null),
+      setItem: (k: string, v: string) => { fakeStore[k] = String(v); },
+      removeItem: (k: string) => { delete fakeStore[k]; },
+      clear: () => { Object.keys(fakeStore).forEach((k) => delete fakeStore[k]); },
+      key: (i: number) => Object.keys(fakeStore)[i] ?? null,
+      get length() { return Object.keys(fakeStore).length; },
+    } as unknown as Storage;
+
+    try {
+      // 1. resolveExpiresAt: domingo (day === 0) para 'weekend' deve resolver para o PRÓXIMO domingo (+7 dias às 23:59:59.999)
+      const sundayNoon = new Date(2026, 11, 13, 12, 0, 0, 0); // Domingo 13 Dez 2026
+      assert(sundayNoon.getDay() === 0, 'Data base deve ser domingo');
+      const weekendFromSunday = resolveExpiresAt('weekend', { nowMs: sundayNoon.getTime() });
+      assert(
+        weekendFromSunday.getDay() === 0 &&
+          weekendFromSunday.getDate() === 20 &&
+          weekendFromSunday.getHours() === 23 &&
+          weekendFromSunday.getMinutes() === 59 &&
+          weekendFromSunday.getSeconds() === 59 &&
+          weekendFromSunday.getMilliseconds() === 999,
+        `Preset weekend no domingo deve apontar para +7 dias (obtido: ${weekendFromSunday.toISOString()})`
+      );
+
+      const wednesday = new Date(2026, 11, 16, 10, 30, 0, 0); // Quarta 16 Dez 2026
+      const weekendFromWed = resolveExpiresAt('weekend', { nowMs: wednesday.getTime() });
+      assert(
+        weekendFromWed.getDay() === 0 && weekendFromWed.getDate() === 20,
+        'Preset weekend na quarta deve apontar para o domingo da mesma semana'
+      );
+
+      const todayExp = resolveExpiresAt('today', { nowMs: wednesday.getTime() });
+      const tomorrowExp = resolveExpiresAt('tomorrow', { nowMs: wednesday.getTime() });
+      assert(todayExp.getDate() === 16 && tomorrowExp.getDate() === 17, 'today e tomorrow devem resolver fim do dia correto');
+
+      let invalidCustomRejected = false;
+      try {
+        resolveExpiresAt('custom', { nowMs: wednesday.getTime(), customExpiresAtMs: wednesday.getTime() - 1000 });
+      } catch {
+        invalidCustomRejected = true;
+      }
+      assert(invalidCustomRejected, 'Preset custom no passado deve ser rejeitado');
+
+      // 2. CSPRNG check-in code & SHA-256 hash & invalidation hash
+      const c1 = generateActivityCheckInCode();
+      const c2 = generateActivityCheckInCode();
+      assert(
+        c1.length === ACTIVITY_CHECKIN_CODE_LENGTH &&
+          c1.length >= 8 &&
+          /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]+$/.test(c1) &&
+          c1 !== c2,
+        'Código de check-in CSPRNG deve ter >= 8 chars, alfabeto não ambíguo e unicidade'
+      );
+      const formatted = formatActivityCodeForDisplay(c1);
+      assert(formatted.includes('-'), 'formatActivityCodeForDisplay deve formatar código legível');
+
+      const h1 = await computeActivityCheckInHash('act_123', c1);
+      const h1Lower = await computeActivityCheckInHash('act_123', formatted.toLowerCase());
+      const h2 = await computeActivityCheckInHash('act_123', c2);
+      assert(
+        /^[a-f0-9]{64}$/.test(h1) && h1 === h1Lower && h1 !== h2,
+        'Hash SHA-256 do código deve ter 64 hex, normalizar hífen/caixa e distinguir códigos'
+      );
+
+      const inv1 = await generateRandomInvalidationHash('act_123');
+      const inv2 = await generateRandomInvalidationHash('act_123');
+      assert(
+        /^[a-f0-9]{64}$/.test(inv1) && /^[a-f0-9]{64}$/.test(inv2) && inv1 !== inv2,
+        'Hash de invalidação deve gerar 64 hex únicos por chamada'
+      );
+
+      // 2b. Check-in code guardado em localStorage sem texto claro e decodificado após limpar memória
+      saveLocalActivityCheckInCode('uid_mask_1', 'act_mask_1', c1);
+      const rawMasked = fakeStore['talk2tm_act_code_v1_uid_mask_1_act_mask_1'] || '';
+      assert(
+        rawMasked.startsWith('m1:') && !rawMasked.includes(c1),
+        'Código de check-in em localStorage deve estar mascarado (sem texto claro)'
+      );
+      clearActivityCheckInMemoryForTests();
+      assert(
+        getLocalActivityCheckInCode('uid_mask_1', 'act_mask_1') === c1,
+        'getLocalActivityCheckInCode deve restaurar o código exato após reload sem cache RAM'
+      );
+      clearLocalActivityCheckInCode('uid_mask_1', 'act_mask_1');
+      assert(
+        getLocalActivityCheckInCode('uid_mask_1', 'act_mask_1') === null,
+        'clearLocalActivityCheckInCode deve remover código da memória e do localStorage'
+      );
+
+      // 3. Cooldown / rate-limit local no cliente para tentativas inválidas de check-in
+      const rlUid = 'uid_rl_1';
+      const rlAct = 'act_rl_1';
+      const tBase = 1_790_000_000_000;
+      resetActivityCheckInRateLimit(rlUid, rlAct);
+      for (let i = 1; i <= 4; i++) {
+        const res = recordFailedActivityCheckInAttempt(rlUid, rlAct, tBase + i * 1000);
+        assert(res.retryAfterSec === 0, `Tentativa ${i} (<5) ainda não impõe cooldown`);
+      }
+      const fifth = recordFailedActivityCheckInAttempt(rlUid, rlAct, tBase + 5000);
+      assert(fifth.retryAfterSec === 60, '5ª tentativa errada deve impor cooldown de 60s');
+      assert(
+        checkActivityCheckInRateLimit(rlUid, rlAct, tBase + 10_000).allowed === false,
+        'Durante janela de cooldown o check-in deve permanecer bloqueado'
+      );
+      resetActivityCheckInRateLimit(rlUid, rlAct);
+      assert(
+        checkActivityCheckInRateLimit(rlUid, rlAct, tBase + 10_000).allowed === true,
+        'Reset após verificação válida deve limpar o cooldown'
+      );
+
+      // 4. Máquina de estados O(1) para confirmações
+      const openState = computeNextConfirmationState(
+        {
+          status: 'open',
+          participantIds: ['u1', 'u2'],
+          confirmations: { u1: 'accepted', u2: 'pending' },
+        },
+        'u2',
+        'accepted'
+      );
+      assert(openState.allAccepted === true && openState.status === 'confirmed', 'Aceitação do 2º participante deve transitar para confirmed');
+
+      const declinedState = computeNextConfirmationState(
+        {
+          status: 'modified',
+          participantIds: ['u1', 'u2'],
+          confirmations: { u1: 'pending', u2: 'accepted' },
+        },
+        'u1',
+        'declined'
+      );
+      assert(declinedState.allAccepted === false && declinedState.status === 'modified', 'Recusa mantém status modified sem confirmar');
+
+      // 5. Filtros de expiração, pesquisa por conversa/par e feedback pós-encontro
+      const nowMs = Date.parse('2026-12-16T15:00:00.000Z');
+      const actActive: import('../src/types').Activity = {
+        activityId: 'act_vis_1',
+        creatorId: 'u1',
+        participantIds: ['u1', 'u2'],
+        type: 'coffee',
+        description: 'Café rápido no centro',
+        location: { city: 'Lisboa', publicSpot: 'Praça Luís de Camões' },
+        scheduledAt: '2026-12-16T14:00:00.000Z', // já passou a hora -> elegível para feedback se confirmed
+        expiresAt: '2026-12-17T23:59:59.000Z',
+        status: 'confirmed',
+        confirmations: { u1: 'accepted', u2: 'accepted' },
+        checkIn: { codeHash: h1, verifiedBy: [] },
+        conversationId: 'conv_u1_u2',
+        matchId: 'match_u1_u2',
+        lastEditedByUid: null,
+        createdAt: '2026-12-15T10:00:00.000Z',
+        updatedAt: '2026-12-15T10:00:00.000Z',
+      };
+      const actExpired: import('../src/types').Activity = {
+        ...actActive,
+        activityId: 'act_exp_1',
+        expiresAt: '2026-12-16T14:59:00.000Z',
+      };
+
+      const visible = filterVisibleActivitiesForUser([actActive, actExpired], 'u1', nowMs);
+      assert(visible.length === 1 && visible[0].activityId === 'act_vis_1', 'Actividades expiradas devem ser excluídas automaticamente');
+      assert(
+        findActiveActivityForConversation([actActive, actExpired], 'u1', 'conv_u1_u2', 'u2', nowMs)?.activityId === 'act_vis_1' &&
+          findActiveActivityWithPeer([actActive, actExpired], 'u1', 'u2', nowMs)?.activityId === 'act_vis_1',
+        'Lookup por conversa e par deve devolver a actividade activa'
+      );
+      assert(
+        isActivityFeedbackPendingForUser(actActive, 'u1', nowMs) === true &&
+          isActivityFeedbackPendingForUser(actActive, 'u1', Date.parse('2026-12-16T13:00:00.000Z')) === false,
+        'Feedback privado só deve ser pedido quando now >= scheduledAt'
+      );
+
+      // 6. Regressão estrutural: índices, regras, listener único por UID, CSS sem hex proibidos e paridade i18n
+      const indexesJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firestore.indexes.json'), 'utf8'));
+      const hasActivitiesIndex = Array.isArray(indexesJson.indexes) && indexesJson.indexes.some((idx: any) =>
+        idx.collectionGroup === 'activities' &&
+        idx.fields?.[0]?.fieldPath === 'participantIds' &&
+        idx.fields?.[0]?.arrayConfig === 'CONTAINS' &&
+        idx.fields?.[1]?.fieldPath === 'expiresAt'
+      );
+      assert(hasActivitiesIndex, 'firestore.indexes.json deve conter o índice composto participantIds (CONTAINS) + expiresAt');
+
+      const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+      assert(
+        rulesSrc.includes('match /activities/{activityId}') &&
+          rulesSrc.includes('match /privateFeedback/{uid}') &&
+          rulesSrc.includes('isValidActivityCheckInSelfVerify') &&
+          rulesSrc.includes('isAllParticipantsAccepted') &&
+          rulesSrc.includes('allow list, delete: if false;'),
+        'firestore.rules deve blindar activities, checkIn self-append, confirmações e privateFeedback isolado'
+      );
+
+      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      assert(
+        appSrc.includes('subscribeToUserActivities') &&
+          appSrc.includes('stopActivitiesSubscription') &&
+          appSrc.includes('unsubscribeActivities'),
+        'src/app.ts deve manter listener único por UID com limpeza rigorosa na troca de sessão'
+      );
+
+      const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+      assert(
+        styleSrc.includes('.ttm-mission-card') &&
+          styleSrc.includes('.ttm-matches-activities-section') &&
+          !styleSrc.includes('#182030') &&
+          !styleSrc.includes('#1c212c') &&
+          !styleSrc.includes('#202533'),
+        'style.css deve estilizar Camada 1 sem usar cores proibidas (#182030, #1c212c, #202533)'
+      );
+
+      const { es } = await import('../src/i18n/locales/es');
+      const { fr } = await import('../src/i18n/locales/fr');
+      for (const bundle of [pt, en, es, fr]) {
+        assert(
+          Boolean(bundle['activities.proposeShortBtn']) &&
+            Boolean(bundle['activities.confirmBtn']) &&
+            Boolean(bundle['activities.verifyCheckInBtn']) &&
+            Boolean(bundle['activities.feedbackPrompt']) &&
+            Boolean(bundle['activities.matchesSectionTitle']),
+          'Todos os idiomas (PT/EN/ES/FR) devem traduzir a Camada 1 Encontros & Prática'
+        );
+      }
+    } finally {
+      globalThis.localStorage = origLs;
     }
   });
 

@@ -3607,6 +3607,15 @@ html, body {
 
 .ttm-dating-quota-wrap {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  cursor: help;
+}
+
+.ttm-dating-quota-row {
+  display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -3642,6 +3651,34 @@ html, body {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.ttm-dating-quota-hint {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.ttm-dating-review-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  background-color: rgba(22, 16, 30, 0.72);
+}
+
+[data-theme="alabaster"] .ttm-dating-review-banner {
+  border-color: rgba(225, 29, 72, 0.26);
+  background-color: rgba(225, 29, 72, 0.06);
 }
 
 .ttm-dating-top-actions {
@@ -4172,6 +4209,23 @@ html, body {
   z-index: 2;
 }
 
+.ttm-dating-intent-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  margin-bottom: 2px;
+  border-radius: 7px;
+  border: 1px solid rgba(251, 113, 133, 0.38);
+  background-color: rgba(15, 16, 28, 0.72);
+  color: #fda4af;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+}
+
 .ttm-dating-card-name {
   font-family: var(--font-display);
   font-size: 24px;
@@ -4209,6 +4263,11 @@ html, body {
   opacity: 0.55;
 }
 
+.ttm-dating-activity-text {
+  color: rgba(244, 244, 245, 0.82);
+  font-weight: 500;
+}
+
 .ttm-dating-intent-text {
   color: #fda4af;
   font-weight: 600;
@@ -4218,7 +4277,47 @@ html, body {
   padding: 12px 16px 10px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
+}
+
+.ttm-dating-compat-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(251, 113, 133, 0.22);
+  background-color: rgba(244, 63, 94, 0.08);
+  color: #fda4af;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.ttm-dating-compat-reason.is-desk {
+  font-size: 12.5px;
+  padding: 8px 11px;
+}
+
+[data-theme="alabaster"] .ttm-dating-compat-reason {
+  border-color: rgba(225, 29, 72, 0.22);
+  background-color: rgba(225, 29, 72, 0.06);
+  color: #be123c;
+}
+
+.ttm-compat-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #fb7185;
+}
+
+[data-theme="alabaster"] .ttm-compat-icon {
+  color: #e11d48;
+}
+
+.ttm-dating-compat-text {
+  min-width: 0;
 }
 
 .ttm-dating-card-bio {
@@ -4312,16 +4411,69 @@ html, body {
   padding: 22px 20px;
 }
 
+.ttm-dating-recovery {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 22px 20px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(circle at 12% 0%, rgba(244, 63, 94, 0.12), transparent 56%),
+    rgba(15, 16, 28, 0.78);
+}
+
+[data-theme="alabaster"] .ttm-dating-recovery {
+  border-color: var(--border-color);
+  background:
+    radial-gradient(circle at 12% 0%, rgba(225, 29, 72, 0.06), transparent 56%),
+    var(--bg-surface);
+}
+
+.ttm-people-recovery {
+  margin-top: 4px;
+}
+
+.ttm-dating-recovery-kicker {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fb7185;
+}
+
+[data-theme="alabaster"] .ttm-dating-recovery-kicker {
+  color: #e11d48;
+}
+
+.ttm-dating-recovery .ttm-connect-empty {
+  padding: 0;
+  text-align: left;
+  line-height: 1.48;
+}
+
 .ttm-dating-empty-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   margin-top: 4px;
+  width: 100%;
 }
 
-.ttm-dating-empty .ttm-dating-card-name {
+.ttm-dating-recovery .ttm-dating-empty-actions .ttm-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}
+
+.ttm-dating-empty .ttm-dating-card-name,
+.ttm-dating-recovery .ttm-dating-card-name {
   color: var(--text-main);
+  font-size: 21px;
 }
 
 .ttm-btn-dating-like {
@@ -6835,6 +6987,447 @@ html, body {
   align-items: flex-start;
   flex-wrap: wrap;
 }
+
+/* ============================================================================
+   CAMADA 1: ENCONTROS & PRÁTICA (MIDNIGHT SILK / SMOKED GLASS & ALABASTER)
+   ============================================================================ */
+
+.ttm-matches-activities-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.ttm-matches-activities-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ttm-matches-activities-title {
+  margin: 0;
+}
+
+.ttm-matches-activities-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ttm-matches-activities-empty {
+  font-size: 12.5px;
+  padding: 10px 12px;
+}
+
+.ttm-matches-activity-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ttm-matches-activity-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.ttm-matches-activity-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ttm-matches-activity-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttm-matches-activity-desc {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ttm-matches-activity-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.ttm-matches-activity-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ttm-match-activity-btn {
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--accent-pink);
+}
+
+.ttm-match-activity-btn:hover:not(:disabled) {
+  border-color: rgba(244, 63, 94, 0.65);
+  background-color: rgba(244, 63, 94, 0.1);
+}
+
+[data-theme="alabaster"] .ttm-match-activity-btn {
+  border-color: rgba(225, 29, 72, 0.35);
+  color: var(--accent-pink);
+}
+
+.ttm-topbar-activity-btn {
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  border-radius: 8px;
+  padding: 4px 9px;
+  color: var(--accent-pink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ttm-topbar-activity-btn:hover {
+  background-color: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.6);
+}
+
+.ttm-mission-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 8px 12px 4px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(145deg, rgba(18, 19, 24, 0.88), rgba(26, 28, 35, 0.82));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  flex-shrink: 0;
+}
+
+[data-theme="alabaster"] .ttm-mission-card {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(239, 236, 229, 0.92));
+  border-color: var(--border-strong);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+
+.ttm-mission-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ttm-mission-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttm-mission-type-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+  border: 1px solid rgba(147, 197, 253, 0.25);
+}
+
+[data-theme="alabaster"] .ttm-mission-type-chip {
+  border-color: rgba(37, 99, 235, 0.24);
+}
+
+.ttm-mission-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+}
+
+.ttm-mission-status-badge.is-open {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.ttm-mission-status-badge.is-modified {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.ttm-mission-status-badge.is-confirmed {
+  color: var(--accent-green);
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+.ttm-mission-status-badge.is-completed {
+  color: var(--accent-pink);
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.ttm-mission-status-badge.is-cancelled {
+  color: var(--danger);
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.32);
+}
+
+[data-theme="alabaster"] .ttm-mission-status-badge.is-open {
+  color: #1d4ed8;
+}
+
+[data-theme="alabaster"] .ttm-mission-status-badge.is-modified {
+  color: #b45309;
+}
+
+.ttm-mission-confirm-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ttm-mission-desc {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.ttm-mission-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.ttm-mission-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ttm-mission-checkin-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.ttm-mission-checkin-creator {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ttm-mission-checkin-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-bright);
+  letter-spacing: 0.03em;
+}
+
+[data-theme="alabaster"] .ttm-mission-checkin-label {
+  color: var(--text-main);
+}
+
+.ttm-mission-checkin-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ttm-mission-code-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ttm-mission-checkin-err {
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.35;
+}
+
+.ttm-mission-verified-tag {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.ttm-mission-verified-tag.is-verified {
+  color: var(--accent-green);
+  font-weight: 600;
+}
+
+.ttm-mission-feedback-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.ttm-mission-feedback-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.ttm-mission-feedback-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ttm-mission-fb-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.ttm-profile-activity-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.ttm-profile-activity-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+}
+
+.ttm-profile-activity-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttm-profile-activity-desc {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.35;
+}
+
+.ttm-profile-activity-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ttm-profile-activity-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ttm-activity-modal {
+  max-width: 440px;
+}
+
+.ttm-activity-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ttm-activity-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ttm-activity-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ttm-activity-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .ttm-activity-grid-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .ttm-matches-activity-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .ttm-matches-activity-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttm-matches-activity-item {
+    transition: none;
+  }
+}
+
 
 
 

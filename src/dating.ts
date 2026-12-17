@@ -85,8 +85,10 @@ const DATING_FILTERS_CACHE_PREFIX = 'talk2tm_dating_filters_v1_';
 const DATING_EVALUATIONS_CACHE_PREFIX = 'talk2tm_dating_evals_v1_';
 const DATING_BLOCKS_CACHE_PREFIX = 'talk2tm_dating_blocks_v1_';
 const DATING_MATCHES_CACHE_PREFIX = 'talk2tm_dating_matches_v1_';
+const DATING_PASSED_PROFILES_CACHE_PREFIX = 'talk2tm_dating_passed_v1_';
 const DATING_PARTNER_PHOTOS_CACHE_KEY = 'talk2tm_partner_photos_v1';
 const MAX_CACHED_PARTNER_PHOTOS = 60;
+const MAX_CACHED_PASSED_PROFILES = 25;
 
 const VALID_COUNTRY_CODES = new Set(PHONE_COUNTRIES.map((c) => c.iso));
 const VALID_GENDERS = new Set<DatingGender>(['woman', 'man', 'non_binary']);
@@ -931,6 +933,290 @@ export function recordLocalEvaluation(
   map[targetUid] = record;
   saveLocalEvaluationsMap(uid, map);
   return record;
+}
+
+export function savePassedCandidateSnapshot(uid: string, candidate: DatingProfile): void {
+  const cleanUid = (uid || '').trim();
+  const targetUid = (candidate?.uid || '').trim();
+  if (!cleanUid || !targetUid || targetUid === cleanUid) return;
+
+  const key = `${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`;
+  let existing: DatingProfile[] = [];
+  const raw = readStorageItem(key);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        existing = parsed.filter((item): item is DatingProfile => Boolean(item && typeof item.uid === 'string'));
+      }
+    } catch {
+      existing = [];
+    }
+  }
+  const filtered = existing.filter((item) => item.uid !== targetUid);
+  filtered.unshift({ ...candidate });
+  writeStorageItem(key, JSON.stringify(filtered.slice(0, MAX_CACHED_PASSED_PROFILES)));
+}
+
+export function removePassedCandidateSnapshot(uid: string, targetUid: string): void {
+  const cleanUid = (uid || '').trim();
+  const cleanTarget = (targetUid || '').trim();
+  if (!cleanUid || !cleanTarget) return;
+
+  const key = `${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`;
+  const raw = readStorageItem(key);
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const filtered = parsed.filter((item) => item && item.uid !== cleanTarget);
+    if (filtered.length !== parsed.length) {
+      writeStorageItem(key, JSON.stringify(filtered));
+    }
+  } catch {
+    // ignora cache corrompido
+  }
+}
+
+export function loadPassedCandidatesForReview(
+  uid: string,
+  matchedPartnerUids?: ReadonlySet<string>
+): DatingProfile[] {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return [];
+
+  const blocked = new Set<string>([
+    ...loadBlockedUids(cleanUid),
+    ...loadLocalBlockedUids(cleanUid),
+  ]);
+  const evals = loadLocalEvaluations(cleanUid);
+  const raw = readStorageItem(`${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`);
+  if (!raw) return [];
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: DatingProfile[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item.uid !== 'string' || !item.uid || item.uid === cleanUid) continue;
+      if (seen.has(item.uid) || blocked.has(item.uid) || matchedPartnerUids?.has(item.uid)) continue;
+      if (item.paused || item.suspended || !item.discoverable) continue;
+      const rec = evals[item.uid];
+      if (rec && rec.decision !== 'pass' && rec.decision !== 'seen') continue;
+      seen.add(item.uid);
+      out.push(item as DatingProfile);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function getPassedCandidateHistoryCount(
+  uid: string,
+  matchedPartnerUids?: ReadonlySet<string>
+): number {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return 0;
+
+  const blocked = new Set<string>([
+    ...loadBlockedUids(cleanUid),
+    ...loadLocalBlockedUids(cleanUid),
+  ]);
+  const evals = loadLocalEvaluations(cleanUid);
+  const eligibleUids = new Set<string>();
+
+  for (const rec of Object.values(evals)) {
+    if (!rec?.targetUid || rec.targetUid === cleanUid) continue;
+    if (blocked.has(rec.targetUid) || matchedPartnerUids?.has(rec.targetUid)) continue;
+    if (rec.decision === 'pass' || rec.decision === 'seen') {
+      eligibleUids.add(rec.targetUid);
+    }
+  }
+
+  for (const cached of loadPassedCandidatesForReview(cleanUid, matchedPartnerUids)) {
+    eligibleUids.add(cached.uid);
+  }
+
+  return eligibleUids.size;
+}
+
+export function inspectActiveDatingFilters(filters: DatingDiscoveryFilters): {
+  hasLocationFilter: boolean;
+  hasAgeFilter: boolean;
+  hasSeekingFilter: boolean;
+  hasAnyFilter: boolean;
+} {
+  const hasLocationFilter = Boolean(filters.countryCode || normalizeCityName(filters.city || ''));
+  const hasAgeFilter = filters.minAge > DATING_MIN_AGE || filters.maxAge < DATING_MAX_AGE;
+  const hasSeekingFilter = filters.seeking !== 'all';
+  return {
+    hasLocationFilter,
+    hasAgeFilter,
+    hasSeekingFilter,
+    hasAnyFilter: hasLocationFilter || hasAgeFilter || hasSeekingFilter,
+  };
+}
+
+export type DatingRecentActivityKind = 'recent' | 'week' | 'month' | 'older' | 'unknown';
+
+export interface DatingRecentActivityInfo {
+  kind: DatingRecentActivityKind;
+  isRecent: boolean;
+  daysAgo: number | null;
+}
+
+export function computeDatingRecentActivity(
+  profile: Pick<DatingProfile, 'updatedAt' | 'photoUpdatedAt' | 'createdAt'>,
+  nowMs: number = Date.now()
+): DatingRecentActivityInfo {
+  const candidates = [profile.updatedAt, profile.photoUpdatedAt, profile.createdAt];
+  let bestMs = Number.NaN;
+  for (const rawTs of candidates) {
+    if (!rawTs || typeof rawTs !== 'string') continue;
+    const parsed = Date.parse(rawTs);
+    if (Number.isFinite(parsed) && (Number.isNaN(bestMs) || parsed > bestMs)) {
+      bestMs = parsed;
+    }
+  }
+  if (!Number.isFinite(bestMs)) {
+    return { kind: 'unknown', isRecent: false, daysAgo: null };
+  }
+  const diffHours = Math.max(0, (nowMs - bestMs) / 3_600_000);
+  const daysAgo = Math.floor(diffHours / 24);
+  if (diffHours <= 72) {
+    return { kind: 'recent', isRecent: true, daysAgo };
+  }
+  if (diffHours <= 24 * 7) {
+    return { kind: 'week', isRecent: true, daysAgo };
+  }
+  if (diffHours <= 24 * 30) {
+    return { kind: 'month', isRecent: false, daysAgo };
+  }
+  return { kind: 'older', isRecent: false, daysAgo };
+}
+
+const BIO_INTEREST_STOPWORDS = new Set([
+  'para', 'como', 'mais', 'muito', 'muita', 'sobre', 'aqui', 'tudo', 'nada', 'quero', 'gosto',
+  'procuro', 'pessoas', 'pessoa', 'conhecer', 'conversar', 'disponivel', 'aberto', 'aberta',
+  'com', 'sem', 'por', 'uma', 'uns', 'umas', 'dos', 'das', 'nos', 'nas', 'que', 'nao', 'sim',
+  'with', 'from', 'that', 'this', 'here', 'just', 'like', 'love', 'meet', 'people', 'open',
+  'chat', 'talk', 'connect', 'looking', 'someone', 'good', 'life', 'time', 'more', 'very',
+  'con', 'sin', 'una', 'unos', 'mas', 'muy', 'todo', 'algo', 'gente', 'hablar',
+  'conocer', 'avec', 'pour', 'sans', 'dans', 'plus', 'tres', 'tout', 'rien', 'gens',
+]);
+
+function extractBioInterestKeywords(bio?: string | null): Map<string, string> {
+  const tokens = new Map<string, string>();
+  const clean = (bio || '').trim();
+  if (!clean) return tokens;
+
+  const matches = clean.match(/[A-Za-zÀ-ÿ0-9]{4,24}/g) || [];
+  for (const rawWord of matches) {
+    const norm = normalizeSearchText(rawWord);
+    if (norm.length < 4 || BIO_INTEREST_STOPWORDS.has(norm)) continue;
+    if (!tokens.has(norm)) {
+      tokens.set(norm, rawWord.toLowerCase());
+    }
+  }
+  return tokens;
+}
+
+export type CandidateCompatibilityKind =
+  | 'same_city_and_intent'
+  | 'shared_interest'
+  | 'same_city'
+  | 'same_intent'
+  | 'same_country'
+  | 'filter_match'
+  | 'general_discovery';
+
+export interface CandidateCompatibilitySignal {
+  kind: CandidateCompatibilityKind;
+  sharedInterest?: string;
+  city?: string;
+  countryCode?: string;
+  intent: DatingIntent;
+}
+
+export function computeCandidateCompatibilityReason(params: {
+  candidate: DatingProfile;
+  viewerProfile?: DatingProfile | null;
+  filters?: DatingDiscoveryFilters | null;
+}): CandidateCompatibilitySignal {
+  const { candidate, viewerProfile, filters } = params;
+  const candidateIntent: DatingIntent = isValidIntent(candidate.intent)
+    ? candidate.intent
+    : 'meet_people';
+  const candidateCity = normalizeCityName(candidate.city || '');
+  const candidateCityKey = candidate.cityKey || normalizeCityKey(candidateCity);
+  const viewerCityKey =
+    viewerProfile?.cityKey ||
+    normalizeCityKey(viewerProfile?.city || filters?.city || '');
+
+  const sameCity = Boolean(viewerCityKey && candidateCityKey && viewerCityKey === candidateCityKey);
+  const sameIntent = Boolean(viewerProfile?.intent && viewerProfile.intent === candidateIntent);
+
+  if (sameCity && sameIntent) {
+    return {
+      kind: 'same_city_and_intent',
+      city: candidateCity,
+      intent: candidateIntent,
+    };
+  }
+
+  const viewerInterests = extractBioInterestKeywords(viewerProfile?.bio);
+  const candidateInterests = extractBioInterestKeywords(candidate.bio);
+  for (const [normKey, displayWord] of candidateInterests.entries()) {
+    if (viewerInterests.has(normKey)) {
+      return {
+        kind: 'shared_interest',
+        sharedInterest: displayWord,
+        intent: candidateIntent,
+      };
+    }
+  }
+
+  if (sameCity) {
+    return {
+      kind: 'same_city',
+      city: candidateCity,
+      intent: candidateIntent,
+    };
+  }
+
+  if (sameIntent) {
+    return {
+      kind: 'same_intent',
+      intent: candidateIntent,
+    };
+  }
+
+  const viewerCountry = viewerProfile?.countryCode || filters?.countryCode || '';
+  if (viewerCountry && candidate.countryCode && viewerCountry === candidate.countryCode) {
+    return {
+      kind: 'same_country',
+      countryCode: candidate.countryCode,
+      intent: candidateIntent,
+    };
+  }
+
+  if (
+    filters &&
+    inspectActiveDatingFilters(filters).hasAnyFilter &&
+    doesCandidateMatchActiveFilters(candidate, viewerProfile?.gender, filters)
+  ) {
+    return {
+      kind: 'filter_match',
+      intent: candidateIntent,
+    };
+  }
+
+  return {
+    kind: 'general_discovery',
+    intent: candidateIntent,
+  };
 }
 
 // ====================================================================
@@ -1832,6 +2118,10 @@ export async function discoverDatingProfiles(params: {
   for (const item of collected) {
     if (shouldDisplayCandidatePhoto(item)) {
       cacheCandidatePhotoUrl(item.uid, item.photoUrl);
+    }
+    const existingEval = refreshedQuota.evaluationsByUid[item.uid];
+    if (existingEval && (existingEval.decision === 'pass' || existingEval.decision === 'seen')) {
+      savePassedCandidateSnapshot(viewerUid, item);
     }
   }
 

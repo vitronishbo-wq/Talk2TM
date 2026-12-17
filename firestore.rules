@@ -2058,5 +2058,263 @@ service cloud.firestore {
                                isValidMediaKeyData(request.resource.data, uid);
       allow delete: if isUser(uid) && isAccountDeletionInProgress(uid);
     }
+
+    // ====================================================================
+    // CAMADA 1: ENCONTROS & PRÁTICA (activities/{activityId} + privateFeedback/{uid})
+    // ====================================================================
+
+    function isValidActivityLocation(loc) {
+      return loc is map &&
+             loc.keys().hasAll(['city', 'publicSpot']) &&
+             loc.keys().hasOnly(['city', 'publicSpot']) &&
+             loc.city is string &&
+             loc.city.size() >= 1 &&
+             loc.city.size() <= 60 &&
+             loc.publicSpot is string &&
+             loc.publicSpot.size() >= 1 &&
+             loc.publicSpot.size() <= 100;
+    }
+
+    function isValidActivityCheckIn(checkIn, participantIds) {
+      return checkIn is map &&
+             checkIn.keys().hasAll(['codeHash', 'verifiedBy']) &&
+             checkIn.keys().hasOnly(['codeHash', 'verifiedBy']) &&
+             checkIn.codeHash is string &&
+             checkIn.codeHash.matches('^[a-f0-9]{64}$') &&
+             checkIn.verifiedBy is list &&
+             checkIn.verifiedBy.size() <= 8 &&
+             checkIn.verifiedBy.toSet().size() == checkIn.verifiedBy.size() &&
+             participantIds.hasAll(checkIn.verifiedBy);
+    }
+
+    function isValidActivityConfirmations(confirmations, participantIds) {
+      return confirmations is map &&
+             confirmations.keys().hasAll(participantIds) &&
+             confirmations.keys().hasOnly(participantIds) &&
+             confirmations.values().hasOnly(['pending', 'accepted', 'declined']);
+    }
+
+    function isValidActivityData(data, activityId) {
+      return data.keys().hasAll([
+               'activityId', 'creatorId', 'participantIds', 'type', 'description',
+               'location', 'scheduledAt', 'expiresAt', 'status', 'confirmations',
+               'checkIn', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'activityId', 'creatorId', 'participantIds', 'type', 'description',
+               'location', 'scheduledAt', 'expiresAt', 'status', 'confirmations',
+               'checkIn', 'conversationId', 'matchId', 'lastEditedByUid',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.activityId == activityId &&
+             isValidId(data.creatorId) &&
+             data.participantIds is list &&
+             data.participantIds.size() >= 1 &&
+             data.participantIds.size() <= 8 &&
+             data.participantIds.toSet().size() == data.participantIds.size() &&
+             data.creatorId in data.participantIds &&
+             data.type in ['coffee', 'walk', 'culture', 'debate', 'interest'] &&
+             data.description is string &&
+             data.description.size() >= 1 &&
+             data.description.size() <= 140 &&
+             isValidActivityLocation(data.location) &&
+             data.scheduledAt is timestamp &&
+             data.expiresAt is timestamp &&
+             data.status in ['open', 'modified', 'confirmed', 'cancelled', 'completed'] &&
+             isValidActivityConfirmations(data.confirmations, data.participantIds) &&
+             isValidActivityCheckIn(data.checkIn, data.participantIds) &&
+             (!('conversationId' in data) || data.conversationId == null || isValidId(data.conversationId)) &&
+             (!('matchId' in data) || data.matchId == null || isValidId(data.matchId)) &&
+             (!('lastEditedByUid' in data) || data.lastEditedByUid == null || isValidId(data.lastEditedByUid)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isAllParticipantsAccepted(confirmations) {
+      return confirmations.values().hasOnly(['accepted']);
+    }
+
+    function isValidActivityConfirmationUpdate(oldData, newData) {
+      return oldData.status in ['open', 'modified'] &&
+             newData.status in [oldData.status, 'confirmed'] &&
+             newData.diff(oldData).affectedKeys().hasOnly(['confirmations', 'status', 'checkIn', 'updatedAt']) &&
+             newData.confirmations.diff(oldData.confirmations).affectedKeys().hasOnly([request.auth.uid]) &&
+             newData.confirmations[request.auth.uid] in ['accepted', 'declined'] &&
+             (
+               (
+                 newData.status == 'confirmed' &&
+                 isAllParticipantsAccepted(newData.confirmations) &&
+                 (
+                   newData.checkIn == oldData.checkIn ||
+                   (
+                     request.auth.uid == oldData.creatorId &&
+                     oldData.status == 'modified' &&
+                     newData.checkIn.codeHash != oldData.checkIn.codeHash &&
+                     newData.checkIn.verifiedBy.size() == 0
+                   )
+                 )
+               ) ||
+               (
+                 newData.status == oldData.status &&
+                 newData.checkIn == oldData.checkIn
+               )
+             );
+    }
+
+    function isValidActivityEditUpdate(oldData, newData) {
+      return newData.status == 'modified' &&
+             oldData.status in ['open', 'modified', 'confirmed'] &&
+             newData.diff(oldData).affectedKeys().hasOnly([
+               'type', 'description', 'location', 'scheduledAt', 'expiresAt',
+               'status', 'confirmations', 'checkIn', 'lastEditedByUid', 'updatedAt'
+             ]) &&
+             newData.type in ['coffee', 'walk', 'culture', 'debate', 'interest'] &&
+             newData.description is string &&
+             newData.description.size() >= 1 &&
+             newData.description.size() <= 140 &&
+             isValidActivityLocation(newData.location) &&
+             newData.scheduledAt is timestamp &&
+             newData.scheduledAt > request.time &&
+             newData.expiresAt is timestamp &&
+             newData.expiresAt > request.time &&
+             newData.get('lastEditedByUid', null) == request.auth.uid &&
+             newData.confirmations[request.auth.uid] == 'accepted' &&
+             newData.confirmations.values().hasOnly(['accepted', 'pending']) &&
+             (
+               oldData.participantIds.size() == 1 ||
+               'pending' in newData.confirmations.values()
+             ) &&
+             newData.checkIn.verifiedBy.size() == 0 &&
+             newData.checkIn.codeHash != oldData.checkIn.codeHash;
+    }
+
+    function isValidActivityCancelUpdate(oldData, newData) {
+      return newData.status == 'cancelled' &&
+             oldData.status in ['open', 'modified', 'confirmed'] &&
+             newData.diff(oldData).affectedKeys().hasOnly(['status', 'checkIn', 'lastEditedByUid', 'updatedAt']) &&
+             newData.get('lastEditedByUid', null) == request.auth.uid &&
+             newData.checkIn.verifiedBy.size() == 0 &&
+             newData.checkIn.codeHash != oldData.checkIn.codeHash;
+    }
+
+    function isValidActivityCompleteUpdate(oldData, newData) {
+      return newData.status == 'completed' &&
+             oldData.status == 'confirmed' &&
+             newData.diff(oldData).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+             request.time >= oldData.scheduledAt;
+    }
+
+    function isValidActivityCheckInSelfVerify(oldData, newData) {
+      return oldData.status == 'confirmed' &&
+             newData.status == 'confirmed' &&
+             newData.diff(oldData).affectedKeys().hasOnly(['checkIn', 'updatedAt']) &&
+             newData.checkIn.codeHash == oldData.checkIn.codeHash &&
+             newData.checkIn.verifiedBy.hasAll(oldData.checkIn.verifiedBy) &&
+             request.auth.uid in newData.checkIn.verifiedBy &&
+             newData.checkIn.verifiedBy.size() == (
+               oldData.checkIn.verifiedBy.size() +
+               (request.auth.uid in oldData.checkIn.verifiedBy ? 0 : 1)
+             );
+    }
+
+    function isValidActivityInviteParticipantUpdate(oldData, newData) {
+      return request.auth.uid == oldData.creatorId &&
+             oldData.status in ['open', 'modified'] &&
+             newData.participantIds is list &&
+             newData.participantIds.size() == oldData.participantIds.size() + 1 &&
+             newData.participantIds.size() <= 8 &&
+             newData.diff(oldData).affectedKeys().hasOnly(['participantIds', 'confirmations', 'updatedAt']) &&
+             newData.participantIds.hasAll(oldData.participantIds) &&
+             newData.participantIds.toSet().size() == newData.participantIds.size() &&
+             newData.confirmations.diff(oldData.confirmations).affectedKeys().size() == 1 &&
+             newData.confirmations[newData.participantIds[oldData.participantIds.size()]] == 'pending';
+    }
+
+    function isValidActivityLeaveUpdate(oldData, newData) {
+      return request.auth.uid != oldData.creatorId &&
+             oldData.status in ['open', 'modified', 'confirmed'] &&
+             newData.participantIds is list &&
+             newData.participantIds.size() == oldData.participantIds.size() - 1 &&
+             newData.participantIds.size() >= 1 &&
+             newData.diff(oldData).affectedKeys().hasOnly(['participantIds', 'confirmations', 'checkIn', 'updatedAt']) &&
+             oldData.participantIds.hasAll(newData.participantIds) &&
+             !(request.auth.uid in newData.participantIds) &&
+             newData.confirmations.diff(oldData.confirmations).affectedKeys().hasOnly([request.auth.uid]) &&
+             (
+               newData.checkIn == oldData.checkIn ||
+               (
+                 newData.checkIn.codeHash == oldData.checkIn.codeHash &&
+                 !(request.auth.uid in newData.checkIn.verifiedBy) &&
+                 oldData.checkIn.verifiedBy.hasAll(newData.checkIn.verifiedBy) &&
+                 newData.checkIn.verifiedBy.size() == (
+                   oldData.checkIn.verifiedBy.size() -
+                   (request.auth.uid in oldData.checkIn.verifiedBy ? 1 : 0)
+                 )
+               )
+             );
+    }
+
+    match /activities/{activityId} {
+      allow get: if isAuthenticated() &&
+                    isValidId(activityId) &&
+                    isCallerActive() &&
+                    (resource == null || request.auth.uid in resource.data.participantIds);
+      allow list: if isAuthenticated() &&
+                     isCallerActive() &&
+                     request.auth.uid in resource.data.participantIds;
+      allow create: if isAuthenticated() &&
+                       isValidId(activityId) &&
+                       isCallerActive() &&
+                       isValidActivityData(request.resource.data, activityId) &&
+                       request.resource.data.creatorId == request.auth.uid &&
+                       request.auth.uid in request.resource.data.participantIds &&
+                       request.resource.data.scheduledAt > request.time &&
+                       request.resource.data.expiresAt > request.time &&
+                       request.resource.data.status == 'open' &&
+                       request.resource.data.confirmations[request.auth.uid] == 'accepted' &&
+                       request.resource.data.checkIn.verifiedBy.size() == 0 &&
+                       (
+                         request.resource.data.participantIds.size() != 2 ||
+                         !isPairBlocked(request.resource.data.participantIds[0], request.resource.data.participantIds[1])
+                       );
+      allow update: if isAuthenticated() &&
+                       isValidId(activityId) &&
+                       !(resource.data.status in ['cancelled', 'completed']) &&
+                       request.auth.uid in resource.data.participantIds &&
+                       request.resource.data.updatedAt is timestamp &&
+                       (
+                         request.resource.data.confirmations == resource.data.confirmations ||
+                         isValidActivityConfirmations(request.resource.data.confirmations, request.resource.data.participantIds)
+                       ) &&
+                       (
+                         request.resource.data.checkIn == resource.data.checkIn ||
+                         isValidActivityCheckIn(request.resource.data.checkIn, request.resource.data.participantIds)
+                       ) &&
+                       (
+                         isValidActivityConfirmationUpdate(resource.data, request.resource.data) ||
+                         isValidActivityEditUpdate(resource.data, request.resource.data) ||
+                         isValidActivityCancelUpdate(resource.data, request.resource.data) ||
+                         isValidActivityCompleteUpdate(resource.data, request.resource.data) ||
+                         isValidActivityCheckInSelfVerify(resource.data, request.resource.data) ||
+                         isValidActivityInviteParticipantUpdate(resource.data, request.resource.data) ||
+                         isValidActivityLeaveUpdate(resource.data, request.resource.data)
+                       ) &&
+                       isCallerActive();
+      allow delete: if false;
+
+      match /privateFeedback/{uid} {
+        allow get: if isUser(uid) && isCallerActive();
+        allow list, delete: if false;
+        allow create, update: if isUser(uid) &&
+                                 isCallerActive() &&
+                                 exists(/databases/$(database)/documents/activities/$(activityId)) &&
+                                 uid in get(/databases/$(database)/documents/activities/$(activityId)).data.participantIds &&
+                                 request.resource.data.keys().hasAll(['attended', 'aligned', 'createdAt']) &&
+                                 request.resource.data.keys().hasOnly(['attended', 'aligned', 'createdAt']) &&
+                                 request.resource.data.attended is bool &&
+                                 request.resource.data.aligned is bool &&
+                                 request.resource.data.createdAt is timestamp;
+      }
+    }
   }
 }

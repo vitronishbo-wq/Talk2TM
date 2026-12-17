@@ -1,5 +1,10 @@
 import {
   AccountVisibilityLevel,
+  Activity,
+  ActivityExpiryPreset,
+  ActivityPrivateFeedback,
+  ActivityProposalInput,
+  ActivityType,
   ConnectionState,
   Conversation,
   ConversationInvite,
@@ -22,6 +27,17 @@ import {
   UserPrivacySettings,
   UserSession,
 } from '../types';
+import {
+  ACTIVITY_CITY_MAX_LENGTH,
+  ACTIVITY_DESCRIPTION_MAX_LENGTH,
+  ACTIVITY_SPOT_MAX_LENGTH,
+  findActiveActivityForConversation,
+  findActiveActivityWithPeer,
+  formatActivityCodeForDisplay,
+  getLocalActivityCheckInCode,
+  isActivityFeedbackPendingForUser,
+  toActivityMillis,
+} from '../activities';
 import {
   buildProfileIcebreakerSuggestions,
   mergeExplorableProfileTarget,
@@ -242,6 +258,29 @@ export interface UIEvents {
     consumeViewOnce: boolean
   ) => Promise<{ blob: Blob; manifest: VaultManifestRecord }>;
   onDeleteVaultMedia?: (transferId: string) => Promise<void>;
+  onCreateActivityProposal?: (input: ActivityProposalInput) => Promise<Activity>;
+  onConfirmActivityProposal?: (
+    activityId: string,
+    decision?: 'accepted' | 'declined'
+  ) => Promise<Activity>;
+  onProposeActivityAlternative?: (
+    activityId: string,
+    patch: {
+      type: ActivityType;
+      description: string;
+      city: string;
+      publicSpot: string;
+      scheduledAtMs: number;
+      expiryPreset: ActivityExpiryPreset;
+      customExpiresAtMs?: number;
+    }
+  ) => Promise<Activity>;
+  onCancelActivityProposal?: (activityId: string) => Promise<Activity>;
+  onVerifyActivityCheckIn?: (activityId: string, code: string) => Promise<Activity>;
+  onSubmitActivityPrivateFeedback?: (
+    activityId: string,
+    input: { attended: boolean; aligned: boolean }
+  ) => Promise<ActivityPrivateFeedback>;
 }
 
 export class ChatUI {
@@ -506,6 +545,7 @@ export class ChatUI {
   private profileContextTitleEl!: HTMLElement;
   private profileContextRequestRowEl!: HTMLElement;
   private profileContextVaultListEl!: HTMLElement;
+  private profileActivityBoxEl!: HTMLElement;
   private profileContextNonce = 0;
   private publicProfileHintEl!: HTMLElement;
   private publicProfilePrimaryBtnEl!: HTMLButtonElement;
@@ -553,6 +593,33 @@ export class ChatUI {
   // Tela de Chat
   private chatViewEl!: HTMLElement;
   private chatBlockBtnEl!: HTMLButtonElement;
+  private chatProposeActivityBtnEl!: HTMLButtonElement;
+  private chatMissionCardEl!: HTMLElement;
+  private activities: Activity[] = [];
+  private pendingCancelActivityId: string | null = null;
+  private pendingCancelActivityTimerId: ReturnType<typeof setTimeout> | null = null;
+  private activityModalEl!: HTMLElement;
+  private activityModalTitleEl!: HTMLElement;
+  private activityModalFormEl!: HTMLFormElement;
+  private activityTypeSelectEl!: HTMLSelectElement;
+  private activityDescInputEl!: HTMLInputElement;
+  private activityDescCountEl!: HTMLElement;
+  private activityCityInputEl!: HTMLInputElement;
+  private activitySpotInputEl!: HTMLInputElement;
+  private activityScheduledInputEl!: HTMLInputElement;
+  private activityExpirySelectEl!: HTMLSelectElement;
+  private activityCustomExpiryWrapEl!: HTMLElement;
+  private activityCustomExpiryInputEl!: HTMLInputElement;
+  private activityModalErrorEl!: HTMLElement;
+  private activityModalSubmitBtnEl!: HTMLButtonElement;
+  private activityModalState: {
+    mode: 'create' | 'edit';
+    activity?: Activity;
+    peerUid?: string;
+    conversationId?: string | null;
+    matchId?: string | null;
+    defaultCity?: string;
+  } | null = null;
   private isChatBlockConfirmPending = false;
   private chatBlockConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private currentChatPartnerUid: string | null = null;
@@ -831,6 +898,7 @@ export class ChatUI {
     this.buildAccountPickerModal();
     this.buildPublicProfileModal();
     this.buildEmailActivationGateModal();
+    this.buildActivityProposalModal();
 
     this.mainEl.appendChild(this.passViewEl);
     this.mainEl.appendChild(this.landingViewEl);
@@ -846,6 +914,7 @@ export class ChatUI {
     this.appWrapper.appendChild(this.accountPickerModalEl);
     this.appWrapper.appendChild(this.publicProfileModalEl);
     this.appWrapper.appendChild(this.emailGateModalEl);
+    this.appWrapper.appendChild(this.activityModalEl);
 
     this.mediaComposerModal = new MediaCaptureComposerModal(this.appWrapper);
     this.mediaLightboxModal = new MediaVaultLightboxModal(this.appWrapper);
@@ -2933,6 +3002,26 @@ export class ChatUI {
           source: 'match',
         });
       },
+      onConfirmActivity: async (activityId) => {
+        if (!this.events.onConfirmActivityProposal) return;
+        await this.events.onConfirmActivityProposal(activityId, 'accepted');
+        this.showTemporaryNotice(t('activities.confirmedNotice'));
+      },
+      onOpenActivityChat: async (activity) => {
+        if (activity.conversationId && this.events.onOpenConversation) {
+          await this.events.onOpenConversation(activity.conversationId);
+        }
+      },
+      onProposeActivityForMatch: (match) => {
+        const myUid = this.currentSession?.userId || '';
+        const partner = getDatingMatchPartner(match, myUid);
+        this.openActivityProposalModal({
+          mode: 'create',
+          peerUid: partner.uid,
+          conversationId: match.conversationId,
+          matchId: match.matchId,
+        });
+      },
     });
     // Monta Explorar Pessoas dentro da vista dedicada em Descobrir -> Pessoas (isolamento absoluto de dados)
     this.datingPanel.getPublicPeopleSlot().appendChild(exploreCard);
@@ -3164,6 +3253,34 @@ export class ChatUI {
       }
     });
 
+    this.chatProposeActivityBtnEl = document.createElement('button');
+    this.chatProposeActivityBtnEl.type = 'button';
+    this.chatProposeActivityBtnEl.className = 'ttm-topbar-link ttm-topbar-activity-btn';
+    this.chatProposeActivityBtnEl.textContent = t('activities.proposeShortBtn');
+    this.chatProposeActivityBtnEl.title = t('activities.proposeTitle');
+    this.chatProposeActivityBtnEl.style.display = 'none';
+    this.chatProposeActivityBtnEl.addEventListener('click', () => {
+      if (!this.currentSession?.conversationId || !this.currentChatPartnerUid || this.isChatBlocked) return;
+      const myUid = this.currentSession.userId;
+      const existing = findActiveActivityForConversation(
+        this.activities,
+        myUid,
+        this.currentSession.conversationId,
+        this.currentChatPartnerUid
+      );
+      if (existing && (existing.status === 'open' || existing.status === 'modified' || existing.status === 'confirmed')) {
+        this.openActivityProposalModal({ mode: 'edit', activity: existing });
+      } else {
+        const activeMatch = this.findActiveMatchForPeer(this.currentChatPartnerUid);
+        this.openActivityProposalModal({
+          mode: 'create',
+          peerUid: this.currentChatPartnerUid,
+          conversationId: this.currentSession.conversationId,
+          matchId: activeMatch?.matchId || null,
+        });
+      }
+    });
+
     this.chatBlockBtnEl = document.createElement('button');
     this.chatBlockBtnEl.type = 'button';
     this.chatBlockBtnEl.className = 'ttm-topbar-link ttm-topbar-danger';
@@ -3176,6 +3293,7 @@ export class ChatUI {
 
     topBarActions.appendChild(this.loadOlderBtn);
     topBarActions.appendChild(this.selectModeBtn);
+    topBarActions.appendChild(this.chatProposeActivityBtnEl);
     topBarActions.appendChild(this.chatBlockBtnEl);
 
     this.inactivityNoticeEl = document.createElement('span');
@@ -3185,6 +3303,12 @@ export class ChatUI {
     topBar.appendChild(topBarActions);
     topBar.appendChild(this.inactivityNoticeEl);
     this.chatViewEl.appendChild(topBar);
+
+    // Cartão de Missão inline (Camada 1 — Encontros & Prática)
+    this.chatMissionCardEl = document.createElement('div');
+    this.chatMissionCardEl.className = 'ttm-mission-card';
+    this.chatMissionCardEl.style.display = 'none';
+    this.chatViewEl.appendChild(this.chatMissionCardEl);
 
     // Mensagens
     this.msgListEl = document.createElement('div');
@@ -4455,6 +4579,8 @@ export class ChatUI {
     if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
     if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
     this.closePublicProfileModal();
+    this.closeActivityProposalModal();
+    this.activities = [];
     this.mediaComposerModal?.close();
     this.mediaLightboxModal?.close();
     this.incomingMediaRequests = [];
@@ -5751,12 +5877,44 @@ export class ChatUI {
     }
 
     if (this.publicDirEntries.length === 0) {
+      const recovery = document.createElement('div');
+      recovery.className = 'ttm-dating-recovery ttm-people-recovery';
+
+      const title = document.createElement('div');
+      title.className = 'ttm-dating-card-name';
+      title.textContent = t('explore.recoveryTitle');
+
       const empty = document.createElement('div');
       empty.className = this.publicDirUnavailable
         ? 'ttm-connect-empty is-unavailable'
         : 'ttm-connect-empty';
       empty.textContent = this.publicDirUnavailable ? t('explore.unavailableHint') : t('explore.empty');
-      this.publicDirListEl.appendChild(empty);
+
+      const actions = document.createElement('div');
+      actions.className = 'ttm-dating-empty-actions';
+
+      const switchDatingBtn = document.createElement('button');
+      switchDatingBtn.type = 'button';
+      switchDatingBtn.className = 'ttm-btn ttm-btn-primary';
+      switchDatingBtn.textContent = t('explore.recoverySwitchDatingBtn');
+      switchDatingBtn.addEventListener('click', () => {
+        this.datingPanel?.setDiscoverMode('dating');
+      });
+
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'ttm-btn ttm-btn-secondary';
+      refreshBtn.textContent = t('explore.recoveryRefreshBtn');
+      refreshBtn.addEventListener('click', () => {
+        void this.refreshPublicDirectory();
+      });
+
+      actions.appendChild(switchDatingBtn);
+      actions.appendChild(refreshBtn);
+      recovery.appendChild(title);
+      recovery.appendChild(empty);
+      recovery.appendChild(actions);
+      this.publicDirListEl.appendChild(recovery);
       if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
       return;
     }
@@ -6122,6 +6280,10 @@ export class ChatUI {
     this.profileContextSectionEl.appendChild(this.profileContextRequestRowEl);
     this.profileContextSectionEl.appendChild(this.profileContextVaultListEl);
 
+    this.profileActivityBoxEl = document.createElement('div');
+    this.profileActivityBoxEl.className = 'ttm-profile-activity-box';
+    this.profileActivityBoxEl.style.display = 'none';
+
     this.publicProfileBoxEl.appendChild(this.publicProfileHeroWrapEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileAvatarSlotEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileNameEl);
@@ -6131,6 +6293,7 @@ export class ChatUI {
     this.publicProfileBoxEl.appendChild(this.publicProfileBioWrapEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileNoteWrapEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileIcebreakersWrapEl);
+    this.publicProfileBoxEl.appendChild(this.profileActivityBoxEl);
     this.publicProfileBoxEl.appendChild(this.profileContextSectionEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileHintEl);
     this.publicProfileBoxEl.appendChild(actions);
@@ -6241,6 +6404,7 @@ export class ChatUI {
       !isSelf && !isLegacyTarget ? 'flex' : 'none';
 
     this.syncUniversalProfileActions(target, isSelf, isLegacyTarget);
+    this.renderProfileActivitySection(target, isSelf, isLegacyTarget);
     this.renderProfileContextSection(target, isSelf, isLegacyTarget);
   }
 
@@ -6496,6 +6660,9 @@ export class ChatUI {
     if (this.profileContextSectionEl) {
       this.profileContextSectionEl.style.display = 'none';
     }
+    if (this.profileActivityBoxEl) {
+      this.profileActivityBoxEl.style.display = 'none';
+    }
     if (this.publicProfileModalEl) {
       this.publicProfileModalEl.style.display = 'none';
     }
@@ -6536,6 +6703,12 @@ export class ChatUI {
     this.currentChatPartnerUid = null;
     this.currentChatPartnerName = '';
     this.chatBlockBtnEl.style.display = 'none';
+    if (this.chatProposeActivityBtnEl) {
+      this.chatProposeActivityBtnEl.style.display = 'none';
+    }
+    if (this.chatMissionCardEl) {
+      this.chatMissionCardEl.style.display = 'none';
+    }
     if (this.mediaAttachBtnEl) {
       this.mediaAttachBtnEl.style.display =
         session.talk2tmId && session.conversationId ? 'inline-flex' : 'none';
@@ -6767,10 +6940,17 @@ export class ChatUI {
       this.chatBlockBtnEl.style.display =
         session.conversationId && partnerUid ? 'inline-block' : 'none';
     }
+    if (this.chatProposeActivityBtnEl) {
+      this.chatProposeActivityBtnEl.style.display =
+        session.talk2tmId && session.conversationId && partnerUid && !this.isChatBlocked
+          ? 'inline-block'
+          : 'none';
+    }
     if (this.mediaAttachBtnEl) {
       this.mediaAttachBtnEl.style.display =
         session.talk2tmId && session.conversationId && partnerUid ? 'inline-flex' : 'none';
     }
+    this.renderChatMissionCard();
 
     const isConnected = Boolean(room.participantB && room.participantB !== '');
     const primaryText = isConnected
@@ -7734,6 +7914,11 @@ export class ChatUI {
       this.mediaAttachBtnEl.title = t('media.attachBtnTitle');
       this.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
     }
+    if (this.chatProposeActivityBtnEl) {
+      this.chatProposeActivityBtnEl.textContent = t('activities.proposeShortBtn');
+      this.chatProposeActivityBtnEl.title = t('activities.proposeTitle');
+    }
+    this.renderChatMissionCard();
     this.accountDevicesSectionTitleEl.textContent = t('account.sectionDevices');
     this.devicesCardTitleEl.textContent = t('devices.title');
     this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
@@ -8528,6 +8713,872 @@ export class ChatUI {
         this.syncDateSeparators();
         this.scrollToBottom();
       }
+    }
+  }
+
+  // ====================================================================
+  // CAMADA 1: ENCONTROS & PRÁTICA (UI + CARTÃO DE MISSÃO + MODAL)
+  // ====================================================================
+
+  public updateActivities(activities: Activity[], _myUid?: string): void {
+    this.activities = Array.isArray(activities) ? [...activities] : [];
+    this.datingPanel?.updateActivities(this.activities);
+    this.renderChatMissionCard();
+    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+      const myUid = this.currentSession?.userId || '';
+      const isSelf = Boolean(myUid && this.activeProfileTarget.uid === myUid);
+      const isLegacyTarget = isProtectedLegacyUid(this.activeProfileTarget.uid);
+      this.renderProfileActivitySection(this.activeProfileTarget, isSelf, isLegacyTarget);
+    }
+  }
+
+  private formatActivityTypeLabel(type: ActivityType): string {
+    switch (type) {
+      case 'coffee':
+        return t('activities.typeCoffee');
+      case 'walk':
+        return t('activities.typeWalk');
+      case 'culture':
+        return t('activities.typeCulture');
+      case 'debate':
+        return t('activities.typeDebate');
+      case 'interest':
+      default:
+        return t('activities.typeInterest');
+    }
+  }
+
+  private formatActivityStatusLabel(status: Activity['status']): string {
+    switch (status) {
+      case 'open':
+        return t('activities.statusOpen');
+      case 'modified':
+        return t('activities.statusModified');
+      case 'confirmed':
+        return t('activities.statusConfirmed');
+      case 'completed':
+        return t('activities.statusCompleted');
+      case 'cancelled':
+      default:
+        return t('activities.statusCancelled');
+    }
+  }
+
+  private toDatetimeLocalInputValue(ms: number): string {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  private buildActivityProposalModal(): void {
+    this.activityModalEl = document.createElement('div');
+    this.activityModalEl.id = 'ttm-activity-modal';
+    this.activityModalEl.className = 'ttm-modal-backdrop';
+    this.activityModalEl.setAttribute('role', 'dialog');
+    this.activityModalEl.setAttribute('aria-modal', 'true');
+    this.activityModalEl.style.display = 'none';
+    this.activityModalEl.addEventListener('click', (e) => {
+      if (e.target === this.activityModalEl) {
+        this.closeActivityProposalModal();
+      }
+    });
+
+    const box = document.createElement('div');
+    box.className = 'ttm-modal-box ttm-activity-modal';
+
+    this.activityModalTitleEl = document.createElement('h2');
+    this.activityModalTitleEl.className = 'ttm-modal-title';
+    this.activityModalTitleEl.textContent = t('activities.proposeTitle');
+
+    this.activityModalFormEl = document.createElement('form');
+    this.activityModalFormEl.className = 'ttm-form ttm-activity-form';
+
+    const typeLabel = document.createElement('label');
+    typeLabel.className = 'ttm-field-label';
+    typeLabel.textContent = t('activities.typeLabel');
+    this.activityTypeSelectEl = document.createElement('select');
+    this.activityTypeSelectEl.className = 'ttm-input ttm-input-left';
+    const typeOptions: Array<{ value: ActivityType; key: TranslationKey }> = [
+      { value: 'coffee', key: 'activities.typeCoffee' },
+      { value: 'walk', key: 'activities.typeWalk' },
+      { value: 'culture', key: 'activities.typeCulture' },
+      { value: 'debate', key: 'activities.typeDebate' },
+      { value: 'interest', key: 'activities.typeInterest' },
+    ];
+    typeOptions.forEach((opt) => {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = t(opt.key);
+      this.activityTypeSelectEl.appendChild(o);
+    });
+
+    const descHead = document.createElement('div');
+    descHead.className = 'ttm-activity-label-row';
+    const descLabel = document.createElement('label');
+    descLabel.className = 'ttm-field-label';
+    descLabel.textContent = t('activities.descLabel');
+    this.activityDescCountEl = document.createElement('span');
+    this.activityDescCountEl.className = 'ttm-char-count';
+    this.activityDescCountEl.textContent = `0/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
+    descHead.appendChild(descLabel);
+    descHead.appendChild(this.activityDescCountEl);
+
+    this.activityDescInputEl = document.createElement('input');
+    this.activityDescInputEl.type = 'text';
+    this.activityDescInputEl.className = 'ttm-input ttm-input-left';
+    this.activityDescInputEl.maxLength = ACTIVITY_DESCRIPTION_MAX_LENGTH;
+    this.activityDescInputEl.placeholder = t('activities.descPlaceholder');
+    this.activityDescInputEl.required = true;
+    this.activityDescInputEl.addEventListener('input', () => {
+      this.activityDescCountEl.textContent = `${this.activityDescInputEl.value.length}/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
+    });
+
+    const locRow = document.createElement('div');
+    locRow.className = 'ttm-activity-grid-2';
+
+    const cityWrap = document.createElement('div');
+    cityWrap.className = 'ttm-activity-field';
+    const cityLabel = document.createElement('label');
+    cityLabel.className = 'ttm-field-label';
+    cityLabel.textContent = t('activities.cityLabel');
+    this.activityCityInputEl = document.createElement('input');
+    this.activityCityInputEl.type = 'text';
+    this.activityCityInputEl.className = 'ttm-input ttm-input-left';
+    this.activityCityInputEl.maxLength = ACTIVITY_CITY_MAX_LENGTH;
+    this.activityCityInputEl.placeholder = t('activities.cityPlaceholder');
+    this.activityCityInputEl.required = true;
+    cityWrap.appendChild(cityLabel);
+    cityWrap.appendChild(this.activityCityInputEl);
+
+    const spotWrap = document.createElement('div');
+    spotWrap.className = 'ttm-activity-field';
+    const spotLabel = document.createElement('label');
+    spotLabel.className = 'ttm-field-label';
+    spotLabel.textContent = t('activities.spotLabel');
+    this.activitySpotInputEl = document.createElement('input');
+    this.activitySpotInputEl.type = 'text';
+    this.activitySpotInputEl.className = 'ttm-input ttm-input-left';
+    this.activitySpotInputEl.maxLength = ACTIVITY_SPOT_MAX_LENGTH;
+    this.activitySpotInputEl.placeholder = t('activities.spotPlaceholder');
+    this.activitySpotInputEl.required = true;
+    spotWrap.appendChild(spotLabel);
+    spotWrap.appendChild(this.activitySpotInputEl);
+
+    locRow.appendChild(cityWrap);
+    locRow.appendChild(spotWrap);
+
+    const timeRow = document.createElement('div');
+    timeRow.className = 'ttm-activity-grid-2';
+
+    const schedWrap = document.createElement('div');
+    schedWrap.className = 'ttm-activity-field';
+    const schedLabel = document.createElement('label');
+    schedLabel.className = 'ttm-field-label';
+    schedLabel.textContent = t('activities.scheduledAtLabel');
+    this.activityScheduledInputEl = document.createElement('input');
+    this.activityScheduledInputEl.type = 'datetime-local';
+    this.activityScheduledInputEl.className = 'ttm-input ttm-input-left';
+    this.activityScheduledInputEl.required = true;
+    schedWrap.appendChild(schedLabel);
+    schedWrap.appendChild(this.activityScheduledInputEl);
+
+    const expWrap = document.createElement('div');
+    expWrap.className = 'ttm-activity-field';
+    const expLabel = document.createElement('label');
+    expLabel.className = 'ttm-field-label';
+    expLabel.textContent = t('activities.expiresLabel');
+    this.activityExpirySelectEl = document.createElement('select');
+    this.activityExpirySelectEl.className = 'ttm-input ttm-input-left';
+    const expOpts: Array<{ value: ActivityExpiryPreset; key: TranslationKey }> = [
+      { value: 'today', key: 'activities.expiryToday' },
+      { value: 'tomorrow', key: 'activities.expiryTomorrow' },
+      { value: 'weekend', key: 'activities.expiryWeekend' },
+      { value: 'custom', key: 'activities.expiryCustom' },
+    ];
+    expOpts.forEach((opt) => {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = t(opt.key);
+      this.activityExpirySelectEl.appendChild(o);
+    });
+    this.activityExpirySelectEl.addEventListener('change', () => {
+      this.activityCustomExpiryWrapEl.style.display =
+        this.activityExpirySelectEl.value === 'custom' ? 'flex' : 'none';
+    });
+    expWrap.appendChild(expLabel);
+    expWrap.appendChild(this.activityExpirySelectEl);
+
+    timeRow.appendChild(schedWrap);
+    timeRow.appendChild(expWrap);
+
+    this.activityCustomExpiryWrapEl = document.createElement('div');
+    this.activityCustomExpiryWrapEl.className = 'ttm-activity-field';
+    this.activityCustomExpiryWrapEl.style.display = 'none';
+    const customLabel = document.createElement('label');
+    customLabel.className = 'ttm-field-label';
+    customLabel.textContent = t('activities.customExpiryLabel');
+    this.activityCustomExpiryInputEl = document.createElement('input');
+    this.activityCustomExpiryInputEl.type = 'datetime-local';
+    this.activityCustomExpiryInputEl.className = 'ttm-input ttm-input-left';
+    this.activityCustomExpiryWrapEl.appendChild(customLabel);
+    this.activityCustomExpiryWrapEl.appendChild(this.activityCustomExpiryInputEl);
+
+    const privacyHint = document.createElement('div');
+    privacyHint.className = 'ttm-field-hint';
+    privacyHint.textContent = t('activities.noGpsHint');
+
+    this.activityModalErrorEl = document.createElement('div');
+    this.activityModalErrorEl.className = 'ttm-error';
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'ttm-modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ttm-btn ttm-btn-secondary';
+    cancelBtn.textContent = t('common.cancel');
+    cancelBtn.addEventListener('click', () => {
+      this.closeActivityProposalModal();
+    });
+
+    this.activityModalSubmitBtnEl = document.createElement('button');
+    this.activityModalSubmitBtnEl.type = 'submit';
+    this.activityModalSubmitBtnEl.className = 'ttm-btn ttm-btn-primary';
+    this.activityModalSubmitBtnEl.textContent = t('activities.submitProposalBtn');
+
+    btnRow.appendChild(cancelBtn);
+    btnRow.appendChild(this.activityModalSubmitBtnEl);
+
+    this.activityModalFormEl.appendChild(typeLabel);
+    this.activityModalFormEl.appendChild(this.activityTypeSelectEl);
+    this.activityModalFormEl.appendChild(descHead);
+    this.activityModalFormEl.appendChild(this.activityDescInputEl);
+    this.activityModalFormEl.appendChild(locRow);
+    this.activityModalFormEl.appendChild(timeRow);
+    this.activityModalFormEl.appendChild(this.activityCustomExpiryWrapEl);
+    this.activityModalFormEl.appendChild(privacyHint);
+    this.activityModalFormEl.appendChild(this.activityModalErrorEl);
+    this.activityModalFormEl.appendChild(btnRow);
+
+    this.activityModalFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await this.handleActivityModalSubmit();
+    });
+
+    box.appendChild(this.activityModalTitleEl);
+    box.appendChild(this.activityModalFormEl);
+    this.activityModalEl.appendChild(box);
+  }
+
+  public openActivityProposalModal(opts: {
+    mode: 'create' | 'edit';
+    activity?: Activity;
+    peerUid?: string;
+    conversationId?: string | null;
+    matchId?: string | null;
+    defaultCity?: string;
+  }): void {
+    if (!this.activityModalEl) return;
+    this.activityModalState = opts;
+    this.activityModalErrorEl.textContent = '';
+
+    const defaultSchedMs = Date.now() + 2 * 60 * 60_000;
+    const defaultCustomExpMs = Date.now() + 48 * 60 * 60_000;
+
+    if (opts.mode === 'edit' && opts.activity) {
+      const act = opts.activity;
+      this.activityModalTitleEl.textContent = t('activities.editTitle');
+      this.activityModalSubmitBtnEl.textContent = t('activities.saveEditBtn');
+      this.activityTypeSelectEl.value = act.type;
+      this.activityDescInputEl.value = act.description;
+      this.activityCityInputEl.value = act.location.city;
+      this.activitySpotInputEl.value = act.location.publicSpot;
+      const schedMs = Math.max(Date.now() + 15 * 60_000, toActivityMillis(act.scheduledAt) || defaultSchedMs);
+      this.activityScheduledInputEl.value = this.toDatetimeLocalInputValue(schedMs);
+      this.activityExpirySelectEl.value = 'tomorrow';
+      this.activityCustomExpiryInputEl.value = this.toDatetimeLocalInputValue(
+        Math.max(defaultCustomExpMs, toActivityMillis(act.expiresAt) || defaultCustomExpMs)
+      );
+      this.activityCustomExpiryWrapEl.style.display = 'none';
+    } else {
+      this.activityModalTitleEl.textContent = t('activities.proposeTitle');
+      this.activityModalSubmitBtnEl.textContent = t('activities.submitProposalBtn');
+      this.activityTypeSelectEl.value = 'coffee';
+      this.activityDescInputEl.value = '';
+      this.activityCityInputEl.value = opts.defaultCity || '';
+      this.activitySpotInputEl.value = '';
+      this.activityScheduledInputEl.value = this.toDatetimeLocalInputValue(defaultSchedMs);
+      this.activityExpirySelectEl.value = 'tomorrow';
+      this.activityCustomExpiryInputEl.value = this.toDatetimeLocalInputValue(defaultCustomExpMs);
+      this.activityCustomExpiryWrapEl.style.display = 'none';
+    }
+
+    this.activityDescCountEl.textContent = `${this.activityDescInputEl.value.length}/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
+    this.activityModalSubmitBtnEl.disabled = false;
+    this.activityModalEl.style.display = 'flex';
+  }
+
+  public closeActivityProposalModal(): void {
+    this.activityModalState = null;
+    if (this.activityModalEl) {
+      this.activityModalEl.style.display = 'none';
+    }
+  }
+
+  private async handleActivityModalSubmit(): Promise<void> {
+    const state = this.activityModalState;
+    if (!state) return;
+
+    this.activityModalErrorEl.textContent = '';
+    const type = (this.activityTypeSelectEl.value as ActivityType) || 'coffee';
+    const description = this.activityDescInputEl.value.trim();
+    const city = this.activityCityInputEl.value.trim();
+    const publicSpot = this.activitySpotInputEl.value.trim();
+    const scheduledAtMs = new Date(this.activityScheduledInputEl.value).getTime();
+    const expiryPreset = (this.activityExpirySelectEl.value as ActivityExpiryPreset) || 'tomorrow';
+    const customExpiresAtMs =
+      expiryPreset === 'custom'
+        ? new Date(this.activityCustomExpiryInputEl.value).getTime()
+        : undefined;
+
+    if (!description || !city || !publicSpot) {
+      this.activityModalErrorEl.textContent = t('activities.errMissingFields');
+      return;
+    }
+    if (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= Date.now() + 60_000) {
+      this.activityModalErrorEl.textContent = t('activities.errInvalidScheduled');
+      return;
+    }
+    if (expiryPreset === 'custom' && (!customExpiresAtMs || customExpiresAtMs <= Date.now())) {
+      this.activityModalErrorEl.textContent = t('activities.errInvalidExpiry');
+      return;
+    }
+
+    this.activityModalSubmitBtnEl.disabled = true;
+    try {
+      if (state.mode === 'edit' && state.activity) {
+        if (!this.events.onProposeActivityAlternative) return;
+        await this.events.onProposeActivityAlternative(state.activity.activityId, {
+          type,
+          description,
+          city,
+          publicSpot,
+          scheduledAtMs,
+          expiryPreset,
+          customExpiresAtMs,
+        });
+        this.closeActivityProposalModal();
+        this.showTemporaryNotice(t('activities.editedNotice'));
+      } else {
+        if (!this.events.onCreateActivityProposal) return;
+        await this.events.onCreateActivityProposal({
+          peerUid: state.peerUid,
+          type,
+          description,
+          city,
+          publicSpot,
+          scheduledAtMs,
+          expiryPreset,
+          customExpiresAtMs,
+          conversationId: state.conversationId,
+          matchId: state.matchId,
+        });
+        this.closeActivityProposalModal();
+        this.showTemporaryNotice(t('activities.createdNotice'));
+      }
+    } catch (err) {
+      this.activityModalErrorEl.textContent = this.extractReadableError(err);
+      this.activityModalSubmitBtnEl.disabled = false;
+    }
+  }
+
+  private renderProfileActivitySection(
+    target: ExplorableProfileTarget,
+    isSelf: boolean,
+    isLegacyTarget: boolean
+  ): void {
+    if (!this.profileActivityBoxEl) return;
+    const myUid = this.currentSession?.userId || '';
+    if (isSelf || isLegacyTarget || !myUid || !this.currentSession?.talk2tmId) {
+      this.profileActivityBoxEl.style.display = 'none';
+      this.profileActivityBoxEl.innerHTML = '';
+      return;
+    }
+
+    const rel = this.getDirectoryPeerRelation(target.uid);
+    const activeMatch = this.findActiveMatchForPeer(target.uid);
+    const connectedConvId =
+      rel.conversation?.conversationId || activeMatch?.conversationId || target.conversationId || null;
+    const isConnected =
+      rel.status === 'connected' ||
+      Boolean(activeMatch) ||
+      (target.source === 'chat' && Boolean(connectedConvId));
+
+    const existing = findActiveActivityWithPeer(this.activities, myUid, target.uid, Date.now());
+    this.profileActivityBoxEl.innerHTML = '';
+
+    const title = document.createElement('div');
+    title.className = 'ttm-public-profile-note-label';
+    title.textContent = t('activities.sectionHeading');
+    this.profileActivityBoxEl.appendChild(title);
+
+    if (existing) {
+      const card = document.createElement('div');
+      card.className = 'ttm-profile-activity-preview';
+
+      const head = document.createElement('div');
+      head.className = 'ttm-profile-activity-head';
+      const typeChip = document.createElement('span');
+      typeChip.className = 'ttm-mission-type-chip';
+      typeChip.textContent = this.formatActivityTypeLabel(existing.type);
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `ttm-mission-status-badge is-${existing.status}`;
+      statusBadge.textContent = this.formatActivityStatusLabel(existing.status);
+      head.appendChild(typeChip);
+      head.appendChild(statusBadge);
+
+      const desc = document.createElement('div');
+      desc.className = 'ttm-profile-activity-desc';
+      desc.textContent = existing.description;
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-profile-activity-meta';
+      meta.textContent = `${existing.location.publicSpot}, ${existing.location.city} · ${formatFullDateTime(existing.scheduledAt)}`;
+
+      const actions = document.createElement('div');
+      actions.className = 'ttm-profile-activity-actions';
+
+      const needsConfirm =
+        (existing.status === 'open' || existing.status === 'modified') &&
+        existing.confirmations[myUid] !== 'accepted' &&
+        Boolean(this.events.onConfirmActivityProposal);
+
+      if (needsConfirm) {
+        const acceptBtn = document.createElement('button');
+        acceptBtn.type = 'button';
+        acceptBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+        acceptBtn.textContent = t('activities.acceptBtn');
+        acceptBtn.addEventListener('click', async () => {
+          acceptBtn.disabled = true;
+          try {
+            await this.events.onConfirmActivityProposal!(existing.activityId, 'accepted');
+            this.showTemporaryNotice(t('activities.confirmedNotice'));
+          } catch (err) {
+            acceptBtn.disabled = false;
+            this.showTemporaryNotice(this.extractReadableError(err));
+          }
+        });
+        actions.appendChild(acceptBtn);
+      }
+
+      if (existing.status === 'open' || existing.status === 'modified' || existing.status === 'confirmed') {
+        const altBtn = document.createElement('button');
+        altBtn.type = 'button';
+        altBtn.className = 'ttm-btn-mini';
+        altBtn.textContent = t('activities.proposeAlternativeBtn');
+        altBtn.addEventListener('click', () => {
+          this.closePublicProfileModal();
+          this.openActivityProposalModal({ mode: 'edit', activity: existing });
+        });
+        actions.appendChild(altBtn);
+      }
+
+      card.appendChild(head);
+      card.appendChild(desc);
+      card.appendChild(meta);
+      if (actions.childElementCount > 0) {
+        card.appendChild(actions);
+      }
+      this.profileActivityBoxEl.appendChild(card);
+      this.profileActivityBoxEl.style.display = 'flex';
+      return;
+    }
+
+    if (isConnected) {
+      const proposeBtn = document.createElement('button');
+      proposeBtn.type = 'button';
+      proposeBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+      proposeBtn.textContent = t('activities.proposeTitle');
+      proposeBtn.addEventListener('click', () => {
+        this.closePublicProfileModal();
+        this.openActivityProposalModal({
+          mode: 'create',
+          peerUid: target.uid,
+          conversationId: connectedConvId,
+          matchId: activeMatch?.matchId || target.matchId || null,
+          defaultCity: target.city || '',
+        });
+      });
+      this.profileActivityBoxEl.appendChild(proposeBtn);
+      this.profileActivityBoxEl.style.display = 'flex';
+      return;
+    }
+
+    if (target.source === 'dating' && this.events.onLikeDatingCandidate) {
+      const row = document.createElement('div');
+      row.className = 'ttm-profile-activity-actions';
+
+      const interestBtn = document.createElement('button');
+      interestBtn.type = 'button';
+      interestBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+      interestBtn.textContent = t('activities.interestBtn');
+      interestBtn.addEventListener('click', async () => {
+        interestBtn.disabled = true;
+        try {
+          const candidateProxy: DatingProfile = {
+            uid: target.uid,
+            talk2tmId: target.talk2tmId || '',
+            displayName: target.displayName,
+            age: target.age || 18,
+            gender: target.gender || 'non_binary',
+            seeking: 'all',
+            countryCode: target.countryCode || '',
+            city: target.city || '',
+            cityKey: (target.city || '').toLowerCase(),
+            bio: target.bio || '',
+            intent: target.intent || 'meet_people',
+            adultConfirmed: true,
+            termsAcceptedAt: '',
+            termsVersion: 'v1',
+            discoverable: true,
+            paused: false,
+            suspended: false,
+            createdAt: '',
+            updatedAt: '',
+          };
+          const likeRes = await this.events.onLikeDatingCandidate!(candidateProxy);
+          this.closePublicProfileModal();
+          if (likeRes.matched && likeRes.match) {
+            this.openActivityProposalModal({
+              mode: 'create',
+              peerUid: target.uid,
+              conversationId: likeRes.match.conversationId,
+              matchId: likeRes.match.matchId,
+              defaultCity: target.city || '',
+            });
+          } else {
+            this.showTemporaryNotice(t('activities.interestSentNotice'));
+          }
+        } catch (err) {
+          interestBtn.disabled = false;
+          this.showTemporaryNotice(this.extractReadableError(err));
+        }
+      });
+
+      row.appendChild(interestBtn);
+      this.profileActivityBoxEl.appendChild(row);
+      this.profileActivityBoxEl.style.display = 'flex';
+      return;
+    }
+
+    this.profileActivityBoxEl.style.display = 'none';
+  }
+
+  private renderChatMissionCard(): void {
+    if (!this.chatMissionCardEl) return;
+    const myUid = this.currentSession?.userId || '';
+    const convId = this.currentSession?.conversationId || '';
+    if (!myUid || !convId || !this.currentSession?.talk2tmId || this.isChatBlocked) {
+      this.chatMissionCardEl.style.display = 'none';
+      this.chatMissionCardEl.innerHTML = '';
+      return;
+    }
+
+    const act = findActiveActivityForConversation(
+      this.activities,
+      myUid,
+      convId,
+      this.currentChatPartnerUid || undefined,
+      Date.now()
+    );
+    if (!act) {
+      this.chatMissionCardEl.style.display = 'none';
+      this.chatMissionCardEl.innerHTML = '';
+      return;
+    }
+
+    this.chatMissionCardEl.innerHTML = '';
+    this.chatMissionCardEl.style.display = 'flex';
+
+    // Header: type + status + confirmations progress
+    const header = document.createElement('div');
+    header.className = 'ttm-mission-header';
+
+    const leftTags = document.createElement('div');
+    leftTags.className = 'ttm-mission-tags';
+
+    const typeChip = document.createElement('span');
+    typeChip.className = 'ttm-mission-type-chip';
+    typeChip.textContent = this.formatActivityTypeLabel(act.type);
+
+    const statusBadge = document.createElement('span');
+    statusBadge.className = `ttm-mission-status-badge is-${act.status}`;
+    statusBadge.textContent = this.formatActivityStatusLabel(act.status);
+
+    leftTags.appendChild(typeChip);
+    leftTags.appendChild(statusBadge);
+
+    const acceptedCount = act.participantIds.filter((u) => act.confirmations[u] === 'accepted').length;
+    const countChip = document.createElement('span');
+    countChip.className = 'ttm-mission-confirm-count';
+    countChip.textContent = t('activities.confirmationsCount', {
+      accepted: acceptedCount,
+      total: act.participantIds.length,
+    });
+
+    header.appendChild(leftTags);
+    header.appendChild(countChip);
+
+    // Body: description + publicSpot/city + scheduledAt
+    const descEl = document.createElement('div');
+    descEl.className = 'ttm-mission-desc';
+    descEl.textContent = act.description;
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'ttm-mission-meta';
+    metaEl.textContent = `${act.location.publicSpot}, ${act.location.city} · ${formatFullDateTime(act.scheduledAt)}`;
+
+    this.chatMissionCardEl.appendChild(header);
+    this.chatMissionCardEl.appendChild(descEl);
+    this.chatMissionCardEl.appendChild(metaEl);
+
+    // Actions row
+    if (act.status === 'open' || act.status === 'modified' || act.status === 'confirmed') {
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'ttm-mission-actions';
+
+      const myConf = act.confirmations[myUid];
+      if ((act.status === 'open' || act.status === 'modified') && myConf !== 'accepted') {
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+        confirmBtn.textContent = t('activities.confirmBtn');
+        confirmBtn.addEventListener('click', async () => {
+          confirmBtn.disabled = true;
+          try {
+            await this.events.onConfirmActivityProposal?.(act.activityId, 'accepted');
+            this.showTemporaryNotice(t('activities.confirmedNotice'));
+          } catch (err) {
+            confirmBtn.disabled = false;
+            this.showTemporaryNotice(this.extractReadableError(err));
+          }
+        });
+        actionsRow.appendChild(confirmBtn);
+      }
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'ttm-btn-mini';
+      editBtn.textContent = t('activities.proposeEditBtn');
+      editBtn.addEventListener('click', () => {
+        this.openActivityProposalModal({ mode: 'edit', activity: act });
+      });
+      actionsRow.appendChild(editBtn);
+
+      const isCancelConfirm = this.pendingCancelActivityId === act.activityId;
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = isCancelConfirm
+        ? 'ttm-btn-mini ttm-btn-mini-danger is-confirming'
+        : 'ttm-btn-mini ttm-btn-mini-danger';
+      cancelBtn.textContent = isCancelConfirm
+        ? t('activities.cancelConfirmBtn')
+        : t('activities.cancelBtn');
+      cancelBtn.addEventListener('click', async () => {
+        if (this.pendingCancelActivityId !== act.activityId) {
+          this.pendingCancelActivityId = act.activityId;
+          if (this.pendingCancelActivityTimerId) clearTimeout(this.pendingCancelActivityTimerId);
+          this.pendingCancelActivityTimerId = setTimeout(() => {
+            if (this.pendingCancelActivityId === act.activityId) {
+              this.pendingCancelActivityId = null;
+              this.renderChatMissionCard();
+            }
+          }, 4000);
+          this.renderChatMissionCard();
+          return;
+        }
+        if (this.pendingCancelActivityTimerId) {
+          clearTimeout(this.pendingCancelActivityTimerId);
+          this.pendingCancelActivityTimerId = null;
+        }
+        this.pendingCancelActivityId = null;
+        cancelBtn.disabled = true;
+        try {
+          await this.events.onCancelActivityProposal?.(act.activityId);
+          this.showTemporaryNotice(t('activities.cancelledNotice'));
+        } catch (err) {
+          cancelBtn.disabled = false;
+          this.showTemporaryNotice(this.extractReadableError(err));
+        }
+      });
+      actionsRow.appendChild(cancelBtn);
+
+      this.chatMissionCardEl.appendChild(actionsRow);
+    }
+
+    // Check-in presencial (apenas quando status == 'confirmed')
+    if (act.status === 'confirmed') {
+      const checkInRow = document.createElement('div');
+      checkInRow.className = 'ttm-mission-checkin-row';
+
+      if (act.creatorId === myUid) {
+        const localCode = getLocalActivityCheckInCode(myUid, act.activityId);
+        const peerVerified = act.checkIn.verifiedBy.some((u) => u !== myUid);
+
+        const codeInfo = document.createElement('div');
+        codeInfo.className = 'ttm-mission-checkin-creator';
+
+        const codeLabel = document.createElement('span');
+        codeLabel.className = 'ttm-mission-checkin-label';
+        codeLabel.textContent = localCode
+          ? t('activities.creatorCodeLabel', { code: formatActivityCodeForDisplay(localCode) })
+          : t('activities.creatorCodeMissing');
+
+        codeInfo.appendChild(codeLabel);
+
+        if (localCode) {
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'ttm-btn-mini';
+          copyBtn.textContent = t('activities.copyCodeBtn');
+          copyBtn.addEventListener('click', () => {
+            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+              void navigator.clipboard.writeText(localCode).then(() => {
+                this.showTemporaryNotice(t('activities.codeCopiedNotice'));
+              }).catch(() => {});
+            }
+          });
+          codeInfo.appendChild(copyBtn);
+        }
+
+        const statusNote = document.createElement('span');
+        statusNote.className = peerVerified
+          ? 'ttm-mission-verified-tag is-verified'
+          : 'ttm-mission-verified-tag';
+        statusNote.textContent = peerVerified
+          ? t('activities.peerCheckedInLabel')
+          : t('activities.awaitingPeerCheckInLabel');
+
+        checkInRow.appendChild(codeInfo);
+        checkInRow.appendChild(statusNote);
+      } else {
+        const amVerified = act.checkIn.verifiedBy.includes(myUid);
+        if (amVerified) {
+          const doneTag = document.createElement('div');
+          doneTag.className = 'ttm-mission-verified-tag is-verified';
+          doneTag.textContent = t('activities.selfCheckedInLabel');
+          checkInRow.appendChild(doneTag);
+        } else {
+          const inputWrap = document.createElement('div');
+          inputWrap.className = 'ttm-mission-checkin-form';
+          const codeInput = document.createElement('input');
+          codeInput.type = 'text';
+          codeInput.className = 'ttm-input ttm-input-left ttm-mission-code-input';
+          codeInput.placeholder = t('activities.enterCodePlaceholder');
+          codeInput.maxLength = 20;
+          codeInput.autocomplete = 'off';
+
+          const verifyBtn = document.createElement('button');
+          verifyBtn.type = 'button';
+          verifyBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+          verifyBtn.textContent = t('activities.verifyCheckInBtn');
+
+          const errEl = document.createElement('div');
+          errEl.className = 'ttm-mission-checkin-err';
+
+          verifyBtn.addEventListener('click', async () => {
+            errEl.textContent = '';
+            const raw = codeInput.value.trim();
+            if (!raw) {
+              errEl.textContent = t('activities.errInvalidCheckInCode');
+              return;
+            }
+            verifyBtn.disabled = true;
+            try {
+              await this.events.onVerifyActivityCheckIn?.(act.activityId, raw);
+              this.showTemporaryNotice(t('activities.checkInVerifiedNotice'));
+            } catch (err) {
+              verifyBtn.disabled = false;
+              const msg = err instanceof Error ? err.message : '';
+              if (msg.startsWith('activity/checkin-cooldown:')) {
+                const secs = msg.split(':')[1] || '60';
+                errEl.textContent = t('activities.errCheckInCooldown', { seconds: secs });
+              } else if (msg === 'activity/checkin-invalid-code') {
+                errEl.textContent = t('activities.errInvalidCheckInCode');
+              } else {
+                errEl.textContent = this.extractReadableError(err);
+              }
+            }
+          });
+
+          inputWrap.appendChild(codeInput);
+          inputWrap.appendChild(verifyBtn);
+          checkInRow.appendChild(inputWrap);
+          checkInRow.appendChild(errEl);
+        }
+      }
+
+      this.chatMissionCardEl.appendChild(checkInRow);
+    }
+
+    // Feedback privado pós-encontro (`now >= scheduledAt`)
+    if (isActivityFeedbackPendingForUser(act, myUid, Date.now())) {
+      const fbRow = document.createElement('div');
+      fbRow.className = 'ttm-mission-feedback-row';
+
+      const fbTitle = document.createElement('div');
+      fbTitle.className = 'ttm-mission-feedback-title';
+      fbTitle.textContent = t('activities.feedbackPrompt');
+
+      const fbChecks = document.createElement('div');
+      fbChecks.className = 'ttm-mission-feedback-checks';
+
+      const attendedLabel = document.createElement('label');
+      attendedLabel.className = 'ttm-mission-fb-toggle';
+      const attendedCheck = document.createElement('input');
+      attendedCheck.type = 'checkbox';
+      attendedCheck.checked = true;
+      const attendedText = document.createElement('span');
+      attendedText.textContent = t('activities.feedbackAttended');
+      attendedLabel.appendChild(attendedCheck);
+      attendedLabel.appendChild(attendedText);
+
+      const alignedLabel = document.createElement('label');
+      alignedLabel.className = 'ttm-mission-fb-toggle';
+      const alignedCheck = document.createElement('input');
+      alignedCheck.type = 'checkbox';
+      alignedCheck.checked = true;
+      const alignedText = document.createElement('span');
+      alignedText.textContent = t('activities.feedbackAligned');
+      alignedLabel.appendChild(alignedCheck);
+      alignedLabel.appendChild(alignedText);
+
+      const saveFbBtn = document.createElement('button');
+      saveFbBtn.type = 'button';
+      saveFbBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+      saveFbBtn.textContent = t('activities.feedbackSaveBtn');
+      saveFbBtn.addEventListener('click', async () => {
+        saveFbBtn.disabled = true;
+        try {
+          await this.events.onSubmitActivityPrivateFeedback?.(act.activityId, {
+            attended: attendedCheck.checked,
+            aligned: alignedCheck.checked,
+          });
+          this.showTemporaryNotice(t('activities.feedbackSavedNotice'));
+          this.renderChatMissionCard();
+        } catch (err) {
+          saveFbBtn.disabled = false;
+          this.showTemporaryNotice(this.extractReadableError(err));
+        }
+      });
+
+      fbChecks.appendChild(attendedLabel);
+      fbChecks.appendChild(alignedLabel);
+      fbChecks.appendChild(saveFbBtn);
+
+      fbRow.appendChild(fbTitle);
+      fbRow.appendChild(fbChecks);
+      this.chatMissionCardEl.appendChild(fbRow);
     }
   }
 }

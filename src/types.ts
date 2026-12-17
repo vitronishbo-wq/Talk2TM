@@ -565,3 +565,67 @@ export interface ExplorableProfileTarget {
   datingLoaded?: boolean;
   publicLoaded?: boolean;
 }
+
+/**
+ * ====================================================================
+ * CAMADA 1: ENCONTROS & PRÁTICA (MODELO DE DADOS ISOLADO)
+ * ====================================================================
+ */
+
+export type ActivityType = 'coffee' | 'walk' | 'culture' | 'debate' | 'interest';
+
+export type ActivityStatus = 'open' | 'modified' | 'confirmed' | 'cancelled' | 'completed';
+
+export type ActivityConfirmationState = 'pending' | 'accepted' | 'declined';
+
+export type ActivityExpiryPreset = 'today' | 'tomorrow' | 'weekend' | 'custom';
+
+export interface ActivityLocation {
+  city: string;
+  publicSpot: string;
+}
+
+export interface ActivityCheckIn {
+  codeHash: string;
+  verifiedBy: string[];
+}
+
+export interface Activity {
+  activityId: string;
+  creatorId: string;
+  participantIds: string[];
+  type: ActivityType;
+  description: string;
+  location: ActivityLocation;
+  scheduledAt: string;
+  expiresAt: string;
+  status: ActivityStatus;
+  confirmations: Record<string, ActivityConfirmationState>;
+  checkIn: ActivityCheckIn;
+  conversationId?: string | null;
+  matchId?: string | null;
+  lastEditedByUid?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActivityPrivateFeedback {
+  attended: boolean;
+  aligned: boolean;
+  createdAt: string;
+}
+
+export interface ActivityProposalInput {
+  participantIds?: string[];
+  peerUid?: string;
+  type: ActivityType;
+  description: string;
+  city: string;
+  publicSpot: string;
+  scheduledAtMs: number;
+  expiryPreset: ActivityExpiryPreset;
+  customExpiresAtMs?: number;
+  conversationId?: string | null;
+  matchId?: string | null;
+}
+

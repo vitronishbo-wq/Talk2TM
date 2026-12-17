@@ -1,6 +1,8 @@
 import {
   bumpDatingPhotoGeneration,
   cacheCandidatePhotoUrl,
+  computeCandidateCompatibilityReason,
+  computeDatingRecentActivity,
   DATING_BIO_MAX_LENGTH,
   DATING_CITY_MAX_LENGTH,
   DATING_DAILY_DISCOVERY_LIMIT,
@@ -11,7 +13,12 @@ import {
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
+  getPassedCandidateHistoryCount,
+  inspectActiveDatingFilters,
+  loadPassedCandidatesForReview,
+  removePassedCandidateSnapshot,
   resolveInitialDiscoverMode,
+  savePassedCandidateSnapshot,
   shouldDisplayCandidatePhoto,
   validateDatingFilters,
   validateDatingProfileInput,
@@ -33,6 +40,7 @@ import {
 } from '../storage/indexeddb';
 import { t } from '../i18n';
 import {
+  Activity,
   DatingDiscoveryFilters,
   DatingDiscoveryResult,
   DatingEvaluationDecision,
@@ -46,6 +54,8 @@ import {
   PendingPhotoUploadRecord,
   UserSession,
 } from '../types';
+import { filterVisibleActivitiesForUser, toActivityMillis } from '../activities';
+import { formatFullDateTime } from '../utils/sanitize';
 import { detectSuggestedCountry, getCountryByIso, getCountryDisplayName, PHONE_COUNTRIES } from '../utils/phone';
 import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../utils/color';
 
@@ -148,6 +158,9 @@ export interface DatingPanelCallbacks {
   onDiscoverModeChange?: (mode: 'dating' | 'people') => void;
   onInspectCandidate?: (candidate: DatingProfile) => void;
   onInspectMatchPartner?: (match: DatingMatch) => void;
+  onOpenActivityChat?: (activity: Activity) => Promise<void> | void;
+  onConfirmActivity?: (activityId: string) => Promise<void>;
+  onProposeActivityForMatch?: (match: DatingMatch) => void;
 }
 
 export class DatingPanel {
@@ -169,6 +182,7 @@ export class DatingPanel {
   private showFilters = false;
   private lastError = '';
   private matches: DatingMatch[] = [];
+  private activities: Activity[] = [];
   private celebratingMatch: DatingMatch | null = null;
   private pendingUnmatchId: string | null = null;
   private pendingUnmatchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -202,6 +216,8 @@ export class DatingPanel {
   private modePeopleLabelEl!: HTMLSpanElement;
   private publicPeopleSlotEl!: HTMLElement;
 
+  private isReviewingPassed = false;
+
   // Discovery elements
   private discoveryWrapEl!: HTMLElement;
   private topBarEl!: HTMLElement;
@@ -209,6 +225,7 @@ export class DatingPanel {
   private quotaSegmentsEl!: HTMLElement;
   private quotaSegmentBars: HTMLElement[] = [];
   private quotaEl!: HTMLElement;
+  private quotaHintEl!: HTMLElement;
   private filtersToggleBtn!: HTMLButtonElement;
   private filtersToggleLabelEl!: HTMLSpanElement;
   private profileBtn!: HTMLButtonElement;
@@ -216,6 +233,9 @@ export class DatingPanel {
   private statusBannerEl!: HTMLElement;
   private statusBannerTextEl!: HTMLElement;
   private reactivateBtn!: HTMLButtonElement;
+  private reviewBannerEl!: HTMLElement;
+  private reviewBannerTextEl!: HTMLElement;
+  private reviewExitBtn!: HTMLButtonElement;
   private discoveryPhotoBannerEl!: HTMLElement;
   private discoveryPhotoBannerTextEl!: HTMLElement;
   private discoveryPhotoRetryBtn!: HTMLButtonElement;
@@ -247,6 +267,8 @@ export class DatingPanel {
   private contextDeskEl!: HTMLElement;
   private deskHeadingEl!: HTMLElement;
   private deskMetaEl!: HTMLElement;
+  private deskCompatEl!: HTMLElement;
+  private deskCompatTextEl!: HTMLElement;
   private deskBioTitleEl!: HTMLElement;
   private deskBioEl!: HTMLElement;
   private deskFilterPillEl!: HTMLElement;
@@ -263,10 +285,14 @@ export class DatingPanel {
   private candidateHeroTagEl!: HTMLElement;
   private candidateFallbackBadgeEl!: HTMLSpanElement;
   private cardShareBtnEl!: HTMLButtonElement;
+  private candidateIntentBadgeEl!: HTMLElement;
   private candidateNameAgeEl!: HTMLElement;
   private candidateNameTextEl!: HTMLSpanElement;
   private candidateLocationEl!: HTMLElement;
-  private candidateIntentEl!: HTMLElement;
+  private candidateActivitySepEl!: HTMLElement;
+  private candidateActivityEl!: HTMLElement;
+  private candidateCompatEl!: HTMLElement;
+  private candidateCompatTextEl!: HTMLElement;
   private candidateBioEl!: HTMLElement;
   private passBtn!: HTMLButtonElement;
   private likeBtn!: HTMLButtonElement;
@@ -275,10 +301,13 @@ export class DatingPanel {
   private candidateBlockBtn!: HTMLButtonElement;
 
   private emptyCardEl!: HTMLElement;
+  private emptyKickerEl!: HTMLElement;
   private emptyTitleEl!: HTMLElement;
   private emptyDescEl!: HTMLElement;
   private emptyActionsEl!: HTMLElement;
+  private widenFiltersBtn!: HTMLButtonElement;
   private openPeopleBtn!: HTMLButtonElement;
+  private reviewPassedBtn!: HTMLButtonElement;
   private refreshBtn!: HTMLButtonElement;
   private discoveryFeedbackEl!: HTMLElement;
 
@@ -286,6 +315,10 @@ export class DatingPanel {
   private matchesTitleEl!: HTMLElement;
   private matchesHintEl!: HTMLElement;
   private matchesListEl!: HTMLElement;
+  private activitiesBoxEl!: HTMLElement;
+  private activitiesHeadEl!: HTMLElement;
+  private activitiesTitleEl!: HTMLElement;
+  private activitiesListEl!: HTMLElement;
 
   // Profile / Setup elements
   private profileWrapEl!: HTMLElement;
@@ -463,6 +496,9 @@ export class DatingPanel {
     this.quotaWrapEl = document.createElement('div');
     this.quotaWrapEl.className = 'ttm-dating-quota-wrap';
 
+    const quotaTopRow = document.createElement('div');
+    quotaTopRow.className = 'ttm-dating-quota-row';
+
     this.quotaSegmentsEl = document.createElement('div');
     this.quotaSegmentsEl.className = 'ttm-dating-quota-segments';
     this.quotaSegmentsEl.setAttribute('aria-hidden', 'true');
@@ -477,8 +513,14 @@ export class DatingPanel {
     this.quotaEl = document.createElement('span');
     this.quotaEl.className = 'ttm-dating-quota';
 
-    this.quotaWrapEl.appendChild(this.quotaSegmentsEl);
-    this.quotaWrapEl.appendChild(this.quotaEl);
+    quotaTopRow.appendChild(this.quotaSegmentsEl);
+    quotaTopRow.appendChild(this.quotaEl);
+
+    this.quotaHintEl = document.createElement('div');
+    this.quotaHintEl.className = 'ttm-dating-quota-hint';
+
+    this.quotaWrapEl.appendChild(quotaTopRow);
+    this.quotaWrapEl.appendChild(this.quotaHintEl);
 
     const topActions = document.createElement('div');
     topActions.className = 'ttm-dating-top-actions';
@@ -525,6 +567,20 @@ export class DatingPanel {
     });
     this.statusBannerEl.appendChild(this.statusBannerTextEl);
     this.statusBannerEl.appendChild(this.reactivateBtn);
+
+    this.reviewBannerEl = document.createElement('div');
+    this.reviewBannerEl.className = 'ttm-dating-review-banner';
+    this.reviewBannerEl.style.display = 'none';
+    this.reviewBannerTextEl = document.createElement('div');
+    this.reviewBannerTextEl.className = 'ttm-dating-banner-text';
+    this.reviewExitBtn = document.createElement('button');
+    this.reviewExitBtn.type = 'button';
+    this.reviewExitBtn.className = 'ttm-btn-mini';
+    this.reviewExitBtn.addEventListener('click', () => {
+      void this.handleExitReviewPassed();
+    });
+    this.reviewBannerEl.appendChild(this.reviewBannerTextEl);
+    this.reviewBannerEl.appendChild(this.reviewExitBtn);
 
     this.discoveryPhotoBannerEl = document.createElement('div');
     this.discoveryPhotoBannerEl.className = 'ttm-dating-photo-banner';
@@ -767,23 +823,27 @@ export class DatingPanel {
     this.candidateNameAgeEl.appendChild(this.candidateNameTextEl);
     this.candidateNameAgeEl.appendChild(nameChevron);
 
+    this.candidateIntentBadgeEl = document.createElement('div');
+    this.candidateIntentBadgeEl.className = 'ttm-dating-intent-badge';
+
     const heroMetaRow = document.createElement('div');
     heroMetaRow.className = 'ttm-dating-hero-meta';
 
     this.candidateLocationEl = document.createElement('span');
     this.candidateLocationEl.className = 'ttm-dating-card-loc';
 
-    const metaSep = document.createElement('span');
-    metaSep.className = 'ttm-meta-sep';
-    metaSep.setAttribute('aria-hidden', 'true');
-    metaSep.textContent = '·';
+    this.candidateActivitySepEl = document.createElement('span');
+    this.candidateActivitySepEl.className = 'ttm-meta-sep';
+    this.candidateActivitySepEl.setAttribute('aria-hidden', 'true');
+    this.candidateActivitySepEl.textContent = '·';
 
-    this.candidateIntentEl = document.createElement('span');
-    this.candidateIntentEl.className = 'ttm-dating-intent-text';
+    this.candidateActivityEl = document.createElement('span');
+    this.candidateActivityEl.className = 'ttm-dating-activity-text';
 
     heroMetaRow.appendChild(this.candidateLocationEl);
-    heroMetaRow.appendChild(metaSep);
-    heroMetaRow.appendChild(this.candidateIntentEl);
+    heroMetaRow.appendChild(this.candidateActivitySepEl);
+    heroMetaRow.appendChild(this.candidateActivityEl);
+    heroScrimEl.appendChild(this.candidateIntentBadgeEl);
     heroScrimEl.appendChild(this.candidateNameAgeEl);
     heroScrimEl.appendChild(heroMetaRow);
 
@@ -800,6 +860,14 @@ export class DatingPanel {
 
     const cardBodyEl = document.createElement('div');
     cardBodyEl.className = 'ttm-dating-card-body';
+
+    this.candidateCompatEl = document.createElement('div');
+    this.candidateCompatEl.className = 'ttm-dating-compat-reason';
+    this.candidateCompatEl.innerHTML =
+      '<svg class="ttm-compat-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5s-7-4.35-7-10A4.2 4.2 0 0 1 9.2 6.3c1.25 0 2.35.6 2.8 1.5.45-.9 1.55-1.5 2.8-1.5A4.2 4.2 0 0 1 19 10.5c0 5.65-7 10-7 10z"/></svg>';
+    this.candidateCompatTextEl = document.createElement('span');
+    this.candidateCompatTextEl.className = 'ttm-dating-compat-text';
+    this.candidateCompatEl.appendChild(this.candidateCompatTextEl);
 
     this.candidateBioEl = document.createElement('p');
     this.candidateBioEl.className = 'ttm-dating-card-bio';
@@ -855,6 +923,7 @@ export class DatingPanel {
 
     cardFooter.appendChild(this.candidateSafetyRowEl);
 
+    cardBodyEl.appendChild(this.candidateCompatEl);
     cardBodyEl.appendChild(this.candidateBioEl);
     cardBodyEl.appendChild(cardActions);
     cardBodyEl.appendChild(cardFooter);
@@ -875,6 +944,14 @@ export class DatingPanel {
 
     this.deskMetaEl = document.createElement('div');
     this.deskMetaEl.className = 'ttm-dating-desk-meta';
+
+    this.deskCompatEl = document.createElement('div');
+    this.deskCompatEl.className = 'ttm-dating-compat-reason is-desk';
+    this.deskCompatEl.innerHTML =
+      '<svg class="ttm-compat-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5s-7-4.35-7-10A4.2 4.2 0 0 1 9.2 6.3c1.25 0 2.35.6 2.8 1.5.45-.9 1.55-1.5 2.8-1.5A4.2 4.2 0 0 1 19 10.5c0 5.65-7 10-7 10z"/></svg>';
+    this.deskCompatTextEl = document.createElement('span');
+    this.deskCompatTextEl.className = 'ttm-dating-compat-text';
+    this.deskCompatEl.appendChild(this.deskCompatTextEl);
 
     const deskBioSection = document.createElement('div');
     deskBioSection.className = 'ttm-dating-desk-bio-wrap';
@@ -918,6 +995,7 @@ export class DatingPanel {
 
     this.contextDeskEl.appendChild(this.deskHeadingEl);
     this.contextDeskEl.appendChild(this.deskMetaEl);
+    this.contextDeskEl.appendChild(this.deskCompatEl);
     this.contextDeskEl.appendChild(deskBioSection);
     this.contextDeskEl.appendChild(deskFilterRow);
     this.contextDeskEl.appendChild(deskActionRow);
@@ -926,29 +1004,51 @@ export class DatingPanel {
     this.stageLayoutEl.appendChild(this.stageCardEl);
     this.stageLayoutEl.appendChild(this.contextDeskEl);
 
-    // Empty / Limit / Loading Card
+    // Smart Discovery Recovery / Limit / Loading Card
     this.emptyCardEl = document.createElement('div');
-    this.emptyCardEl.className = 'ttm-connect-card ttm-dating-empty';
+    this.emptyCardEl.className = 'ttm-connect-card ttm-dating-empty ttm-dating-recovery';
+    this.emptyKickerEl = document.createElement('div');
+    this.emptyKickerEl.className = 'ttm-dating-recovery-kicker';
     this.emptyTitleEl = document.createElement('div');
     this.emptyTitleEl.className = 'ttm-dating-card-name';
     this.emptyDescEl = document.createElement('div');
     this.emptyDescEl.className = 'ttm-connect-empty';
     this.emptyActionsEl = document.createElement('div');
     this.emptyActionsEl.className = 'ttm-dating-empty-actions';
+
+    this.widenFiltersBtn = document.createElement('button');
+    this.widenFiltersBtn.type = 'button';
+    this.widenFiltersBtn.className = 'ttm-btn ttm-btn-primary';
+    this.widenFiltersBtn.addEventListener('click', () => {
+      void this.handleWidenDistanceFilters();
+    });
+
     this.openPeopleBtn = document.createElement('button');
     this.openPeopleBtn.type = 'button';
-    this.openPeopleBtn.className = 'ttm-btn ttm-btn-primary';
+    this.openPeopleBtn.className = 'ttm-btn ttm-btn-secondary';
     this.openPeopleBtn.addEventListener('click', () => {
       this.setDiscoverMode('people');
     });
+
+    this.reviewPassedBtn = document.createElement('button');
+    this.reviewPassedBtn.type = 'button';
+    this.reviewPassedBtn.className = 'ttm-btn ttm-btn-secondary';
+    this.reviewPassedBtn.addEventListener('click', () => {
+      void this.handleReviewPassedProfiles();
+    });
+
     this.refreshBtn = document.createElement('button');
     this.refreshBtn.type = 'button';
     this.refreshBtn.className = 'ttm-btn ttm-btn-secondary';
     this.refreshBtn.addEventListener('click', () => {
       void this.handleApplyFilters();
     });
+
+    this.emptyActionsEl.appendChild(this.widenFiltersBtn);
     this.emptyActionsEl.appendChild(this.openPeopleBtn);
+    this.emptyActionsEl.appendChild(this.reviewPassedBtn);
     this.emptyActionsEl.appendChild(this.refreshBtn);
+    this.emptyCardEl.appendChild(this.emptyKickerEl);
     this.emptyCardEl.appendChild(this.emptyTitleEl);
     this.emptyCardEl.appendChild(this.emptyDescEl);
     this.emptyCardEl.appendChild(this.emptyActionsEl);
@@ -965,12 +1065,27 @@ export class DatingPanel {
     this.matchesHintEl.className = 'ttm-field-hint';
     this.matchesListEl = document.createElement('div');
     this.matchesListEl.className = 'ttm-connect-list';
+
+    this.activitiesBoxEl = document.createElement('div');
+    this.activitiesBoxEl.className = 'ttm-matches-activities-section';
+    this.activitiesHeadEl = document.createElement('div');
+    this.activitiesHeadEl.className = 'ttm-matches-activities-head';
+    this.activitiesTitleEl = document.createElement('div');
+    this.activitiesTitleEl.className = 'ttm-section-head ttm-matches-activities-title';
+    this.activitiesHeadEl.appendChild(this.activitiesTitleEl);
+    this.activitiesListEl = document.createElement('div');
+    this.activitiesListEl.className = 'ttm-matches-activities-list';
+    this.activitiesBoxEl.appendChild(this.activitiesHeadEl);
+    this.activitiesBoxEl.appendChild(this.activitiesListEl);
+
     this.matchesCardEl.appendChild(this.matchesTitleEl);
     this.matchesCardEl.appendChild(this.matchesHintEl);
     this.matchesCardEl.appendChild(this.matchesListEl);
+    this.matchesCardEl.appendChild(this.activitiesBoxEl);
 
     this.discoveryWrapEl.appendChild(this.topBarEl);
     this.discoveryWrapEl.appendChild(this.statusBannerEl);
+    this.discoveryWrapEl.appendChild(this.reviewBannerEl);
     this.discoveryWrapEl.appendChild(this.discoveryPhotoBannerEl);
     this.discoveryWrapEl.appendChild(this.filtersCardEl);
     this.discoveryWrapEl.appendChild(this.matchBannerCardEl);
@@ -1438,7 +1553,9 @@ export class DatingPanel {
     this.matchesHintEl.textContent = t('dating.matchesHint');
     this.candidateReportBtn.textContent = t('dating.reportBtn');
     this.candidateBlockBtn.textContent = t('dating.blockBtn');
+    this.widenFiltersBtn.textContent = t('dating.recoveryWidenFiltersBtn');
     this.openPeopleBtn.textContent = t('dating.openPeopleBtn');
+    this.reviewExitBtn.textContent = t('dating.reviewExitBtn');
     this.refreshBtn.textContent = t('dating.refreshBtn');
     this.deskBioTitleEl.textContent = t('dating.deskDetailsTitle');
     this.deskFilterEditBtn.textContent = t('dating.deskEditFilters');
@@ -2180,6 +2297,7 @@ export class DatingPanel {
     this.currentProfile = null;
     this.currentRenderedCandidateUid = null;
     this.queue = [];
+    this.isReviewingPassed = false;
     this.usedToday = 0;
     this.remainingToday = DATING_DAILY_DISCOVERY_LIMIT;
     this.nextCursor = undefined;
@@ -2190,6 +2308,7 @@ export class DatingPanel {
     this.lastLoadSuccessUid = null;
     this.lastLoadSuccessAt = 0;
     this.matches = [];
+    this.activities = [];
     this.celebratingMatch = null;
     this.openMatchMenuId = null;
     this.pendingUnmatchId = null;
@@ -2231,6 +2350,13 @@ export class DatingPanel {
     this.profileFeedbackEl.textContent = '';
     this.profileFeedbackEl.classList.remove('is-error');
     this.render();
+  }
+
+  public updateActivities(activities: Activity[]): void {
+    this.activities = Array.isArray(activities) ? [...activities] : [];
+    if (this.subViewMode === 'matches') {
+      this.renderMatchesList();
+    }
   }
 
   public updateMatches(matches: DatingMatch[]): void {
@@ -2623,6 +2749,7 @@ export class DatingPanel {
     if (!this.callbacks.onDiscover || !this.activeUid) return;
     const targetUid = this.activeUid;
     const reqId = ++this.activeDiscoveryRequestId;
+    this.isReviewingPassed = false;
     this.currentFilters = validateDatingFilters({
       minAge: Number(this.filterMinAgeInput.value),
       maxAge: Number(this.filterMaxAgeInput.value),
@@ -2654,6 +2781,70 @@ export class DatingPanel {
         this.render();
       }
     }
+  }
+
+  private async handleWidenDistanceFilters(): Promise<void> {
+    const status = inspectActiveDatingFilters(this.currentFilters);
+    const nextFilters = { ...this.currentFilters };
+    if (status.hasLocationFilter) {
+      nextFilters.countryCode = '';
+      nextFilters.city = '';
+    } else {
+      nextFilters.minAge = DATING_MIN_AGE;
+      nextFilters.maxAge = DATING_MAX_AGE;
+      nextFilters.seeking = 'all';
+    }
+    this.currentFilters = validateDatingFilters(nextFilters);
+    this.syncFiltersToInputs();
+    this.showFilters = false;
+    this.filtersToggleBtn?.classList.remove('is-active');
+    await this.handleApplyFilters();
+  }
+
+  private getMatchedPartnerUidSet(): Set<string> {
+    const myUid = this.activeUid || '';
+    const out = new Set<string>();
+    for (const m of this.matches) {
+      if (m.participantA === myUid && m.participantB) {
+        out.add(m.participantB);
+      } else if (m.participantB === myUid && m.participantA) {
+        out.add(m.participantA);
+      }
+    }
+    return out;
+  }
+
+  private async handleReviewPassedProfiles(): Promise<void> {
+    const uid = this.activeUid;
+    if (!uid) return;
+    const matchedUids = this.getMatchedPartnerUidSet();
+    const cachedPassed = loadPassedCandidatesForReview(uid, matchedUids);
+
+    this.discoveryFeedbackEl.textContent = '';
+    this.discoveryFeedbackEl.classList.remove('is-error');
+
+    if (cachedPassed.length > 0) {
+      this.isReviewingPassed = true;
+      this.lastError = '';
+      this.queue = [...cachedPassed];
+      this.render();
+      return;
+    }
+
+    if (this.remainingToday > 0 && this.callbacks.onDiscover) {
+      this.isReviewingPassed = true;
+      await this.handleWidenDistanceFilters();
+    }
+  }
+
+  private async handleExitReviewPassed(): Promise<void> {
+    this.isReviewingPassed = false;
+    this.queue = [];
+    if (this.remainingToday > 0 && this.callbacks.onDiscover) {
+      await this.handleApplyFilters();
+      return;
+    }
+    this.render();
   }
 
   private dismissCelebrationBanner(): void {
@@ -2697,6 +2888,7 @@ export class DatingPanel {
   private async handleLikeCurrent(): Promise<void> {
     const candidate = this.queue[0];
     if (!candidate) return;
+    if (this.remainingToday <= 0) return;
     if (!this.currentProfile) {
       this.openProfileEditor({ promptMessage: t('dating.errProfileNotFound') });
       return;
@@ -2710,6 +2902,9 @@ export class DatingPanel {
 
     try {
       const res = await this.callbacks.onLike(candidate);
+      if (this.activeUid) {
+        removePassedCandidateSnapshot(this.activeUid, candidate.uid);
+      }
       this.queue.shift();
       this.usedToday = Math.min(DATING_DAILY_DISCOVERY_LIMIT, this.usedToday + 1);
       this.remainingToday = Math.max(0, DATING_DAILY_DISCOVERY_LIMIT - this.usedToday);
@@ -2725,7 +2920,12 @@ export class DatingPanel {
         this.discoveryFeedbackEl.classList.remove('is-error');
       }
 
-      if (this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
+      if (this.isReviewingPassed && this.queue.length === 0) {
+        this.isReviewingPassed = false;
+        if (!res.matched) {
+          this.discoveryFeedbackEl.textContent = t('dating.reviewDoneNotice');
+        }
+      } else if (!this.isReviewingPassed && this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
         await this.handleApplyFilters(this.nextCursor);
         return;
       }
@@ -2734,24 +2934,43 @@ export class DatingPanel {
       this.discoveryFeedbackEl.textContent = err?.message || t('app.unexpectedError');
       this.discoveryFeedbackEl.classList.add('is-error');
     } finally {
-      this.passBtn.disabled = false;
-      this.likeBtn.disabled = false;
+      this.render();
     }
   }
 
   private async handleEvaluateCurrent(decision: DatingEvaluationDecision): Promise<void> {
     const candidate = this.queue[0];
-    if (!candidate || !this.callbacks.onEvaluate) return;
+    if (!candidate) return;
+
+    if (this.isReviewingPassed && this.remainingToday <= 0) {
+      this.queue.shift();
+      if (this.queue.length === 0) {
+        this.isReviewingPassed = false;
+        this.discoveryFeedbackEl.textContent = t('dating.reviewDoneNotice');
+        this.discoveryFeedbackEl.classList.remove('is-error');
+      }
+      this.render();
+      return;
+    }
+
+    if (!this.callbacks.onEvaluate) return;
 
     this.passBtn.disabled = true;
     this.likeBtn.disabled = true;
     try {
       await this.callbacks.onEvaluate(candidate.uid, decision);
+      if (this.activeUid && (decision === 'pass' || decision === 'seen')) {
+        savePassedCandidateSnapshot(this.activeUid, candidate);
+      }
       this.queue.shift();
       this.usedToday = Math.min(DATING_DAILY_DISCOVERY_LIMIT, this.usedToday + 1);
       this.remainingToday = Math.max(0, DATING_DAILY_DISCOVERY_LIMIT - this.usedToday);
 
-      if (this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
+      if (this.isReviewingPassed && this.queue.length === 0) {
+        this.isReviewingPassed = false;
+        this.discoveryFeedbackEl.textContent = t('dating.reviewDoneNotice');
+        this.discoveryFeedbackEl.classList.remove('is-error');
+      } else if (!this.isReviewingPassed && this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
         await this.handleApplyFilters(this.nextCursor);
         return;
       }
@@ -2760,8 +2979,7 @@ export class DatingPanel {
       this.discoveryFeedbackEl.textContent = err?.message || t('app.unexpectedError');
       this.discoveryFeedbackEl.classList.add('is-error');
     } finally {
-      this.passBtn.disabled = false;
-      this.likeBtn.disabled = false;
+      this.render();
     }
   }
 
@@ -2793,10 +3011,15 @@ export class DatingPanel {
     this.likeBtn.disabled = true;
     try {
       await this.callbacks.onBlockUser(candidate.uid, candidate.displayName);
+      if (this.activeUid) {
+        removePassedCandidateSnapshot(this.activeUid, candidate.uid);
+      }
       this.queue = this.queue.filter((c) => c.uid !== candidate.uid);
       this.discoveryFeedbackEl.textContent = t('dating.blockedDoneNotice');
       this.discoveryFeedbackEl.classList.remove('is-error');
-      if (this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
+      if (this.isReviewingPassed && this.queue.length === 0) {
+        this.isReviewingPassed = false;
+      } else if (!this.isReviewingPassed && this.queue.length === 0 && this.remainingToday > 0 && this.nextCursor) {
         await this.handleApplyFilters(this.nextCursor);
         return;
       }
@@ -2806,15 +3029,87 @@ export class DatingPanel {
       this.discoveryFeedbackEl.classList.add('is-error');
     } finally {
       this.candidateBlockBtn.disabled = false;
-      this.passBtn.disabled = false;
-      this.likeBtn.disabled = false;
+      this.render();
     }
   }
 
-  private formatIntentLabel(intent: DatingIntent): string {
+  private formatIntentLabel(intent?: DatingIntent | null): string {
     if (intent === 'serious') return t('dating.intentSerious');
     if (intent === 'chat') return t('dating.intentChat');
     return t('dating.intentMeetPeople');
+  }
+
+  private formatIntentBadgeLabel(intent?: DatingIntent | null): string {
+    if (intent === 'serious') return t('dating.intentBadgeSerious');
+    if (intent === 'chat') return t('dating.intentBadgeChat');
+    return t('dating.intentBadgeMeetPeople');
+  }
+
+  private formatRecentActivityLabel(candidate: DatingProfile): string {
+    const info = computeDatingRecentActivity(candidate);
+    if (info.kind === 'recent') return t('dating.activityRecent');
+    if (info.kind === 'week') return t('dating.activityWeek');
+    if (info.kind === 'month') return t('dating.activityMonth');
+    return '';
+  }
+
+  private formatCompatibilityReason(candidate: DatingProfile): string {
+    const signal = computeCandidateCompatibilityReason({
+      candidate,
+      viewerProfile: this.currentProfile,
+      filters: this.currentFilters,
+    });
+    if (signal.kind === 'same_city_and_intent') {
+      return t('dating.compatSameCityAndIntent', { city: signal.city || '' });
+    }
+    if (signal.kind === 'shared_interest') {
+      return t('dating.compatSharedInterest', { interest: signal.sharedInterest || '' });
+    }
+    if (signal.kind === 'same_city') {
+      return t('dating.compatSameCity', { city: signal.city || '' });
+    }
+    if (signal.kind === 'same_intent') {
+      return t('dating.compatSameIntent', { intent: this.formatIntentLabel(signal.intent) });
+    }
+    if (signal.kind === 'same_country') {
+      const country = signal.countryCode ? getCountryByIso(signal.countryCode) : undefined;
+      return t('dating.compatSameCountry', {
+        country: country ? getCountryDisplayName(country) : (signal.countryCode || ''),
+      });
+    }
+    if (signal.kind === 'filter_match') {
+      return t('dating.compatFilterMatch', {
+        min: this.currentFilters.minAge,
+        max: this.currentFilters.maxAge,
+      });
+    }
+    return t('dating.compatGeneral', { intent: this.formatIntentLabel(signal.intent) });
+  }
+
+  private buildActiveFilterSummaryText(): string {
+    const parts: string[] = [];
+    const cityText = (this.currentFilters.city || '').trim();
+    const countryObj = this.currentFilters.countryCode
+      ? getCountryByIso(this.currentFilters.countryCode)
+      : undefined;
+    if (cityText && countryObj) {
+      parts.push(`${cityText}, ${getCountryDisplayName(countryObj)}`);
+    } else if (countryObj) {
+      parts.push(getCountryDisplayName(countryObj));
+    } else if (cityText) {
+      parts.push(cityText);
+    }
+    if (this.currentFilters.minAge > DATING_MIN_AGE || this.currentFilters.maxAge < DATING_MAX_AGE) {
+      parts.push(`${this.currentFilters.minAge}–${this.currentFilters.maxAge}`);
+    }
+    if (this.currentFilters.seeking !== 'all') {
+      parts.push(
+        this.currentFilters.seeking === 'women'
+          ? t('dating.seekingWomen')
+          : t('dating.seekingMen')
+      );
+    }
+    return parts.join(' · ') || t('dating.deskFilterSummaryAll');
   }
 
   private renderMatchesList(): void {
@@ -3035,11 +3330,162 @@ export class DatingPanel {
       moreWrap.appendChild(moreBtn);
       moreWrap.appendChild(menu);
 
+      if (this.callbacks.onProposeActivityForMatch) {
+        const proposeBtn = document.createElement('button');
+        proposeBtn.type = 'button';
+        proposeBtn.className = 'ttm-btn-mini ttm-match-activity-btn';
+        proposeBtn.textContent = t('activities.proposeShortBtn');
+        proposeBtn.title = t('activities.proposeTitle');
+        proposeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onProposeActivityForMatch?.(match);
+        });
+        actions.appendChild(proposeBtn);
+      }
+
       actions.appendChild(openBtn);
       actions.appendChild(moreWrap);
       item.appendChild(meta);
       item.appendChild(actions);
       this.matchesListEl.appendChild(item);
+    });
+
+    this.renderMatchesActivitiesSection(myUid);
+  }
+
+  private formatActivityTypeLabel(type: Activity['type']): string {
+    switch (type) {
+      case 'coffee':
+        return t('activities.typeCoffee');
+      case 'walk':
+        return t('activities.typeWalk');
+      case 'culture':
+        return t('activities.typeCulture');
+      case 'debate':
+        return t('activities.typeDebate');
+      case 'interest':
+      default:
+        return t('activities.typeInterest');
+    }
+  }
+
+  private formatActivityStatusLabel(status: Activity['status']): string {
+    switch (status) {
+      case 'open':
+        return t('activities.statusOpen');
+      case 'modified':
+        return t('activities.statusModified');
+      case 'confirmed':
+        return t('activities.statusConfirmed');
+      case 'completed':
+        return t('activities.statusCompleted');
+      case 'cancelled':
+      default:
+        return t('activities.statusCancelled');
+    }
+  }
+
+  private renderMatchesActivitiesSection(myUid: string): void {
+    if (!this.activitiesBoxEl || !this.activitiesListEl) return;
+    const visible = myUid
+      ? filterVisibleActivitiesForUser(this.activities, myUid, Date.now()).filter(
+          (a) => a.status !== 'cancelled'
+        )
+      : [];
+
+    this.activitiesTitleEl.textContent = t('activities.matchesSectionTitle', {
+      count: visible.length,
+    });
+    this.activitiesListEl.innerHTML = '';
+
+    if (visible.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ttm-connect-empty ttm-matches-activities-empty';
+      empty.textContent = t('activities.matchesEmpty');
+      this.activitiesListEl.appendChild(empty);
+      return;
+    }
+
+    visible.forEach((act) => {
+      const row = document.createElement('div');
+      row.className = 'ttm-matches-activity-item';
+
+      const info = document.createElement('div');
+      info.className = 'ttm-matches-activity-info';
+
+      const top = document.createElement('div');
+      top.className = 'ttm-matches-activity-top';
+
+      const typeTag = document.createElement('span');
+      typeTag.className = 'ttm-mission-type-chip';
+      typeTag.textContent = this.formatActivityTypeLabel(act.type);
+
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `ttm-mission-status-badge is-${act.status}`;
+      statusBadge.textContent = this.formatActivityStatusLabel(act.status);
+
+      top.appendChild(typeTag);
+      top.appendChild(statusBadge);
+
+      const desc = document.createElement('div');
+      desc.className = 'ttm-matches-activity-desc';
+      desc.textContent = act.description;
+
+      const meta = document.createElement('div');
+      meta.className = 'ttm-matches-activity-meta';
+      const acceptedCount = act.participantIds.filter((u) => act.confirmations[u] === 'accepted').length;
+      const when = toActivityMillis(act.scheduledAt) > 0 ? formatFullDateTime(act.scheduledAt) : '';
+      meta.textContent = `${act.location.publicSpot}, ${act.location.city} · ${when} · ${acceptedCount}/${act.participantIds.length}`;
+
+      info.appendChild(top);
+      info.appendChild(desc);
+      info.appendChild(meta);
+
+      const actActions = document.createElement('div');
+      actActions.className = 'ttm-matches-activity-actions';
+
+      const needsMyConfirm =
+        (act.status === 'open' || act.status === 'modified') &&
+        act.confirmations[myUid] !== 'accepted' &&
+        Boolean(this.callbacks.onConfirmActivity);
+
+      if (needsMyConfirm) {
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+        confirmBtn.textContent = t('activities.confirmBtn');
+        confirmBtn.addEventListener('click', async () => {
+          confirmBtn.disabled = true;
+          try {
+            await this.callbacks.onConfirmActivity?.(act.activityId);
+          } catch (err: any) {
+            this.discoveryFeedbackEl.textContent = err?.message || t('app.unexpectedError');
+            this.discoveryFeedbackEl.classList.add('is-error');
+            confirmBtn.disabled = false;
+          }
+        });
+        actActions.appendChild(confirmBtn);
+      }
+
+      if (act.conversationId && this.callbacks.onOpenActivityChat) {
+        const openChatBtn = document.createElement('button');
+        openChatBtn.type = 'button';
+        openChatBtn.className = 'ttm-btn-mini';
+        openChatBtn.textContent = t('dating.matchOpenBtn');
+        openChatBtn.addEventListener('click', async () => {
+          openChatBtn.disabled = true;
+          try {
+            await this.callbacks.onOpenActivityChat?.(act);
+          } catch {
+            openChatBtn.disabled = false;
+          }
+        });
+        actActions.appendChild(openChatBtn);
+      }
+
+      row.appendChild(info);
+      row.appendChild(actActions);
+      this.activitiesListEl.appendChild(row);
     });
   }
 
@@ -3108,15 +3554,28 @@ export class DatingPanel {
 
     this.renderDiscoveryPhotoBanner();
 
-    this.quotaEl.textContent = t('dating.quotaShort', {
-      used: this.usedToday,
-      limit: DATING_DAILY_DISCOVERY_LIMIT,
-    });
-    this.quotaEl.title = t('dating.quotaStatus', {
+    const quotaTooltip = t('dating.quotaTooltip', {
       used: this.usedToday,
       limit: DATING_DAILY_DISCOVERY_LIMIT,
       remaining: this.remainingToday,
     });
+    this.quotaEl.textContent = t('dating.quotaShort', {
+      used: this.usedToday,
+      limit: DATING_DAILY_DISCOVERY_LIMIT,
+    });
+    this.quotaEl.title = quotaTooltip;
+    this.quotaWrapEl.title = quotaTooltip;
+    this.quotaWrapEl.setAttribute('aria-label', quotaTooltip);
+    this.quotaHintEl.textContent =
+      this.remainingToday <= 0
+        ? t('dating.quotaMicroLimitReached', {
+            used: this.usedToday,
+            limit: DATING_DAILY_DISCOVERY_LIMIT,
+          })
+        : t('dating.quotaMicroUsed', {
+            used: this.usedToday,
+            limit: DATING_DAILY_DISCOVERY_LIMIT,
+          });
     this.quotaSegmentBars.forEach((bar, idx) => {
       bar.classList.toggle('is-used', idx < this.usedToday);
     });
@@ -3130,6 +3589,7 @@ export class DatingPanel {
       this.currentRenderedCandidateUid = null;
       this.topBarEl.style.display = 'none';
       this.statusBannerEl.style.display = 'none';
+      this.reviewBannerEl.style.display = 'none';
       this.filtersCardEl.style.display = 'none';
       this.stageLayoutEl.style.display = 'none';
       this.stageCardEl.style.display = 'none';
@@ -3170,6 +3630,7 @@ export class DatingPanel {
         name: partner.displayName || t('connect.defaultContact'),
       });
       this.matchBannerCardEl.style.display = 'flex';
+      this.reviewBannerEl.style.display = 'none';
       this.stageLayoutEl.style.display = 'none';
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'none';
@@ -3179,53 +3640,63 @@ export class DatingPanel {
 
     if (this.isLoading) {
       this.currentRenderedCandidateUid = null;
+      this.reviewBannerEl.style.display = 'none';
       this.stageLayoutEl.style.display = 'none';
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'flex';
+      this.emptyKickerEl.style.display = 'none';
       this.emptyTitleEl.textContent = '';
       this.emptyDescEl.textContent = t('dating.loading');
       this.emptyActionsEl.style.display = 'none';
-      this.refreshBtn.style.display = 'none';
-      this.openPeopleBtn.style.display = 'none';
       return;
     }
 
     if (this.lastError) {
       this.currentRenderedCandidateUid = null;
+      this.reviewBannerEl.style.display = 'none';
       this.stageLayoutEl.style.display = 'none';
       this.stageCardEl.style.display = 'none';
       this.emptyCardEl.style.display = 'flex';
+      this.emptyKickerEl.style.display = 'none';
       this.emptyTitleEl.textContent = '';
       this.emptyDescEl.textContent = this.lastError;
       this.emptyActionsEl.style.display = 'flex';
+      this.widenFiltersBtn.style.display = 'none';
       this.openPeopleBtn.style.display = 'none';
+      this.reviewPassedBtn.style.display = 'none';
       this.refreshBtn.style.display = 'inline-flex';
       return;
     }
 
     const activeCandidate = this.queue[0];
-    if (this.remainingToday <= 0) {
-      this.currentRenderedCandidateUid = null;
-      this.stageLayoutEl.style.display = 'none';
-      this.stageCardEl.style.display = 'none';
-      this.emptyCardEl.style.display = 'flex';
-      this.emptyTitleEl.textContent = t('dating.emptyLimitTitle', {
-        used: this.usedToday,
-        limit: DATING_DAILY_DISCOVERY_LIMIT,
-      });
-      this.emptyDescEl.textContent = t('dating.emptyLimitDesc');
-      this.emptyActionsEl.style.display = 'flex';
-      this.openPeopleBtn.style.display = 'inline-flex';
-      this.refreshBtn.style.display = 'none';
-      return;
-    }
-
     const viewerCanBrowse = !p || (p.discoverable && !p.paused && !p.suspended);
-    if (activeCandidate && viewerCanBrowse) {
+    const canShowCandidate =
+      Boolean(activeCandidate) &&
+      viewerCanBrowse &&
+      (this.remainingToday > 0 || this.isReviewingPassed);
+
+    if (canShowCandidate && activeCandidate) {
       this.emptyCardEl.style.display = 'none';
       this.stageLayoutEl.style.display = 'flex';
       this.stageCardEl.style.display = 'flex';
       this.currentRenderedCandidateUid = activeCandidate.uid;
+
+      if (this.isReviewingPassed) {
+        this.reviewBannerEl.style.display = 'flex';
+        this.reviewBannerTextEl.textContent =
+          this.remainingToday <= 0
+            ? t('dating.reviewLimitNote', {
+                used: this.usedToday,
+                limit: DATING_DAILY_DISCOVERY_LIMIT,
+              })
+            : t('dating.reviewBannerText');
+      } else {
+        this.reviewBannerEl.style.display = 'none';
+      }
+
+      const isReviewLockedByDailyLimit = this.isReviewingPassed && this.remainingToday <= 0;
+      this.likeBtn.disabled = isReviewLockedByDailyLimit;
+      this.passBtn.disabled = false;
 
       const tone = computeAvatarToneIndex(activeCandidate.uid || activeCandidate.displayName);
       this.candidateHeroFallbackEl.className = `ttm-dating-hero-fallback ttm-tone-${tone}`;
@@ -3298,15 +3769,29 @@ export class DatingPanel {
         delete this.candidatePhotoEl.dataset.candidateUid;
       }
 
-      const country = getCountryByIso(activeCandidate.countryCode);
-      const countryLabel = getCountryDisplayName(country);
+      const country = activeCandidate.countryCode
+        ? getCountryByIso(activeCandidate.countryCode)
+        : undefined;
+      const countryLabel = country ? getCountryDisplayName(country) : '';
       const cityText = (activeCandidate.city || '').trim();
-      const locationText =
-        cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()
-          ? `${cityText}, ${countryLabel}`
-          : `${countryLabel}`;
-      const intentText = this.formatIntentLabel(activeCandidate.intent);
+      let locationText = '';
+      if (cityText && countryLabel && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()) {
+        locationText = `${cityText}, ${countryLabel}`;
+      } else if (cityText) {
+        locationText = cityText;
+      } else if (countryLabel) {
+        locationText = countryLabel;
+      } else {
+        locationText = t('dating.locationFallback');
+      }
 
+      const intentBadgeLabel = this.formatIntentBadgeLabel(activeCandidate.intent);
+      const intentFullLabel = this.formatIntentLabel(activeCandidate.intent);
+      const activityText = this.formatRecentActivityLabel(activeCandidate);
+      const compatReasonText = this.formatCompatibilityReason(activeCandidate);
+
+      this.candidateIntentBadgeEl.textContent = intentBadgeLabel;
+      this.candidateIntentBadgeEl.title = intentFullLabel;
       this.candidateNameTextEl.textContent = `${activeCandidate.displayName}, ${activeCandidate.age}`;
       this.candidateNameAgeEl.setAttribute(
         'aria-label',
@@ -3319,25 +3804,28 @@ export class DatingPanel {
       locSpan.textContent = locationText;
       this.candidateLocationEl.appendChild(locSpan);
 
-      this.candidateIntentEl.textContent = intentText;
-      this.candidateBioEl.textContent = activeCandidate.bio;
-      this.candidateBioEl.title = activeCandidate.bio;
+      if (activityText) {
+        this.candidateActivitySepEl.style.display = 'inline';
+        this.candidateActivityEl.style.display = 'inline';
+        this.candidateActivityEl.textContent = activityText;
+      } else {
+        this.candidateActivitySepEl.style.display = 'none';
+        this.candidateActivityEl.style.display = 'none';
+      }
+
+      this.candidateCompatTextEl.textContent = compatReasonText;
+      this.candidateBioEl.textContent = activeCandidate.bio || t('dating.defaultBio');
+      this.candidateBioEl.title = activeCandidate.bio || t('dating.defaultBio');
 
       // Sync desktop editorial context desk
       this.deskHeadingEl.textContent = `${activeCandidate.displayName}, ${activeCandidate.age}`;
-      this.deskMetaEl.textContent = `${locationText} · ${intentText}`;
-      this.deskBioEl.textContent = activeCandidate.bio;
-      const filterParts: string[] = [];
-      filterParts.push(`${this.currentFilters.minAge}–${this.currentFilters.maxAge}`);
-      if (this.currentFilters.countryCode) {
-        const fc = getCountryByIso(this.currentFilters.countryCode);
-        if (fc) filterParts.push(getCountryDisplayName(fc));
-      }
-      if (this.currentFilters.city) {
-        filterParts.push(this.currentFilters.city);
-      }
+      const deskMetaParts = [locationText, intentFullLabel];
+      if (activityText) deskMetaParts.push(activityText);
+      this.deskMetaEl.textContent = deskMetaParts.join(' · ');
+      this.deskCompatTextEl.textContent = compatReasonText;
+      this.deskBioEl.textContent = activeCandidate.bio || t('dating.defaultBio');
       this.deskFilterPillEl.textContent = t('dating.deskFilterSummary', {
-        summary: filterParts.join(' · ') || t('dating.deskFilterSummaryAll'),
+        summary: this.buildActiveFilterSummaryText(),
       });
 
       const isExactFilterMatch = doesCandidateMatchActiveFilters(
@@ -3358,19 +3846,63 @@ export class DatingPanel {
     }
 
     this.currentRenderedCandidateUid = null;
+    this.isReviewingPassed = false;
+    this.reviewBannerEl.style.display = 'none';
     this.stageLayoutEl.style.display = 'none';
     this.stageCardEl.style.display = 'none';
     this.emptyCardEl.style.display = 'flex';
-    this.emptyTitleEl.textContent = t('dating.emptyNoMatchesTitle');
-    this.emptyDescEl.textContent =
-      this.usedToday > 0
-        ? t('dating.emptyNoMatchesEvaluatedDesc', {
-            used: this.usedToday,
-            limit: DATING_DAILY_DISCOVERY_LIMIT,
-          })
-        : t('dating.emptyNoMatchesDesc');
+    this.emptyKickerEl.style.display = 'inline-block';
     this.emptyActionsEl.style.display = 'flex';
+
+    const matchedUids = this.getMatchedPartnerUidSet();
+    const passedCount = this.activeUid
+      ? getPassedCandidateHistoryCount(this.activeUid, matchedUids)
+      : 0;
+    const filterInfo = inspectActiveDatingFilters(this.currentFilters);
+    const filterSummary = this.buildActiveFilterSummaryText();
+
+    if (this.remainingToday <= 0) {
+      this.emptyKickerEl.textContent = t('dating.recoveryKickerLimit');
+      this.emptyTitleEl.textContent = t('dating.emptyLimitTitle', {
+        used: this.usedToday,
+        limit: DATING_DAILY_DISCOVERY_LIMIT,
+      });
+      this.emptyDescEl.textContent = t('dating.recoveryDescLimit', {
+        used: this.usedToday,
+        limit: DATING_DAILY_DISCOVERY_LIMIT,
+      });
+    } else if (filterInfo.hasAnyFilter) {
+      this.emptyKickerEl.textContent = t('dating.recoveryKickerFilters');
+      this.emptyTitleEl.textContent = t('dating.recoveryTitleFilters');
+      this.emptyDescEl.textContent = t('dating.recoveryDescFilters', {
+        summary: filterSummary,
+      });
+    } else if (this.usedToday > 0 || passedCount > 0) {
+      this.emptyKickerEl.textContent = t('dating.recoveryKickerEmpty');
+      this.emptyTitleEl.textContent = t('dating.recoveryTitleEvaluated');
+      this.emptyDescEl.textContent = t('dating.emptyNoMatchesEvaluatedDesc', {
+        used: this.usedToday,
+        limit: DATING_DAILY_DISCOVERY_LIMIT,
+      });
+    } else {
+      this.emptyKickerEl.textContent = t('dating.recoveryKickerEmpty');
+      this.emptyTitleEl.textContent = t('dating.recoveryTitleNoProfiles');
+      this.emptyDescEl.textContent = t('dating.emptyNoMatchesDesc');
+    }
+
+    const showWidenFilters = viewerCanBrowse && this.remainingToday > 0 && filterInfo.hasAnyFilter;
+    this.widenFiltersBtn.style.display = showWidenFilters ? 'inline-flex' : 'none';
     this.openPeopleBtn.style.display = 'inline-flex';
-    this.refreshBtn.style.display = viewerCanBrowse ? 'inline-flex' : 'none';
+    this.openPeopleBtn.className = showWidenFilters
+      ? 'ttm-btn ttm-btn-secondary'
+      : 'ttm-btn ttm-btn-primary';
+    this.reviewPassedBtn.style.display = viewerCanBrowse ? 'inline-flex' : 'none';
+    this.reviewPassedBtn.disabled = passedCount === 0;
+    this.reviewPassedBtn.textContent =
+      passedCount > 0
+        ? t('dating.recoveryReviewPassedBtn', { count: passedCount })
+        : t('dating.recoveryReviewPassedEmptyBtn');
+    this.refreshBtn.style.display =
+      viewerCanBrowse && this.remainingToday > 0 ? 'inline-flex' : 'none';
   }
 }

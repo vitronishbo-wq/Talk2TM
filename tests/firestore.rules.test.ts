@@ -41,6 +41,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -3151,6 +3152,346 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertSucceeds(getDoc(doc(dbB, 'mediaKeys', uidA)));
       await assertFails(getDocs(query(collection(dbB, 'mediaKeys'), limit(5))));
       await assertFails(setDoc(doc(dbC, 'mediaKeys', uidA), validKeyDoc));
+    });
+
+    await testCase('29. Camada 1 activities/{activityId}: criação, participantes <= 8 únicos, anti-forja de confirmação/checkIn, invite/leave, edição com rotação de codeHash e bloqueio de terceiros/delete', async () => {
+      const actId = `act_${uidA}_${uidB}_001`;
+      const hashInitial = 'a'.repeat(64);
+      const hashRotated = 'b'.repeat(64);
+      const hashCancelled = 'c'.repeat(64);
+      const futureSched = Timestamp.fromMillis(Date.now() + 2 * 3600_000);
+      const futureExp = Timestamp.fromMillis(Date.now() + 48 * 3600_000);
+      const editedSched = Timestamp.fromMillis(Date.now() + 4 * 3600_000);
+
+      const baseActivity = {
+        activityId: actId,
+        creatorId: uidA,
+        participantIds: [uidA, uidB],
+        type: 'coffee',
+        description: 'Café e conversa no centro',
+        location: { city: 'Lisboa', publicSpot: 'Café A Brasileira' },
+        scheduledAt: futureSched,
+        expiresAt: futureExp,
+        status: 'open',
+        confirmations: { [uidA]: 'accepted', [uidB]: 'pending' },
+        checkIn: { codeHash: hashInitial, verifiedBy: [] as string[] },
+        conversationId: convAB,
+        matchId: null,
+        lastEditedByUid: null,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      };
+
+      // Não-autenticado e não-participante C não podem criar nem ler
+      await assertFails(setDoc(doc(unauth.firestore(), 'activities', actId), baseActivity));
+      await assertFails(setDoc(doc(dbC, 'activities', actId), baseActivity));
+
+      // Bloqueia >8 participantes, duplicados ou já começar como confirmed/verifiedBy não vazio
+      await assertFails(
+        setDoc(doc(dbA, 'activities', `${actId}_too_many`), {
+          ...baseActivity,
+          activityId: `${actId}_too_many`,
+          participantIds: [uidA, uidB, 'u3', 'u4', 'u5', 'u6', 'u7', 'u8', 'u9'],
+          confirmations: {
+            [uidA]: 'accepted',
+            [uidB]: 'pending',
+            u3: 'pending',
+            u4: 'pending',
+            u5: 'pending',
+            u6: 'pending',
+            u7: 'pending',
+            u8: 'pending',
+            u9: 'pending',
+          },
+        })
+      );
+      await assertFails(
+        setDoc(doc(dbA, 'activities', `${actId}_dup`), {
+          ...baseActivity,
+          activityId: `${actId}_dup`,
+          participantIds: [uidA, uidA],
+        })
+      );
+      await assertFails(
+        setDoc(doc(dbA, 'activities', `${actId}_forged`), {
+          ...baseActivity,
+          activityId: `${actId}_forged`,
+          status: 'confirmed',
+          confirmations: { [uidA]: 'accepted', [uidB]: 'accepted' },
+        })
+      );
+
+      // Exactamente 8 participantes únicos na criação é permitido
+      const actEightId = `act_${uidA}_eight_008`;
+      await assertSucceeds(
+        setDoc(doc(dbA, 'activities', actEightId), {
+          ...baseActivity,
+          activityId: actEightId,
+          participantIds: [uidA, uidB, uidC, uidD, 'u5', 'u6', 'u7', 'u8'],
+          confirmations: {
+            [uidA]: 'accepted',
+            [uidB]: 'pending',
+            [uidC]: 'pending',
+            [uidD]: 'pending',
+            u5: 'pending',
+            u6: 'pending',
+            u7: 'pending',
+            u8: 'pending',
+          },
+        })
+      );
+      // Convidar o 9.º participante é bloqueado pela regra de limite 8
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actEightId), {
+          participantIds: [uidA, uidB, uidC, uidD, 'u5', 'u6', 'u7', 'u8', 'u9'],
+          confirmations: {
+            [uidA]: 'accepted',
+            [uidB]: 'pending',
+            [uidC]: 'pending',
+            [uidD]: 'pending',
+            u5: 'pending',
+            u6: 'pending',
+            u7: 'pending',
+            u8: 'pending',
+            u9: 'pending',
+          },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // A cria encontro legítimo
+      await assertSucceeds(setDoc(doc(dbA, 'activities', actId), baseActivity));
+
+      // C não pode ler, listar nem apagar; participantes também não podem apagar (allow delete: if false)
+      await assertFails(getDoc(doc(dbC, 'activities', actId)));
+      await assertFails(
+        getDocs(query(collection(dbC, 'activities'), where('participantIds', 'array-contains', uidA)))
+      );
+      await assertFails(deleteDoc(doc(dbA, 'activities', actId)));
+      await assertFails(deleteDoc(doc(dbB, 'activities', actId)));
+      await assertFails(deleteDoc(doc(dbC, 'activities', actId)));
+
+      // A e B conseguem consultar com array-contains
+      await assertSucceeds(
+        getDocs(query(collection(dbB, 'activities'), where('participantIds', 'array-contains', uidB)))
+      );
+
+      // B não pode forçar verifiedBy enquanto status == 'open'
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          checkIn: { codeHash: hashInitial, verifiedBy: [uidB] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // A não pode confirmar em nome de B (forjar confirmação alheia) nem B pode forjar confirmed enquanto A fica declined ou status sem allAccepted
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          confirmations: { [uidA]: 'accepted', [uidB]: 'accepted' },
+          status: 'confirmed',
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          confirmations: { [uidA]: 'declined', [uidB]: 'accepted' },
+          status: 'confirmed',
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          status: 'confirmed',
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // A convida C (3.º participante) e depois C sai (leave) validando branches 6 e 7
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'activities', actId), {
+          participantIds: [uidA, uidB, uidC],
+          confirmations: { [uidA]: 'accepted', [uidB]: 'pending', [uidC]: 'pending' },
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbC, 'activities', actId), {
+          participantIds: [uidA, uidB],
+          confirmations: { [uidA]: 'accepted', [uidB]: 'pending' },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // B propõe alteração in-place (status -> 'modified', mas tem de regenerar codeHash e limpar verifiedBy)
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          type: 'walk',
+          scheduledAt: editedSched,
+          status: 'modified',
+          confirmations: { [uidA]: 'pending', [uidB]: 'accepted' },
+          checkIn: { codeHash: hashInitial, verifiedBy: [] },
+          lastEditedByUid: uidB,
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      await assertSucceeds(
+        updateDoc(doc(dbB, 'activities', actId), {
+          type: 'walk',
+          description: 'Caminhada pelo jardim botânico',
+          location: { city: 'Lisboa', publicSpot: 'Entrada do Jardim' },
+          scheduledAt: editedSched,
+          status: 'modified',
+          confirmations: { [uidA]: 'pending', [uidB]: 'accepted' },
+          checkIn: { codeHash: hashRotated, verifiedBy: [] },
+          lastEditedByUid: uidB,
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // A (criador) não pode mudar creatorId nem B pode forjar status 'confirmed' sem A aceitar
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          creatorId: uidB,
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          status: 'confirmed',
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // A confirma alteração e regenera codeHash fresco + transita para 'confirmed'
+      const hashFreshConfirm = 'd'.repeat(64);
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'activities', actId), {
+          confirmations: { [uidA]: 'accepted', [uidB]: 'accepted' },
+          status: 'confirmed',
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // Com status == 'confirmed': B não pode forjar checkIn em nome de A nem mudar codeHash
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidA] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          checkIn: { codeHash: hashCancelled, verifiedBy: [uidB] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // B faz check-in próprio idempotente mantendo codeHash igual; depois A não pode remover B de verifiedBy
+      await assertSucceeds(
+        updateDoc(doc(dbB, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidA] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // Cancelar sem rotacionar codeHash ou sem limpar verifiedBy falha; cancelar correctamente funciona e trava mutações posteriores
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          status: 'cancelled',
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [] },
+          lastEditedByUid: uidA,
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'activities', actId), {
+          status: 'cancelled',
+          checkIn: { codeHash: hashCancelled, verifiedBy: [] },
+          lastEditedByUid: uidA,
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          status: 'open',
+          updatedAt: Timestamp.now(),
+        })
+      );
+    });
+
+    await testCase('30. Camada 1 privateFeedback/{uid}: isolamento estrito por UID (getDoc, list, create/update cruzado e delete bloqueados)', async () => {
+      const actFbId = `act_${uidA}_${uidB}_fb`;
+      await assertSucceeds(
+        setDoc(doc(dbA, 'activities', actFbId), {
+          activityId: actFbId,
+          creatorId: uidA,
+          participantIds: [uidA, uidB],
+          type: 'culture',
+          description: 'Exposição de fotografia',
+          location: { city: 'Porto', publicSpot: 'Centro Português de Fotografia' },
+          scheduledAt: Timestamp.fromMillis(Date.now() + 3600_000),
+          expiresAt: Timestamp.fromMillis(Date.now() + 48 * 3600_000),
+          status: 'open',
+          confirmations: { [uidA]: 'accepted', [uidB]: 'pending' },
+          checkIn: { codeHash: 'e'.repeat(64), verifiedBy: [] },
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // B escreve e lê apenas o seu próprio feedback
+      await assertSucceeds(
+        setDoc(doc(dbB, 'activities', actFbId, 'privateFeedback', uidB), {
+          attended: true,
+          aligned: true,
+          createdAt: Timestamp.now(),
+        })
+      );
+      await assertSucceeds(getDoc(doc(dbB, 'activities', actFbId, 'privateFeedback', uidB)));
+
+      // A (nem o criador!) e C não podem ler (getDoc), listar (list) ou criar/atualizar (setDoc/updateDoc) feedback de B; até B é bloqueado de list
+      await assertFails(getDoc(doc(dbA, 'activities', actFbId, 'privateFeedback', uidB)));
+      await assertFails(getDoc(doc(dbC, 'activities', actFbId, 'privateFeedback', uidB)));
+      await assertFails(getDocs(collection(dbA, 'activities', actFbId, 'privateFeedback')));
+      await assertFails(getDocs(collection(dbB, 'activities', actFbId, 'privateFeedback')));
+      await assertFails(getDocs(collection(dbC, 'activities', actFbId, 'privateFeedback')));
+      await assertFails(
+        setDoc(doc(dbA, 'activities', actFbId, 'privateFeedback', uidB), {
+          attended: false,
+          aligned: false,
+          createdAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actFbId, 'privateFeedback', uidB), {
+          attended: false,
+          aligned: false,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbC, 'activities', actFbId, 'privateFeedback', uidB), {
+          attended: false,
+        })
+      );
+      // Não-participante C não pode escrever feedback nem no seu próprio UID
+      await assertFails(
+        setDoc(doc(dbC, 'activities', actFbId, 'privateFeedback', uidC), {
+          attended: true,
+          aligned: true,
+          createdAt: Timestamp.now(),
+        })
+      );
+      // Delete sempre proibido
+      await assertFails(deleteDoc(doc(dbB, 'activities', actFbId, 'privateFeedback', uidB)));
+      await assertFails(deleteDoc(doc(dbA, 'activities', actFbId, 'privateFeedback', uidB)));
     });
 
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);
