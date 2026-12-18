@@ -3528,7 +3528,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     assert(domSrc.includes("activeHubDest: 'discover' | 'matches' | 'connections' | 'account' = 'discover'"), 'Hub deve abrir em Descobrir por padrão');
     assert(domSrc.includes('ttm-hub-nav'), 'Hub deve renderizar navegação principal em 4 destinos');
-    assert(datingPanelSrc.includes('ttm-dating-hero-media'), 'Descoberta deve usar cartão retrato comercial');
+    assert(datingPanelSrc.includes('ttm-discover-grid'), 'Descoberta deve usar grelha mosaico comercial');
     assert(datingPanelSrc.includes('ttm-match-avatars'), 'Celebração de Match deve renderizar avatares duplos');
     assert(!datingPanelSrc.includes('geolocation'), 'dating-panel.ts não pode usar APIs contínuas de geolocalização');
     assert(styleSrc.includes('.talk2tm-shell.is-hub-active'), 'style.css deve suportar layout responsivo do Hub');
@@ -4719,13 +4719,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       lockSrc.includes('ttm-lock-profiles') &&
       lockSrc.includes('ttm-lock-account-trigger') &&
       lockSrc.includes('ttm-lock-modal-backdrop') &&
-      lockSrc.includes('ttm-toggle-vis-btn') &&
+      lockSrc.includes('ttm-lock-pin-eye-btn') &&
+      lockSrc.includes('ttm-pin-box') &&
       !lockSrc.includes('ttm-input-toggle') &&
       lockSrc.includes('ttm-login-identifier') &&
       lockSrc.includes('ttm-login-pin') &&
       lockSrc.includes('onLoginWithIdentifier') &&
       !lockSrc.includes('ttm-pin-keypad'),
-      'lockscreen.ts deve apresentar selector único + modal vertical de contas locais, identificador + senha/PIN com botão estilizado e zero teclado numérico'
+      'lockscreen.ts deve apresentar selector único + modal vertical de contas locais, identificador + 6 caixas de PIN com ícone de olho e zero teclado numérico'
     );
     assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
 
@@ -4965,7 +4966,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         keepaliveSrc.includes('action=keepalive'),
       'Workflow supabase-keepalive.yml deve agendar ping 2x por semana para impedir pausa por inatividade'
     );
-    assert(panelSrc.includes('candidateHeroBlurEl') && panelSrc.includes('ttm-dating-hero-blur'), 'DatingPanel deve renderizar camada micro blur-up nos cartões');
+    assert(panelSrc.includes('photoBlurDataUrl') && panelSrc.includes('ttm-discover-card-blur'), 'DatingPanel deve renderizar camada micro blur-up nos cartões');
     assert(domSrc.includes('refreshAccountAvatars') && domSrc.includes('resolveAccountAvatarPhoto'), 'dom.ts deve atualizar e propagar avatares em Conta, Dispositivos, Seletor e Conversas');
   });
 
@@ -5593,16 +5594,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'sendConversationInviteByUsername deve devolver err.usernameNotFound neutro para permission-denied ou visibility=private'
     );
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const modalSlice = domSrc.slice(
-      domSrc.indexOf('function buildPublicProfileModal'),
-      domSrc.indexOf('async function renderExploreSection')
-    );
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     assert(
-      !modalSlice.includes('getCachedCandidatePhotoUrl') &&
-        !modalSlice.includes('datingProfiles') &&
-        domSrc.includes('ttm-explore-card') &&
+      panelSrc.includes('shouldDisplayCandidatePhoto') &&
+        panelSrc.includes('ttm-discover-card-initials') &&
         domSrc.includes('is-neutral-monogram'),
-      'Modal Ver perfil de Explorar Pessoas nunca deve ler cache de fotos Dating e deve renderizar monograma neutro por predefinição'
+      'Cartão e Gaveta Universal nunca devem expor fotos não aprovadas e devem renderizar iniciais/monograma neutro por predefinição'
     );
 
     const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
@@ -5997,10 +5994,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         domSrc.includes('ttm-subtab-invites') &&
         domSrc.includes('this.chatsOnlyWrapEl.appendChild(convCard)') &&
         domSrc.includes('this.invitesExploreWrapEl.appendChild(inviteCard)') &&
-        domSrc.includes('this.datingPanel.getPublicPeopleSlot().appendChild(exploreCard)') &&
-        privacySrc.includes('unavailable: true') &&
-        domSrc.includes("t('explore.unavailableHint')"),
-      'Conversas (chatsOnlyWrapEl) devem operar em sub-aba separada de Pedidos, e Explorar Pessoas dentro de Descobrir -> Pessoas com isolamento explícito de erro do directório'
+        domSrc.includes('setDirectoryEntries') &&
+        privacySrc.includes('unavailable: true'),
+      'Conversas (chatsOnlyWrapEl) devem operar em sub-aba separada de Pedidos, e Descobrir unificado deve alimentar DatingPanel como fonte única em memória'
     );
   });
 
@@ -6189,7 +6185,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'app.ts deve carregar descoberta pública mesmo antes do utilizador criar perfil Dating próprio'
     );
     assert(
-      panelSrc.includes("private discoverMode: 'dating' | 'people' = 'dating';") &&
+      !panelSrc.includes('discoverModeTabsEl') &&
         panelSrc.includes('const showProfileForm = !isMatchesSubView && this.isEditingProfile;') &&
         panelSrc.includes('const viewerCanBrowse = !p || (p.discoverable && !p.paused && !p.suspended);') &&
         panelSrc.includes('this.openProfileEditor({ promptMessage:') &&
@@ -6198,13 +6194,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !panelSrc.includes('phase1NoteEl') &&
         domSrc.includes("if (this.activeHubDest === 'discover')") &&
         domSrc.includes('this.datingPanel.ensureDiscoverImmediateDefaults('),
-      'Entrada em Descobrir deve abrir diretamente no cartão retrato mesmo sem perfil próprio, pedindo perfil apenas ao dar Gosto ou editar perfil'
+      'Entrada em Descobrir deve abrir diretamente na grelha mosaico unificada mesmo sem perfil próprio, pedindo perfil apenas ao dar Gosto ou editar perfil'
     );
     assert(
-      styleSrc.includes('aspect-ratio: 3 / 4;') &&
-        styleSrc.includes('height: clamp(340px, 53dvh, 470px);') &&
-        styleSrc.includes('max-width: 400px;'),
-      'CSS do cartão retrato deve manter proporção 3:4 em destaque imediato no mobile e coluna centrada de 400px no desktop'
+      styleSrc.includes('.ttm-discover-grid') &&
+        styleSrc.includes('aspect-ratio: 4 / 5;') &&
+        styleSrc.includes('grid-template-columns: repeat(2, minmax(0, 1fr));') &&
+        styleSrc.includes('grid-template-columns: repeat(3, minmax(0, 1fr));') &&
+        styleSrc.includes('grid-template-columns: repeat(4, minmax(0, 1fr));'),
+      'CSS do mosaico Descobrir deve manter 2 colunas em mobile (4:5) e 3-4 colunas em desktop'
     );
 
     // Reciclagem de perfis já vistos/passados em camadas (inéditos -> pass/seen anteriores -> pass/seen hoje -> like antigo sem match)
@@ -6427,11 +6425,11 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
     assert(
-      panelSrc.includes('onInspectCandidate') &&
+      panelSrc.includes('onInspectDiscoveryItem') &&
         panelSrc.includes('onInspectMatchPartner') &&
         panelSrc.includes('triggerLikeForCandidate') &&
-        panelSrc.includes('ttm-dating-hero-media is-inspectable'),
-      'DatingPanel deve tornar foto/nome no card e avatares/nomes em Matches clicáveis'
+        panelSrc.includes('ttm-discover-card'),
+      'DatingPanel deve tornar cartões do mosaico e avatares/nomes em Matches clicáveis'
     );
     assert(
       domSrc.includes('openUniversalProfileSheet') &&
@@ -6719,27 +6717,22 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'Só deve devolver fila vazia com no_matches quando literalmente zero perfis elegíveis existem na plataforma'
     );
 
-    // UI + Locales: badge discreto para fallback e texto de estado vazio "No profiles available"
+    // UI + Locales: grelha mosaico unificada, texto de estado vazio e fallback server-first
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
     const datingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/dating.ts'), 'utf8');
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
     assert(
-      panelSrc.includes('candidateFallbackBadgeEl') &&
-        panelSrc.includes('doesCandidateMatchActiveFilters(') &&
-        panelSrc.includes('openPeopleBtn') &&
-        styleSrc.includes('.ttm-dating-fallback-badge') &&
+      panelSrc.includes('discoverGridEl') &&
+        panelSrc.includes('rebuildUnifiedDiscovery') &&
+        styleSrc.includes('.ttm-discover-grid') &&
         styleSrc.includes('.ttm-dating-empty-actions') &&
         datingSrc.includes('getDocsFromServer') &&
         datingSrc.includes('getDocFromServer') &&
         identitySrc.includes('trackOngoingAuthPromise(') &&
         en['dating.emptyNoMatchesTitle'] === 'No profiles available' &&
-        pt['dating.emptyNoMatchesTitle'] === 'Sem perfis disponíveis' &&
-        en['dating.openPeopleBtn'] === 'Explore People' &&
-        pt['dating.openPeopleBtn'] === 'Explorar Pessoas' &&
-        pt['dating.fallbackBadge'] === 'Fora dos filtros' &&
-        en['dating.fallbackBadge'] === 'Outside filters',
-      'DatingPanel e locales devem exibir badge discreto para sugestões fora dos filtros, fallback server-first e CTA para explorar Pessoas no estado vazio'
+        pt['dating.emptyNoMatchesTitle'] === 'Sem perfis disponíveis',
+      'DatingPanel e locales devem usar grelha unificada em memória com fallback server-first'
     );
   });
 
@@ -6804,41 +6797,42 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'extractAmbientRgbFromDataUrl deve rejeitar URLs externas sem CORS e devolver paleta editorial determinística'
     );
 
-    // 4. Palco editorial Discover, barras segmentadas de cota, localização com pin SVG e sem bandeirola na carta
+    // 4. Mosaico editorial Discover, barras segmentadas de cota e formato explícito "X/5 curtidas hoje"
     assert(
-      panelSrc.includes('ttm-dating-stage-layout') &&
-        panelSrc.includes('ttm-dating-context-desk') &&
+      panelSrc.includes('ttm-discover-grid') &&
+        panelSrc.includes('ttm-discover-card') &&
         panelSrc.includes('ttm-dating-quota-segments') &&
-        panelSrc.includes('ttm-pin-icon') &&
-        !panelSrc.includes('${country.flag}') &&
-        panelSrc.includes("'ArrowLeft'") &&
-        panelSrc.includes("'ArrowRight'"),
-      'DatingPanel deve incluir desk editorial desktop, cota segmentada, pin SVG limpo e navegação por setas'
+        panelSrc.includes('renderDiscoverMosaicGrid') &&
+        !panelSrc.includes('${country.flag}'),
+      'DatingPanel deve incluir grelha mosaico responsiva, cota segmentada e cartões minimalistas sem bandeiras'
     );
 
-    // 5. Cabeçalho limpo sem sufixo "1:1", seletor de tema em Definições e toast PWA sem cor hardcoded
+    // 5. Cabeçalho limpo sem sufixo "1:1" nem botão vermelho global "Bloquear", seletor de tema em Definições e toast PWA
     assert(
       domSrc.includes('themeSelectEl') &&
-        !domSrc.includes("brandDesc") &&
-        pwaSrc.includes("is-instruction") &&
+        !domSrc.includes('brandDesc') &&
+        !domSrc.includes('this.lockBtnEl') &&
+        !domSrc.includes('ttm-btn-lock') &&
+        pwaSrc.includes('is-instruction') &&
         !pwaSrc.includes('#38bdf8'),
-      'DOM e PWA Prompt devem incluir seletor de tema, cabeçalho editorial limpo e estilos adaptáveis aos dois temas'
+      'DOM e PWA Prompt devem incluir seletor de tema, cabeçalho editorial limpo sem botão Bloquear global e estilos adaptáveis aos dois temas'
     );
 
     // 6. CSS preserva invariantes críticos e mantém calculadora #000000 mesmo em modo Alabaster
     assert(
       styleSrc.includes('[data-theme="alabaster"]') &&
-        styleSrc.includes('.ttm-dating-stage-layout') &&
+        styleSrc.includes('.ttm-discover-grid') &&
         styleSrc.includes('.talk2tm-shell.is-hub-active') &&
-        styleSrc.includes('aspect-ratio: 3 / 4;') &&
-        styleSrc.includes('height: clamp(340px, 53dvh, 470px);') &&
-        styleSrc.includes('max-width: 400px;') &&
+        styleSrc.includes('grid-template-columns: repeat(2, minmax(0, 1fr));') &&
+        styleSrc.includes('grid-template-columns: repeat(3, minmax(0, 1fr));') &&
+        styleSrc.includes('grid-template-columns: repeat(4, minmax(0, 1fr));') &&
         styleSrc.includes('.ttm-calc-shell') &&
         styleSrc.includes('background-color: #000000;') &&
+        !styleSrc.includes('.ttm-btn-lock') &&
         !styleSrc.includes('#182030') &&
         !styleSrc.includes('#1c212c') &&
         !styleSrc.includes('#202533'),
-      'style.css deve suportar Alabaster, manter calculadora #000000 camuflada, remover hexes escuros residuais e preservar todos os invariantes de layout'
+      'style.css deve suportar Alabaster, grelha 2->3->4 colunas, manter calculadora #000000 camuflada, remover .ttm-btn-lock e hexes escuros residuais'
     );
 
     // 7. Chaves de idioma em PT / EN / ES / FR
@@ -6939,10 +6933,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         styleSrc.includes('rgba(226, 38, 103, 0.10)') &&
         styleSrc.includes('.ttm-hub-ambient-svg') &&
         styleSrc.includes('@keyframes ttmRibbonFloat') &&
-        styleSrc.includes('#ttm-discover-mode-dating.is-active') &&
+        styleSrc.includes('.ttm-profile-drawer') &&
         styleSrc.includes('.ttm-hub-story-footer') &&
         styleSrc.includes('[data-theme="alabaster"] .ttm-connect-box'),
-      'style.css deve aplicar atmosfera Midnight Velvet com suporte completo a Warm Alabaster e prefers-reduced-motion'
+      'style.css deve aplicar atmosfera Midnight Velvet com suporte completo a Warm Alabaster, gaveta universal e prefers-reduced-motion'
     );
 
     const { es } = await import('../src/i18n/locales/es');
@@ -7096,21 +7090,20 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         panelSrc.includes('quotaHintEl') &&
           panelSrc.includes('widenFiltersBtn') &&
           panelSrc.includes('reviewPassedBtn') &&
-          panelSrc.includes('candidateIntentBadgeEl') &&
-          panelSrc.includes('candidateActivityEl') &&
-          panelSrc.includes('candidateCompatEl') &&
-          domSrc.includes('ttm-people-recovery') &&
-          domSrc.includes("setDiscoverMode('dating')"),
-        'DatingPanel e DOM devem expor recuperação de descoberta, revisão de passados, legenda da cota e cartão enriquecido'
+          panelSrc.includes('triggerLikeForCandidate') &&
+          panelSrc.includes('triggerPassForCandidate') &&
+          domSrc.includes('ttm-profile-drawer') &&
+          domSrc.includes('profileGroupSlotEl'),
+        'DatingPanel e DOM devem expor recuperação de descoberta, revisão de passados, legenda da cota e gaveta universal extensível'
       );
 
       assert(
         styleSrc.includes('.ttm-dating-quota-hint') &&
-          styleSrc.includes('.ttm-dating-intent-badge') &&
-          styleSrc.includes('.ttm-dating-compat-reason') &&
+          styleSrc.includes('.ttm-discover-card') &&
+          styleSrc.includes('.ttm-profile-drawer') &&
           styleSrc.includes('.ttm-dating-recovery') &&
-          styleSrc.includes('.ttm-people-recovery'),
-        'style.css deve estilizar legenda da cota, badge de intenção, compatibilidade e recuperação em Midnight Silk / Alabaster'
+          styleSrc.includes('.ttm-profile-group-slot'),
+        'style.css deve estilizar legenda da cota, cartões minimalistas do mosaico, gaveta universal e recuperação em Midnight Silk / Alabaster'
       );
 
       const { es } = await import('../src/i18n/locales/es');
@@ -7365,6 +7358,59 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     } finally {
       globalThis.localStorage = origLs;
     }
+  });
+
+  // 120. Limpeza Arquitetural & UI/UX: Login 6-caixas + Trocar, Descobrir unificado em Mosaico e Gaveta Universal
+  await checkAsync('Limpeza Arquitetural & UI/UX: PIN 6 caixas + olho SVG, ocultação de conta selecionada, Descobrir único X/5 e Gaveta Universal', async () => {
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+
+    assert(
+      lockSrc.includes('syncIdentifierFieldVisibility') &&
+        lockSrc.includes('isManualIdentifierOpen') &&
+        lockSrc.includes('this.pinBoxes') &&
+        lockSrc.includes('ttm-pin-box') &&
+        lockSrc.includes('box.maxLength = 1') &&
+        lockSrc.includes("box.inputMode = 'numeric'") &&
+        lockSrc.includes('ttm-lock-pin-eye-btn') &&
+        lockSrc.includes('getEyeIconSvg') &&
+        lockSrc.includes('fillPinBoxesFrom') &&
+        !lockSrc.includes("t('common.show')"),
+      'LockScreen deve ocultar campo de conta quando há conta guardada até clicar em Trocar, usar 6 caixas de PIN com colagem/retrocesso e ícone SVG de olho'
+    );
+
+    assert(
+      !domSrc.includes('this.lockBtnEl') &&
+        !domSrc.includes('ttm-btn-lock') &&
+        !domSrc.includes('renderPublicDirectoryList') &&
+        !domSrc.includes('exploreCard') &&
+        domSrc.includes('onInspectDiscoveryItem') &&
+        domSrc.includes('publicProfileInviteBtnEl') &&
+        domSrc.includes('profileGroupSlotEl') &&
+        domSrc.includes('ttm-profile-drawer'),
+      'ChatUI deve remover botão Bloquear do cabeçalho global, consolidar Explorar/Pessoas na fonte única DatingPanel e expor Gaveta Universal com slot para grupos'
+    );
+
+    assert(
+      !panelSrc.includes('discoverModeTabsEl') &&
+        !panelSrc.includes('getPublicPeopleSlot') &&
+        panelSrc.includes('UnifiedDiscoveryItem') &&
+        panelSrc.includes('rebuildUnifiedDiscovery') &&
+        panelSrc.includes('ttm-discover-status-dot') &&
+        panelSrc.includes('ttm-discover-card-initials') &&
+        pt['dating.quotaShort'] === '{used}/{limit} curtidas hoje',
+      'DatingPanel e locale pt devem manter apenas Descobrir com fonte única, contador exato X/5 curtidas hoje e cartões minimalistas (foto/iniciais, nome+idade, online)'
+    );
+
+    assert(
+      styleSrc.includes('.ttm-pin-boxes') &&
+        styleSrc.includes('.ttm-lock-pin-eye-btn') &&
+        styleSrc.includes('.ttm-discover-grid') &&
+        styleSrc.includes('.ttm-profile-drawer-backdrop'),
+      'style.css deve incluir estilização completa para 6 caixas de PIN, olho SVG, grelha mosaico 2->3->4 colunas e gaveta universal'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

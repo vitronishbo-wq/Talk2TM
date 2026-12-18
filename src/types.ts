@@ -564,6 +564,7 @@ export interface ExplorableProfileTarget {
   source: ExplorableProfileSource;
   datingLoaded?: boolean;
   publicLoaded?: boolean;
+  isOnline?: boolean;
 }
 
 /**

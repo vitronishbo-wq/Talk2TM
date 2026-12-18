@@ -49,7 +49,6 @@ import {
   getDatingMatchPartner,
   getOwnCachedPhotoUrl,
   getUnseenDatingMatches,
-  shouldDisplayCandidatePhoto,
 } from '../dating';
 import {
   buildWhatsAppReferralShareUrl,
@@ -302,7 +301,6 @@ export class ChatUI {
   private roomInfoEl!: HTMLElement;
   private mainEl!: HTMLElement;
   private settingsBtnEl!: HTMLButtonElement;
-  private lockBtnEl!: HTMLButtonElement;
 
   // Tela Única de PIN (Acesso manual pelo DEG)
   private passViewEl!: HTMLElement;
@@ -463,12 +461,6 @@ export class ChatUI {
   private directLinkCopyBtnEl!: HTMLButtonElement;
   private directProfileUrl: string | null = null;
   private lastReferralSummary: ReferralMetricsSummary | null = null;
-  private exploreTitleEl!: HTMLElement;
-  private exploreSubtitleEl!: HTMLElement;
-  private exploreRefreshBtnEl!: HTMLButtonElement;
-  private publicDirListEl!: HTMLElement;
-  private publicDirLoadMoreBtnEl!: HTMLButtonElement;
-  private publicDirEntries: PublicDirectoryEntry[] = [];
   private publicDirHasMore = false;
   private publicDirNextCursor?: string;
   private publicDirLoading = false;
@@ -524,11 +516,13 @@ export class ChatUI {
   private currentPrivacyState: UserPrivacySettings | null = null;
   private publicProfileModalEl!: HTMLElement;
   private publicProfileBoxEl!: HTMLElement;
+  private publicProfileTopCloseBtnEl!: HTMLButtonElement;
   private publicProfileHeroWrapEl!: HTMLElement;
   private publicProfilePhotoEl!: HTMLImageElement;
   private publicProfilePhotoExpandBtnEl!: HTMLButtonElement;
   private publicProfileAvatarSlotEl!: HTMLElement;
   private publicProfileNameEl!: HTMLElement;
+  private publicProfileStatusEl!: HTMLElement;
   private publicProfileUsernameEl!: HTMLElement;
   private publicProfileMetaEl!: HTMLElement;
   private publicProfileLoadingEl!: HTMLElement;
@@ -546,10 +540,12 @@ export class ChatUI {
   private profileContextRequestRowEl!: HTMLElement;
   private profileContextVaultListEl!: HTMLElement;
   private profileActivityBoxEl!: HTMLElement;
+  private profileGroupSlotEl!: HTMLElement;
   private profileContextNonce = 0;
   private publicProfileHintEl!: HTMLElement;
   private publicProfilePrimaryBtnEl!: HTMLButtonElement;
   private publicProfileSecondaryBtnEl!: HTMLButtonElement;
+  private publicProfileInviteBtnEl!: HTMLButtonElement;
   private publicProfileSafetyRowEl!: HTMLElement;
   private publicProfileReportBtnEl!: HTMLButtonElement;
   private publicProfileBlockBtnEl!: HTMLButtonElement;
@@ -854,18 +850,8 @@ export class ChatUI {
     });
     this.settingsBtnEl = settingsBtn;
 
-    const lockBtn = document.createElement('button');
-    lockBtn.type = 'button';
-    lockBtn.className = 'ttm-btn ttm-btn-lock';
-    lockBtn.addEventListener('click', () => {
-      this.events.onLockToCalculator();
-    });
-    this.lockBtnEl = lockBtn;
-    this.syncLockButtonLabel();
-
     headerActions.appendChild(this.connectionsBtnEl);
     headerActions.appendChild(settingsBtn);
-    headerActions.appendChild(lockBtn);
 
     const headerTopRow = document.createElement('div');
     headerTopRow.className = 'ttm-header-row';
@@ -2154,52 +2140,6 @@ export class ChatUI {
     dangerCard.appendChild(this.accountDeleteEphemeralHintEl);
     dangerCard.appendChild(this.connectDeletePanelEl);
 
-    // Secção: Explorar Pessoas (apenas contas públicas com consentimento explícito; montada em Discover)
-    const exploreCard = document.createElement('div');
-    exploreCard.className = 'ttm-section ttm-explore-card';
-
-    const exploreHead = document.createElement('div');
-    exploreHead.className = 'ttm-explore-head';
-
-    this.exploreTitleEl = document.createElement('div');
-    this.exploreTitleEl.className = 'ttm-explore-title';
-    this.exploreTitleEl.textContent = t('explore.title');
-
-    this.exploreRefreshBtnEl = document.createElement('button');
-    this.exploreRefreshBtnEl.type = 'button';
-    this.exploreRefreshBtnEl.className = 'ttm-explore-refresh-btn';
-    this.exploreRefreshBtnEl.title = t('explore.refreshAria');
-    this.exploreRefreshBtnEl.setAttribute('aria-label', t('explore.refreshAria'));
-    this.exploreRefreshBtnEl.innerHTML =
-      '<svg class="ttm-explore-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
-    this.exploreRefreshBtnEl.addEventListener('click', () => {
-      void this.refreshPublicDirectory();
-    });
-
-    exploreHead.appendChild(this.exploreTitleEl);
-    exploreHead.appendChild(this.exploreRefreshBtnEl);
-
-    this.exploreSubtitleEl = document.createElement('div');
-    this.exploreSubtitleEl.className = 'ttm-explore-subtitle';
-    this.exploreSubtitleEl.textContent = t('explore.subtitle');
-
-    this.publicDirListEl = document.createElement('div');
-    this.publicDirListEl.className = 'ttm-explore-list';
-
-    this.publicDirLoadMoreBtnEl = document.createElement('button');
-    this.publicDirLoadMoreBtnEl.type = 'button';
-    this.publicDirLoadMoreBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-explore-more-btn';
-    this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
-    this.publicDirLoadMoreBtnEl.style.display = 'none';
-    this.publicDirLoadMoreBtnEl.addEventListener('click', () => {
-      void this.loadMorePublicDirectory();
-    });
-
-    exploreCard.appendChild(exploreHead);
-    exploreCard.appendChild(this.exploreSubtitleEl);
-    exploreCard.appendChild(this.publicDirListEl);
-    exploreCard.appendChild(this.publicDirLoadMoreBtnEl);
-
     // Painel focal: Procurar e convidar contacto (@utilizador ou telefone exato)
     const inviteCard = document.createElement('div');
     inviteCard.className = 'ttm-panel-card ttm-invite-card';
@@ -2933,11 +2873,6 @@ export class ChatUI {
       onMarkMatchSeen: this.events.onMarkDatingMatchSeen,
       onUploadPhoto: this.events.onUploadDatingPhoto,
       onRemovePhoto: this.events.onRemoveDatingPhoto,
-      onDiscoverModeChange: (mode) => {
-        if (mode === 'people' && !this.publicDirLoading && this.publicDirEntries.length === 0) {
-          void this.refreshPublicDirectory();
-        }
-      },
       onSelfPhotoChanged: (uid, photoUrl) => {
         this.refreshAccountAvatars(uid, photoUrl);
       },
@@ -2972,21 +2907,28 @@ export class ChatUI {
         await this.events.onBlockUser(targetUid, targetName);
         this.openBlockedDoneModal(targetName);
       },
-      onInspectCandidate: (candidate) => {
+      onInspectDiscoveryItem: (item) => {
         this.openUniversalProfileSheet({
-          uid: candidate.uid,
-          talk2tmId: candidate.talk2tmId,
-          displayName: candidate.displayName,
-          photoUrl: shouldDisplayCandidatePhoto(candidate) ? (candidate.photoUrl || null) : null,
-          age: candidate.age,
-          gender: candidate.gender,
-          countryCode: candidate.countryCode,
-          city: candidate.city,
-          intent: candidate.intent,
-          bio: candidate.bio,
-          source: 'dating',
-          datingLoaded: true,
+          uid: item.uid,
+          talk2tmId: item.talk2tmId,
+          displayName: item.displayName,
+          username: item.username,
+          photoUrl: item.photoUrl || null,
+          age: item.age,
+          gender: item.gender,
+          countryCode: item.countryCode,
+          city: item.city,
+          intent: item.intent,
+          bio: item.bio,
+          publicNote: item.publicNote,
+          isOnline: item.isOnline,
+          source: item.source,
+          datingLoaded: Boolean(item.datingCandidate),
+          publicLoaded: Boolean(item.directoryEntry),
         });
+      },
+      onLoadMoreDirectory: () => {
+        void this.loadMorePublicDirectory();
       },
       onInspectMatchPartner: (match) => {
         const myUid = this.currentSession?.userId || '';
@@ -3023,8 +2965,6 @@ export class ChatUI {
         });
       },
     });
-    // Monta Explorar Pessoas dentro da vista dedicada em Descobrir -> Pessoas (isolamento absoluto de dados)
-    this.datingPanel.getPublicPeopleSlot().appendChild(exploreCard);
     this.datingPanel.rootEl.style.display = 'flex';
 
     this.hubContentEl.appendChild(this.datingPanel.rootEl);
@@ -3180,7 +3120,7 @@ export class ChatUI {
       if (this.currentSession?.talk2tmId) {
         void this.datingPanel.loadForSession(this.currentSession);
       }
-      if (dest === 'discover' && this.datingPanel.getDiscoverMode() === 'people' && !this.publicDirLoading && this.publicDirEntries.length === 0) {
+      if (dest === 'discover' && !this.publicDirLoading && (this.datingPanel?.getDirectoryEntries().length ?? 0) === 0) {
         void this.refreshPublicDirectory();
       }
     } else if (dest === 'account') {
@@ -3667,7 +3607,6 @@ export class ChatUI {
         version: 2,
       };
       this.events.onUpdateSettings(this.settings);
-      this.syncLockButtonLabel();
       this.updateInactivityBadge();
       this.closeSettingsModal();
     });
@@ -4594,7 +4533,6 @@ export class ChatUI {
     this.isEphemeralActive = false;
     this.outgoingTargetNameCache.clear();
     this.selfPhotoOverrideByUid.clear();
-    this.publicDirEntries = [];
     this.publicDirHasMore = false;
     this.publicDirNextCursor = undefined;
     this.publicDirLoading = false;
@@ -4626,8 +4564,6 @@ export class ChatUI {
     this.currentRoom = null;
     this.clearMessages();
     if (this.roomInfoEl) this.roomInfoEl.innerHTML = '';
-    if (this.publicDirListEl) this.publicDirListEl.innerHTML = '';
-    if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
     if (this.chatsIncomingListEl) this.chatsIncomingListEl.innerHTML = '';
     if (this.chatsIncomingSectionEl) this.chatsIncomingSectionEl.style.display = 'none';
     if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
@@ -4823,17 +4759,6 @@ export class ChatUI {
 
   public getAppWrapper(): HTMLElement {
     return this.appWrapper;
-  }
-
-  private syncLockButtonLabel(): void {
-    if (!this.lockBtnEl) return;
-    if (normalizeAppearanceMode(this.settings.appearance) === 'calculator') {
-      this.lockBtnEl.textContent = t('chat.lockCalcBtn');
-      this.lockBtnEl.title = t('chat.lockCalcTitle');
-    } else {
-      this.lockBtnEl.textContent = t('chat.lockDefaultBtn');
-      this.lockBtnEl.title = t('chat.lockDefaultTitle');
-    }
   }
 
   private returnToEntryScreen(): void {
@@ -5617,7 +5542,6 @@ export class ChatUI {
     // 3. Conversas Bilaterais Ativas (lista pesquisável, linha clicável)
     this.renderConversationsList();
 
-    this.renderPublicDirectoryList();
     if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
       this.renderUniversalProfileSheet();
     }
@@ -5770,36 +5694,22 @@ export class ChatUI {
 
   public filterBlockedFromPublicDirectory(blockedUids: ReadonlySet<string>): void {
     if (!blockedUids || blockedUids.size === 0) return;
-    const before = this.publicDirEntries.length;
-    this.publicDirEntries = this.publicDirEntries.filter((entry) => !blockedUids.has(entry.uid));
+    this.datingPanel?.filterBlockedCandidates(blockedUids);
     if (
       this.activeProfileTarget &&
       blockedUids.has(this.activeProfileTarget.uid)
     ) {
       this.closePublicProfileModal();
     }
-    if (this.publicDirEntries.length !== before) {
-      this.renderPublicDirectoryList();
-    }
   }
 
   public async refreshPublicDirectory(): Promise<void> {
     if (!this.events.onLoadPublicDirectory || this.publicDirLoading) return;
     this.publicDirLoading = true;
-    if (this.exploreRefreshBtnEl) {
-      this.exploreRefreshBtnEl.disabled = true;
-      this.exploreRefreshBtnEl.classList.add('is-loading');
-    }
-    if (this.publicDirEntries.length === 0 && this.publicDirListEl) {
-      this.publicDirListEl.innerHTML = '';
-      const loadingEl = document.createElement('div');
-      loadingEl.className = 'ttm-connect-empty';
-      loadingEl.textContent = t('explore.loading');
-      this.publicDirListEl.appendChild(loadingEl);
-    }
+    let nextEntries: PublicDirectoryEntry[] = [];
     try {
       const res = await this.events.onLoadPublicDirectory(undefined);
-      this.publicDirEntries = res.entries || [];
+      nextEntries = res.entries || [];
       this.publicDirHasMore = Boolean(res.hasMore);
       this.publicDirNextCursor = res.nextCursorUpdatedAt;
       this.publicDirUnavailable = Boolean(res.unavailable);
@@ -5807,11 +5717,7 @@ export class ChatUI {
       this.publicDirUnavailable = true;
     } finally {
       this.publicDirLoading = false;
-      if (this.exploreRefreshBtnEl) {
-        this.exploreRefreshBtnEl.disabled = false;
-        this.exploreRefreshBtnEl.classList.remove('is-loading');
-      }
-      this.renderPublicDirectoryList();
+      this.datingPanel?.setDirectoryEntries(nextEntries, this.publicDirHasMore);
     }
   }
 
@@ -5820,21 +5726,22 @@ export class ChatUI {
       return;
     }
     this.publicDirLoading = true;
-    this.publicDirLoadMoreBtnEl.disabled = true;
     try {
       const res = await this.events.onLoadPublicDirectory(this.publicDirNextCursor);
-      const existingUids = new Set(this.publicDirEntries.map((e) => e.uid));
+      const currentEntries = this.datingPanel?.getDirectoryEntries() || [];
+      const existingUids = new Set(currentEntries.map((e) => e.uid));
       const nextEntries = (res.entries || []).filter((e) => !existingUids.has(e.uid));
-      this.publicDirEntries = [...this.publicDirEntries, ...nextEntries];
       this.publicDirHasMore = Boolean(res.hasMore);
       this.publicDirNextCursor = res.nextCursorUpdatedAt;
       this.publicDirUnavailable = Boolean(res.unavailable);
+      this.datingPanel?.setDirectoryEntries(
+        [...currentEntries, ...nextEntries],
+        this.publicDirHasMore
+      );
     } catch {
       this.publicDirUnavailable = true;
     } finally {
       this.publicDirLoading = false;
-      this.publicDirLoadMoreBtnEl.disabled = false;
-      this.renderPublicDirectoryList();
     }
   }
 
@@ -5863,222 +5770,6 @@ export class ChatUI {
     return { status: 'idle' };
   }
 
-  private renderPublicDirectoryList(): void {
-    if (!this.publicDirListEl) return;
-    this.publicDirListEl.innerHTML = '';
-
-    if (this.publicDirLoading && this.publicDirEntries.length === 0) {
-      const loading = document.createElement('div');
-      loading.className = 'ttm-connect-empty';
-      loading.textContent = t('explore.loading');
-      this.publicDirListEl.appendChild(loading);
-      if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
-      return;
-    }
-
-    if (this.publicDirEntries.length === 0) {
-      const recovery = document.createElement('div');
-      recovery.className = 'ttm-dating-recovery ttm-people-recovery';
-
-      const title = document.createElement('div');
-      title.className = 'ttm-dating-card-name';
-      title.textContent = t('explore.recoveryTitle');
-
-      const empty = document.createElement('div');
-      empty.className = this.publicDirUnavailable
-        ? 'ttm-connect-empty is-unavailable'
-        : 'ttm-connect-empty';
-      empty.textContent = this.publicDirUnavailable ? t('explore.unavailableHint') : t('explore.empty');
-
-      const actions = document.createElement('div');
-      actions.className = 'ttm-dating-empty-actions';
-
-      const switchDatingBtn = document.createElement('button');
-      switchDatingBtn.type = 'button';
-      switchDatingBtn.className = 'ttm-btn ttm-btn-primary';
-      switchDatingBtn.textContent = t('explore.recoverySwitchDatingBtn');
-      switchDatingBtn.addEventListener('click', () => {
-        this.datingPanel?.setDiscoverMode('dating');
-      });
-
-      const refreshBtn = document.createElement('button');
-      refreshBtn.type = 'button';
-      refreshBtn.className = 'ttm-btn ttm-btn-secondary';
-      refreshBtn.textContent = t('explore.recoveryRefreshBtn');
-      refreshBtn.addEventListener('click', () => {
-        void this.refreshPublicDirectory();
-      });
-
-      actions.appendChild(switchDatingBtn);
-      actions.appendChild(refreshBtn);
-      recovery.appendChild(title);
-      recovery.appendChild(empty);
-      recovery.appendChild(actions);
-      this.publicDirListEl.appendChild(recovery);
-      if (this.publicDirLoadMoreBtnEl) this.publicDirLoadMoreBtnEl.style.display = 'none';
-      return;
-    }
-
-    if (this.publicDirUnavailable) {
-      const notice = document.createElement('div');
-      notice.className = 'ttm-connect-empty is-unavailable';
-      notice.textContent = t('explore.unavailableHint');
-      this.publicDirListEl.appendChild(notice);
-    }
-
-    for (const entry of this.publicDirEntries) {
-      const row = document.createElement('div');
-      row.className = 'ttm-explore-row';
-
-      const mainLine = document.createElement('div');
-      mainLine.className = 'ttm-explore-main is-inspectable';
-      mainLine.setAttribute('role', 'button');
-      mainLine.tabIndex = 0;
-      mainLine.setAttribute('aria-label', t('explore.viewProfileAria', { name: entry.displayName }));
-      mainLine.addEventListener('click', () => {
-        this.openPublicProfileModal(entry);
-      });
-      mainLine.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          this.openPublicProfileModal(entry);
-        }
-      });
-
-      // EXCLUSIVAMENTE a foto autorizada por entry.photoUrl (nunca cache interno de Dating)
-      const avatarEl = createMonogramAvatar(
-        entry.displayName,
-        entry.uid,
-        'md',
-        entry.photoUrl || undefined
-      );
-      avatarEl.classList.add('ttm-explore-avatar');
-      if (!entry.photoUrl) {
-        avatarEl.classList.add('is-neutral-monogram');
-      }
-
-      const info = document.createElement('div');
-      info.className = 'ttm-explore-info';
-
-      const nameLine = document.createElement('div');
-      nameLine.className = 'ttm-explore-name-line';
-
-      const nameEl = document.createElement('div');
-      nameEl.className = 'ttm-explore-name';
-      nameEl.textContent = entry.displayName;
-      nameLine.appendChild(nameEl);
-
-      const rel = this.getDirectoryPeerRelation(entry.uid);
-      if (rel.status !== 'connected') {
-        const badge = document.createElement('span');
-        badge.className = 'ttm-explore-status-badge';
-        if (rel.status === 'outgoing') {
-          badge.classList.add('is-muted');
-          badge.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
-        } else {
-          badge.classList.add('is-available');
-          badge.textContent = t('explore.availableBadge');
-        }
-        nameLine.appendChild(badge);
-      }
-      info.appendChild(nameLine);
-
-      if (entry.username) {
-        const userEl = document.createElement('div');
-        userEl.className = 'ttm-explore-username';
-        userEl.textContent = `@${entry.username}`;
-        info.appendChild(userEl);
-      }
-
-      if (entry.publicNote) {
-        const noteEl = document.createElement('div');
-        noteEl.className = 'ttm-explore-note';
-        noteEl.textContent = entry.publicNote;
-        info.appendChild(noteEl);
-      }
-
-      mainLine.appendChild(avatarEl);
-      mainLine.appendChild(info);
-
-      const actionsRow = document.createElement('div');
-      actionsRow.className = 'ttm-explore-actions';
-
-      if (rel.status === 'idle') {
-        const inviteBtn = document.createElement('button');
-        inviteBtn.type = 'button';
-        inviteBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-explore-action-btn';
-        inviteBtn.textContent = t('explore.inviteAction');
-        inviteBtn.addEventListener('click', async () => {
-          if (!this.events.onInviteDirectoryPerson) return;
-          inviteBtn.disabled = true;
-          inviteBtn.textContent = t('connect.invitingBtn');
-          try {
-            await this.events.onInviteDirectoryPerson(entry);
-          } catch (err) {
-            this.showConnectFeedback(this.extractReadableError(err), true);
-            inviteBtn.disabled = false;
-            inviteBtn.textContent = t('explore.inviteAction');
-          }
-        });
-        actionsRow.appendChild(inviteBtn);
-      } else if (rel.status === 'outgoing') {
-        const sentTag = document.createElement('span');
-        sentTag.className = 'ttm-explore-status-text';
-        sentTag.textContent = rel.pendingSync ? t('connect.awaitingSyncPending') : t('explore.inviteSent');
-        actionsRow.appendChild(sentTag);
-      } else if (rel.status === 'incoming' && rel.incomingInvite) {
-        const acceptBtn = document.createElement('button');
-        acceptBtn.type = 'button';
-        acceptBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-explore-action-btn';
-        acceptBtn.textContent = t('explore.acceptInvite');
-        acceptBtn.addEventListener('click', async () => {
-          acceptBtn.disabled = true;
-          try {
-            await this.events.onAcceptInvite?.(rel.incomingInvite!);
-          } catch (err) {
-            this.showConnectFeedback(this.extractReadableError(err), true);
-            acceptBtn.disabled = false;
-          }
-        });
-        actionsRow.appendChild(acceptBtn);
-      } else if (rel.status === 'connected' && rel.conversation) {
-        const openLink = document.createElement('button');
-        openLink.type = 'button';
-        openLink.className = 'ttm-explore-text-link';
-        openLink.textContent = `${t('explore.connectedShort')} →`;
-        openLink.addEventListener('click', async () => {
-          openLink.disabled = true;
-          try {
-            await this.events.onOpenConversation?.(rel.conversation!.conversationId);
-          } catch (err) {
-            this.showConnectFeedback(this.extractReadableError(err), true);
-            openLink.disabled = false;
-          }
-        });
-        actionsRow.appendChild(openLink);
-      }
-
-      const viewLink = document.createElement('button');
-      viewLink.type = 'button';
-      viewLink.className = 'ttm-btn-mini ttm-explore-view-btn';
-      viewLink.textContent = t('explore.viewProfileAction');
-      viewLink.addEventListener('click', () => {
-        this.openPublicProfileModal(entry);
-      });
-
-      actionsRow.appendChild(viewLink);
-
-      row.appendChild(mainLine);
-      row.appendChild(actionsRow);
-      this.publicDirListEl.appendChild(row);
-    }
-
-    if (this.publicDirLoadMoreBtnEl) {
-      this.publicDirLoadMoreBtnEl.style.display = this.publicDirHasMore ? 'inline-flex' : 'none';
-      this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
-    }
-  }
-
   private formatProfileIntentLabel(intent: DatingIntent): string {
     if (intent === 'serious') return t('dating.intentSerious');
     if (intent === 'chat') return t('dating.intentChat');
@@ -6100,7 +5791,7 @@ export class ChatUI {
   private buildPublicProfileModal(): void {
     this.publicProfileModalEl = document.createElement('div');
     this.publicProfileModalEl.id = 'ttm-public-profile-modal';
-    this.publicProfileModalEl.className = 'ttm-modal-backdrop';
+    this.publicProfileModalEl.className = 'ttm-modal-backdrop ttm-profile-drawer-backdrop';
     this.publicProfileModalEl.style.display = 'none';
     this.publicProfileModalEl.addEventListener('click', (e) => {
       if (e.target === this.publicProfileModalEl) {
@@ -6109,7 +5800,20 @@ export class ChatUI {
     });
 
     this.publicProfileBoxEl = document.createElement('div');
-    this.publicProfileBoxEl.className = 'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box';
+    this.publicProfileBoxEl.className =
+      'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box ttm-profile-drawer';
+    this.publicProfileBoxEl.setAttribute('role', 'dialog');
+    this.publicProfileBoxEl.setAttribute('aria-modal', 'true');
+
+    this.publicProfileTopCloseBtnEl = document.createElement('button');
+    this.publicProfileTopCloseBtnEl.type = 'button';
+    this.publicProfileTopCloseBtnEl.className = 'ttm-drawer-close-btn';
+    this.publicProfileTopCloseBtnEl.setAttribute('aria-label', t('common.close'));
+    this.publicProfileTopCloseBtnEl.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    this.publicProfileTopCloseBtnEl.addEventListener('click', () => {
+      this.closePublicProfileModal();
+    });
 
     this.publicProfileHeroWrapEl = document.createElement('div');
     this.publicProfileHeroWrapEl.className = 'ttm-profile-sheet-hero';
@@ -6145,6 +5849,10 @@ export class ChatUI {
 
     this.publicProfileNameEl = document.createElement('div');
     this.publicProfileNameEl.className = 'ttm-sheet-title ttm-profile-sheet-name';
+
+    this.publicProfileStatusEl = document.createElement('div');
+    this.publicProfileStatusEl.className = 'ttm-profile-status-pill';
+    this.publicProfileStatusEl.style.display = 'none';
 
     this.publicProfileUsernameEl = document.createElement('div');
     this.publicProfileUsernameEl.className = 'ttm-explore-username ttm-public-profile-username';
@@ -6207,8 +5915,14 @@ export class ChatUI {
     this.publicProfileSecondaryBtnEl.className = 'ttm-btn ttm-btn-secondary';
     this.publicProfileSecondaryBtnEl.style.display = 'none';
 
+    this.publicProfileInviteBtnEl = document.createElement('button');
+    this.publicProfileInviteBtnEl.type = 'button';
+    this.publicProfileInviteBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.publicProfileInviteBtnEl.style.display = 'none';
+
     primaryRow.appendChild(this.publicProfilePrimaryBtnEl);
     primaryRow.appendChild(this.publicProfileSecondaryBtnEl);
+    primaryRow.appendChild(this.publicProfileInviteBtnEl);
 
     this.publicProfileSafetyRowEl = document.createElement('div');
     this.publicProfileSafetyRowEl.className = 'ttm-public-profile-safety-row';
@@ -6284,9 +5998,17 @@ export class ChatUI {
     this.profileActivityBoxEl.className = 'ttm-profile-activity-box';
     this.profileActivityBoxEl.style.display = 'none';
 
+    // Contentor preparado para futuras interações em grupo
+    this.profileGroupSlotEl = document.createElement('div');
+    this.profileGroupSlotEl.className = 'ttm-profile-group-slot';
+    this.profileGroupSlotEl.setAttribute('data-slot', 'group-actions');
+    this.profileGroupSlotEl.style.display = 'none';
+
+    this.publicProfileBoxEl.appendChild(this.publicProfileTopCloseBtnEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileHeroWrapEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileAvatarSlotEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileNameEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileStatusEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileUsernameEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileMetaEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileLoadingEl);
@@ -6295,6 +6017,7 @@ export class ChatUI {
     this.publicProfileBoxEl.appendChild(this.publicProfileIcebreakersWrapEl);
     this.publicProfileBoxEl.appendChild(this.profileActivityBoxEl);
     this.publicProfileBoxEl.appendChild(this.profileContextSectionEl);
+    this.publicProfileBoxEl.appendChild(this.profileGroupSlotEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileHintEl);
     this.publicProfileBoxEl.appendChild(actions);
     this.publicProfileModalEl.appendChild(this.publicProfileBoxEl);
@@ -6333,6 +6056,22 @@ export class ChatUI {
       typeof target.age === 'number' && target.age >= 18
         ? `${target.displayName}, ${target.age}`
         : target.displayName;
+
+    if (typeof target.isOnline === 'boolean') {
+      this.publicProfileStatusEl.innerHTML = '';
+      const dot = document.createElement('span');
+      dot.className = `ttm-discover-status-dot ${target.isOnline ? 'is-online' : 'is-offline'}`;
+      dot.setAttribute('aria-hidden', 'true');
+      const txt = document.createElement('span');
+      txt.textContent = target.isOnline ? t('chat.netState.online') : t('chat.netState.offline');
+      this.publicProfileStatusEl.appendChild(dot);
+      this.publicProfileStatusEl.appendChild(txt);
+      this.publicProfileStatusEl.classList.toggle('is-online', target.isOnline);
+      this.publicProfileStatusEl.style.display = 'inline-flex';
+    } else {
+      this.publicProfileStatusEl.innerHTML = '';
+      this.publicProfileStatusEl.style.display = 'none';
+    }
 
     if (target.username) {
       this.publicProfileUsernameEl.textContent = `@${target.username}`;
@@ -6400,6 +6139,7 @@ export class ChatUI {
     this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
     this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
     this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
+    this.publicProfileTopCloseBtnEl.setAttribute('aria-label', t('common.close'));
     this.publicProfileSafetyRowEl.style.display =
       !isSelf && !isLegacyTarget ? 'flex' : 'none';
 
@@ -6415,12 +6155,16 @@ export class ChatUI {
   ): void {
     const primaryBtn = this.publicProfilePrimaryBtnEl;
     const secondaryBtn = this.publicProfileSecondaryBtnEl;
+    const inviteBtn = this.publicProfileInviteBtnEl;
     primaryBtn.disabled = false;
     secondaryBtn.disabled = false;
+    inviteBtn.disabled = false;
     primaryBtn.onclick = null;
     secondaryBtn.onclick = null;
+    inviteBtn.onclick = null;
     primaryBtn.style.display = 'inline-flex';
     secondaryBtn.style.display = 'none';
+    inviteBtn.style.display = 'none';
     this.publicProfileIcebreakersWrapEl.style.display = 'none';
     this.publicProfileIcebreakersListEl.innerHTML = '';
 
@@ -6496,6 +6240,42 @@ export class ChatUI {
       return;
     }
 
+    const canInvite =
+      !isLegacyTarget &&
+      Boolean(target.username || (target.publicLoaded && target.talk2tmId));
+
+    const bindInviteAction = (btn: HTMLButtonElement) => {
+      btn.textContent = t('explore.inviteAction');
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = t('connect.invitingBtn');
+        try {
+          if (this.events.onInviteExplorableProfile) {
+            await this.events.onInviteExplorableProfile(target);
+          } else if (this.events.onInviteDirectoryPerson && target.talk2tmId) {
+            await this.events.onInviteDirectoryPerson({
+              uid: target.uid,
+              talk2tmId: target.talk2tmId,
+              displayName: target.displayName,
+              username: target.username,
+              photoUrl: target.photoUrl,
+              publicNote: target.publicNote,
+              visibility: 'public',
+              active: true,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          if (this.activeProfileTarget) {
+            this.syncUniversalProfileActions(this.activeProfileTarget, isSelf, isLegacyTarget);
+          }
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+          btn.disabled = false;
+          btn.textContent = t('explore.inviteAction');
+        }
+      };
+    };
+
     if (target.source === 'dating') {
       primaryBtn.textContent = t('explore.likeAction');
       primaryBtn.onclick = async () => {
@@ -6508,6 +6288,32 @@ export class ChatUI {
         this.closePublicProfileModal();
         await this.datingPanel?.triggerPassForCandidate(target.uid);
       };
+      if (rel.status === 'outgoing') {
+        inviteBtn.style.display = 'inline-flex';
+        inviteBtn.textContent = rel.pendingSync
+          ? t('connect.awaitingSyncPending')
+          : t('explore.inviteSent');
+        inviteBtn.disabled = true;
+      } else if (rel.status === 'incoming' && rel.incomingInvite) {
+        inviteBtn.style.display = 'inline-flex';
+        inviteBtn.textContent = t('explore.acceptInvite');
+        inviteBtn.onclick = async () => {
+          inviteBtn.disabled = true;
+          try {
+            await this.events.onAcceptInvite?.(rel.incomingInvite!);
+            this.closePublicProfileModal();
+          } catch (err) {
+            this.showTemporaryNotice(this.extractReadableError(err));
+            inviteBtn.disabled = false;
+          }
+        };
+      } else if (
+        canInvite &&
+        (this.events.onInviteExplorableProfile || this.events.onInviteDirectoryPerson)
+      ) {
+        inviteBtn.style.display = 'inline-flex';
+        bindInviteAction(inviteBtn);
+      }
       return;
     }
 
@@ -6548,39 +6354,8 @@ export class ChatUI {
       return;
     }
 
-    const canInvite =
-      !isLegacyTarget &&
-      Boolean(target.username || (target.publicLoaded && target.talk2tmId));
     if (canInvite && (this.events.onInviteExplorableProfile || this.events.onInviteDirectoryPerson)) {
-      primaryBtn.textContent = t('explore.inviteAction');
-      primaryBtn.onclick = async () => {
-        primaryBtn.disabled = true;
-        primaryBtn.textContent = t('connect.invitingBtn');
-        try {
-          if (this.events.onInviteExplorableProfile) {
-            await this.events.onInviteExplorableProfile(target);
-          } else if (this.events.onInviteDirectoryPerson && target.talk2tmId) {
-            await this.events.onInviteDirectoryPerson({
-              uid: target.uid,
-              talk2tmId: target.talk2tmId,
-              displayName: target.displayName,
-              username: target.username,
-              photoUrl: target.photoUrl,
-              publicNote: target.publicNote,
-              visibility: 'public',
-              active: true,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-          if (this.activeProfileTarget) {
-            this.syncUniversalProfileActions(this.activeProfileTarget, isSelf, isLegacyTarget);
-          }
-        } catch (err) {
-          this.showTemporaryNotice(this.extractReadableError(err));
-          primaryBtn.disabled = false;
-          primaryBtn.textContent = t('explore.inviteAction');
-        }
-      };
+      bindInviteAction(primaryBtn);
       return;
     }
 
@@ -6634,19 +6409,6 @@ export class ChatUI {
           }
         });
     }
-  }
-
-  public openPublicProfileModal(entry: PublicDirectoryEntry): void {
-    this.openUniversalProfileSheet({
-      uid: entry.uid,
-      talk2tmId: entry.talk2tmId,
-      displayName: entry.displayName,
-      username: entry.username,
-      photoUrl: entry.photoUrl || null,
-      publicNote: entry.publicNote,
-      source: 'people',
-      publicLoaded: true,
-    });
   }
 
   public closePublicProfileModal(): void {
@@ -7708,7 +7470,6 @@ export class ChatUI {
     this.connectionsBtnEl.title = t('chat.connectionsTitle');
     this.settingsBtnEl.title = t('chat.settingsTitle');
     this.settingsBtnEl.setAttribute('aria-label', t('chat.settingsBtn'));
-    this.syncLockButtonLabel();
     this.updateConnectionState(this.lastConnectionState);
 
     // Tela manual de PIN
@@ -7842,12 +7603,6 @@ export class ChatUI {
         rate: 0,
       });
     }
-    this.exploreTitleEl.textContent = t('explore.title');
-    this.exploreSubtitleEl.textContent = t('explore.subtitle');
-    this.exploreRefreshBtnEl.title = t('explore.refreshAria');
-    this.exploreRefreshBtnEl.setAttribute('aria-label', t('explore.refreshAria'));
-    this.publicDirLoadMoreBtnEl.textContent = t('explore.loadMoreBtn');
-    this.renderPublicDirectoryList();
     if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
       this.renderUniversalProfileSheet();
     }
@@ -8275,7 +8030,7 @@ export class ChatUI {
       card.className = 'ttm-connect-item ttm-invite-card ttm-media-request-card';
 
       const requesterLabel =
-        this.publicDirEntries.find((e) => e.uid === reqDoc.toUid)?.displayName ||
+        this.datingPanel?.getDirectoryEntries().find((e) => e.uid === reqDoc.toUid)?.displayName ||
         t('media.requesterFallback');
       const kindLabel =
         reqDoc.kind === 'photo'
@@ -8346,7 +8101,7 @@ export class ChatUI {
     if (!this.events.onRespondPreMatchRequest) return;
     const targetName =
       requesterName ||
-      this.publicDirEntries.find((e) => e.uid === requestDoc.toUid)?.displayName ||
+      this.datingPanel?.getDirectoryEntries().find((e) => e.uid === requestDoc.toUid)?.displayName ||
       t('media.requesterFallback');
     const mode =
       requestDoc.kind === 'photo'
