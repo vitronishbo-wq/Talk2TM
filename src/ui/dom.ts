@@ -385,7 +385,10 @@ export class ChatUI {
   private activeOobEmail: string | null = null;
 
   // Hub de Conexões Bilaterais & Descoberta
+  private headerBackBtnEl!: HTMLButtonElement;
+  private lockAppBtnEl!: HTMLButtonElement;
   private connectionsBtnEl!: HTMLButtonElement;
+  private hubNavHistory: Array<'discover' | 'matches' | 'connections' | 'account'> = [];
   private connectViewEl!: HTMLElement;
   private hubNavEl!: HTMLElement;
   private navDiscoverBtnEl!: HTMLButtonElement;
@@ -551,10 +554,15 @@ export class ChatUI {
   private publicProfilePrimaryBtnEl!: HTMLButtonElement;
   private publicProfileSecondaryBtnEl!: HTMLButtonElement;
   private publicProfileInviteBtnEl!: HTMLButtonElement;
-  private publicProfileSafetyRowEl!: HTMLElement;
+  private publicProfileMoreWrapEl!: HTMLElement;
+  private publicProfileMoreBtnEl!: HTMLButtonElement;
+  private publicProfileMoreMenuEl!: HTMLElement;
   private publicProfileReportBtnEl!: HTMLButtonElement;
   private publicProfileBlockBtnEl!: HTMLButtonElement;
   private publicProfileCloseBtnEl!: HTMLButtonElement;
+  private isPublicProfileMoreOpen = false;
+  private isPublicProfileBlockConfirmPending = false;
+  private publicProfileBlockConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private activeProfileTarget: ExplorableProfileTarget | null = null;
   private activeProfileFetchNonce = 0;
   private isProfilePhotoExpanded = false;
@@ -593,7 +601,6 @@ export class ChatUI {
 
   // Tela de Chat
   private chatViewEl!: HTMLElement;
-  private chatBlockBtnEl!: HTMLButtonElement;
   private chatProposeActivityBtnEl!: HTMLButtonElement;
   private chatMissionCardEl!: HTMLElement;
   private activities: Activity[] = [];
@@ -621,8 +628,6 @@ export class ChatUI {
     matchId?: string | null;
     defaultCity?: string;
   } | null = null;
-  private isChatBlockConfirmPending = false;
-  private chatBlockConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private currentChatPartnerUid: string | null = null;
   private currentChatPartnerName = '';
   private isChatBlocked = false;
@@ -848,6 +853,16 @@ export class ChatUI {
     this.statusEl.innerHTML = this.getNetworkIconSvg();
 
     // Ações do cabeçalho sistematizadas
+    this.headerBackBtnEl = document.createElement('button');
+    this.headerBackBtnEl.type = 'button';
+    this.headerBackBtnEl.className = 'ttm-btn ttm-btn-def ttm-btn-icon ttm-btn-back';
+    this.headerBackBtnEl.innerHTML = this.getBackArrowIconSvg();
+    this.headerBackBtnEl.title = t('common.back');
+    this.headerBackBtnEl.setAttribute('aria-label', t('common.back'));
+    this.headerBackBtnEl.addEventListener('click', () => {
+      this.handleHeaderBackNavigation();
+    });
+
     const headerActions = document.createElement('div');
     headerActions.className = 'ttm-header-actions';
 
@@ -872,11 +887,23 @@ export class ChatUI {
     });
     this.settingsBtnEl = settingsBtn;
 
+    this.lockAppBtnEl = document.createElement('button');
+    this.lockAppBtnEl.type = 'button';
+    this.lockAppBtnEl.className = 'ttm-btn ttm-btn-def ttm-btn-icon ttm-btn-padlock';
+    this.lockAppBtnEl.innerHTML = this.getPadlockIconSvg();
+    this.lockAppBtnEl.title = t('chat.lockDefaultTitle');
+    this.lockAppBtnEl.setAttribute('aria-label', t('chat.lockDefaultTitle'));
+    this.lockAppBtnEl.addEventListener('click', () => {
+      this.events.onLockToCalculator();
+    });
+
     headerActions.appendChild(this.connectionsBtnEl);
     headerActions.appendChild(settingsBtn);
+    headerActions.appendChild(this.lockAppBtnEl);
 
     const headerTopRow = document.createElement('div');
     headerTopRow.className = 'ttm-header-row';
+    headerTopRow.appendChild(this.headerBackBtnEl);
     headerTopRow.appendChild(brandEl);
     headerTopRow.appendChild(this.statusEl);
     headerTopRow.appendChild(headerActions);
@@ -3180,7 +3207,20 @@ export class ChatUI {
     this.accountSectionEl.style.display = dest === 'account' ? 'flex' : 'none';
   }
 
-  private setHubDestination(dest: 'discover' | 'matches' | 'connections' | 'account'): void {
+  private setHubDestination(
+    dest: 'discover' | 'matches' | 'connections' | 'account',
+    options?: { fromBack?: boolean }
+  ): void {
+    const prevDest = this.activeHubDest;
+    if (!options?.fromBack && prevDest && prevDest !== dest && !this.appWrapper.classList.contains('is-desktop-split')) {
+      if (this.hubNavHistory[this.hubNavHistory.length - 1] !== prevDest) {
+        this.hubNavHistory.push(prevDest);
+        if (this.hubNavHistory.length > 10) {
+          this.hubNavHistory.shift();
+        }
+      }
+    }
+
     if (this.appWrapper.classList.contains('is-desktop-split')) {
       if (dest === 'connections') {
         this.applyHubDestinationDom('connections');
@@ -3309,20 +3349,9 @@ export class ChatUI {
       }
     });
 
-    this.chatBlockBtnEl = document.createElement('button');
-    this.chatBlockBtnEl.type = 'button';
-    this.chatBlockBtnEl.className = 'ttm-topbar-link ttm-topbar-danger';
-    this.chatBlockBtnEl.textContent = t('safety.blockUserBtn');
-    this.chatBlockBtnEl.title = t('safety.blockUserTitle');
-    this.chatBlockBtnEl.style.display = 'none';
-    this.chatBlockBtnEl.addEventListener('click', () => {
-      void this.handleChatBlockClick();
-    });
-
     topBarActions.appendChild(this.loadOlderBtn);
     topBarActions.appendChild(this.selectModeBtn);
     topBarActions.appendChild(this.chatProposeActivityBtnEl);
-    topBarActions.appendChild(this.chatBlockBtnEl);
 
     this.inactivityNoticeEl = document.createElement('span');
     this.inactivityNoticeEl.className = 'ttm-lock-badge';
@@ -5005,7 +5034,8 @@ export class ChatUI {
     this.renderedVaultMedia.clear();
     this.chatMediaTransferProgress.clear();
     this.renderIncomingMediaRequests();
-    this.resetChatBlockConfirmState();
+    this.hubNavHistory = [];
+    this.resetPublicProfileBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
     this.isEphemeralActive = false;
@@ -5139,43 +5169,77 @@ export class ChatUI {
     }
   }
 
-  private resetChatBlockConfirmState(): void {
-    if (this.chatBlockConfirmTimerId) {
-      clearTimeout(this.chatBlockConfirmTimerId);
-      this.chatBlockConfirmTimerId = null;
+  public handleHeaderBackNavigation(): void {
+    if (this.activityModalEl?.style.display === 'flex') {
+      this.closeActivityProposalModal();
+      return;
     }
-    this.isChatBlockConfirmPending = false;
-    if (this.chatBlockBtnEl) {
-      this.chatBlockBtnEl.classList.remove('is-confirming');
-      this.chatBlockBtnEl.textContent = t('safety.blockUserBtn');
+    if (this.regModalEl?.style.display === 'flex') {
+      this.closeCompleteRegistrationModal();
+      return;
     }
-  }
-
-  private async handleChatBlockClick(): Promise<void> {
-    if (!this.currentChatPartnerUid || !this.events.onBlockUser) return;
-    if (!this.isChatBlockConfirmPending) {
-      this.isChatBlockConfirmPending = true;
-      this.chatBlockBtnEl.classList.add('is-confirming');
-      this.chatBlockBtnEl.textContent = t('safety.blockUserConfirmBtn');
-      if (this.chatBlockConfirmTimerId) clearTimeout(this.chatBlockConfirmTimerId);
-      this.chatBlockConfirmTimerId = setTimeout(() => {
-        this.resetChatBlockConfirmState();
-      }, 4000);
+    if (this.publicProfileModalEl?.style.display === 'flex') {
+      this.closePublicProfileModal();
+      return;
+    }
+    if (this.reportModalEl?.style.display === 'flex') {
+      this.closeReportModal();
+      return;
+    }
+    if (this.shareSheetModalEl?.style.display === 'flex') {
+      this.shareSheetModalEl.style.display = 'none';
+      return;
+    }
+    if (this.blockedDoneModalEl?.style.display === 'flex') {
+      this.blockedDoneModalEl.style.display = 'none';
+      return;
+    }
+    if (this.settingsModalEl?.style.display === 'flex') {
+      this.closeSettingsModal();
+      return;
+    }
+    if (this.accountPickerModalEl?.style.display === 'flex') {
+      this.closeAccountPickerModal();
       return;
     }
 
-    const targetUid = this.currentChatPartnerUid;
-    const targetName = this.currentChatPartnerName;
-    this.resetChatBlockConfirmState();
-    this.chatBlockBtnEl.disabled = true;
-    try {
-      await this.events.onBlockUser(targetUid, targetName);
-      this.openBlockedDoneModal(targetName);
-    } catch (err) {
-      this.showTemporaryNotice(this.extractReadableError(err));
-    } finally {
-      this.chatBlockBtnEl.disabled = false;
+    if (this.isChatActive()) {
+      if (this.isSelectionMode) {
+        this.exitSelectionMode();
+        return;
+      }
+      if (this.currentSession?.talk2tmId && this.events.onShowConnectHub) {
+        this.events.onShowConnectHub();
+        return;
+      }
+      this.events.onLockToCalculator();
+      return;
     }
+
+    if (this.isConnectViewActive()) {
+      if (this.datingPanel?.handleBackStep()) {
+        return;
+      }
+      if (this.activeHubDest === 'connections' && this.activeConnectSubtab === 'invites') {
+        this.setConnectSubtab('chats');
+        return;
+      }
+      while (this.hubNavHistory.length > 0) {
+        const prev = this.hubNavHistory.pop();
+        if (prev && prev !== this.activeHubDest) {
+          this.setHubDestination(prev, { fromBack: true });
+          return;
+        }
+      }
+      if (this.activeHubDest !== 'discover') {
+        this.setHubDestination('discover', { fromBack: true });
+        return;
+      }
+      this.events.onLockToCalculator();
+      return;
+    }
+
+    this.events.onLockToCalculator();
   }
 
   public setChatBlockedState(blocked: boolean): void {
@@ -5314,7 +5378,8 @@ export class ChatUI {
     this.closeCompleteRegistrationModal();
     this.hideEmailActivationGate();
     this.dismissLiveNotificationPill();
-    this.resetChatBlockConfirmState();
+    this.hubNavHistory = [];
+    this.resetPublicProfileBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
     this.lockScreen.hide();
@@ -5518,7 +5583,9 @@ export class ChatUI {
   }
 
   public applyConnectSessionMeta(session: UserSession): void {
-    this.connectionsBtnEl.style.display = session.talk2tmId ? 'inline-flex' : 'none';
+    if (this.connectionsBtnEl) {
+      this.connectionsBtnEl.style.display = 'none';
+    }
     const hideLocalActions = this.isEphemeralActive || !session.talk2tmId;
     if (this.connectChangePinBtnEl) {
       this.connectChangePinBtnEl.style.display = hideLocalActions ? 'none' : '';
@@ -5578,6 +5645,7 @@ export class ChatUI {
       this.datingPanel.reset();
       this.lastDatingUid = session.userId;
       this.activeHubDest = options?.initialDest || 'discover';
+      this.hubNavHistory = [];
       this.unseenDatingMatchCount = 0;
       this.lastDatingMatches = [];
       this.syncDatingTabLabel();
@@ -5594,7 +5662,7 @@ export class ChatUI {
     this.exitSelectionMode();
     this.closeSettingsModal();
     this.closeReportModal();
-    this.resetChatBlockConfirmState();
+    this.resetPublicProfileBlockConfirmState();
     this.setChatBlockedState(false);
     this.lockScreen.hide();
     this.passViewEl.style.display = 'none';
@@ -6266,6 +6334,43 @@ export class ChatUI {
       'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box ttm-profile-drawer';
     this.publicProfileBoxEl.setAttribute('role', 'dialog');
     this.publicProfileBoxEl.setAttribute('aria-modal', 'true');
+    this.publicProfileBoxEl.addEventListener('click', (e) => {
+      if (
+        this.isPublicProfileMoreOpen &&
+        this.publicProfileMoreWrapEl &&
+        !this.publicProfileMoreWrapEl.contains(e.target as Node)
+      ) {
+        this.isPublicProfileMoreOpen = false;
+        this.resetPublicProfileBlockConfirmState();
+        this.syncPublicProfileMoreMenuUI();
+      }
+    });
+
+    const drawerTopActions = document.createElement('div');
+    drawerTopActions.className = 'ttm-drawer-top-actions';
+
+    this.publicProfileMoreWrapEl = document.createElement('div');
+    this.publicProfileMoreWrapEl.className = 'ttm-drawer-more-wrap';
+
+    this.publicProfileMoreBtnEl = document.createElement('button');
+    this.publicProfileMoreBtnEl.type = 'button';
+    this.publicProfileMoreBtnEl.className = 'ttm-drawer-more-btn';
+    this.publicProfileMoreBtnEl.setAttribute('aria-label', t('dating.moreActionsAria'));
+    this.publicProfileMoreBtnEl.setAttribute('aria-expanded', 'false');
+    this.publicProfileMoreBtnEl.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
+    this.publicProfileMoreBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.isPublicProfileMoreOpen = !this.isPublicProfileMoreOpen;
+      if (!this.isPublicProfileMoreOpen) {
+        this.resetPublicProfileBlockConfirmState();
+      }
+      this.syncPublicProfileMoreMenuUI();
+    });
+
+    this.publicProfileMoreMenuEl = document.createElement('div');
+    this.publicProfileMoreMenuEl.className = 'ttm-more-menu ttm-drawer-more-menu';
+    this.publicProfileMoreMenuEl.style.display = 'none';
 
     this.publicProfileTopCloseBtnEl = document.createElement('button');
     this.publicProfileTopCloseBtnEl.type = 'button';
@@ -6386,14 +6491,12 @@ export class ChatUI {
     primaryRow.appendChild(this.publicProfileSecondaryBtnEl);
     primaryRow.appendChild(this.publicProfileInviteBtnEl);
 
-    this.publicProfileSafetyRowEl = document.createElement('div');
-    this.publicProfileSafetyRowEl.className = 'ttm-public-profile-safety-row';
-
     this.publicProfileReportBtnEl = document.createElement('button');
     this.publicProfileReportBtnEl.type = 'button';
-    this.publicProfileReportBtnEl.className = 'ttm-btn-mini';
+    this.publicProfileReportBtnEl.className = 'ttm-more-menu-item';
     this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
-    this.publicProfileReportBtnEl.addEventListener('click', () => {
+    this.publicProfileReportBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
       const target = this.activeProfileTarget;
       if (!target) return;
       this.closePublicProfileModal();
@@ -6410,11 +6513,25 @@ export class ChatUI {
 
     this.publicProfileBlockBtnEl = document.createElement('button');
     this.publicProfileBlockBtnEl.type = 'button';
-    this.publicProfileBlockBtnEl.className = 'ttm-btn-mini ttm-btn-mini-danger';
+    this.publicProfileBlockBtnEl.className = 'ttm-more-menu-item is-danger';
     this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
-    this.publicProfileBlockBtnEl.addEventListener('click', async () => {
+    this.publicProfileBlockBtnEl.addEventListener('click', async (e) => {
+      e.stopPropagation();
       const target = this.activeProfileTarget;
       if (!target || !this.events.onBlockUser) return;
+      if (!this.isPublicProfileBlockConfirmPending) {
+        this.isPublicProfileBlockConfirmPending = true;
+        this.publicProfileBlockBtnEl.classList.add('is-confirming');
+        this.publicProfileBlockBtnEl.textContent = t('dating.blockConfirmBtn');
+        if (this.publicProfileBlockConfirmTimerId) {
+          clearTimeout(this.publicProfileBlockConfirmTimerId);
+        }
+        this.publicProfileBlockConfirmTimerId = setTimeout(() => {
+          this.resetPublicProfileBlockConfirmState();
+        }, 4000);
+        return;
+      }
+      this.resetPublicProfileBlockConfirmState();
       this.publicProfileBlockBtnEl.disabled = true;
       try {
         await this.events.onBlockUser(target.uid, target.displayName);
@@ -6427,8 +6544,12 @@ export class ChatUI {
       }
     });
 
-    this.publicProfileSafetyRowEl.appendChild(this.publicProfileReportBtnEl);
-    this.publicProfileSafetyRowEl.appendChild(this.publicProfileBlockBtnEl);
+    this.publicProfileMoreMenuEl.appendChild(this.publicProfileReportBtnEl);
+    this.publicProfileMoreMenuEl.appendChild(this.publicProfileBlockBtnEl);
+    this.publicProfileMoreWrapEl.appendChild(this.publicProfileMoreBtnEl);
+    this.publicProfileMoreWrapEl.appendChild(this.publicProfileMoreMenuEl);
+    drawerTopActions.appendChild(this.publicProfileMoreWrapEl);
+    drawerTopActions.appendChild(this.publicProfileTopCloseBtnEl);
 
     this.publicProfileCloseBtnEl = document.createElement('button');
     this.publicProfileCloseBtnEl.type = 'button';
@@ -6439,7 +6560,6 @@ export class ChatUI {
     });
 
     actions.appendChild(primaryRow);
-    actions.appendChild(this.publicProfileSafetyRowEl);
     actions.appendChild(this.publicProfileCloseBtnEl);
 
     this.profileContextSectionEl = document.createElement('div');
@@ -6466,7 +6586,7 @@ export class ChatUI {
     this.profileGroupSlotEl.setAttribute('data-slot', 'group-actions');
     this.profileGroupSlotEl.style.display = 'none';
 
-    this.publicProfileBoxEl.appendChild(this.publicProfileTopCloseBtnEl);
+    this.publicProfileBoxEl.appendChild(drawerTopActions);
     this.publicProfileBoxEl.appendChild(this.publicProfileHeroWrapEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileAvatarSlotEl);
     this.publicProfileBoxEl.appendChild(this.publicProfileNameEl);
@@ -6598,16 +6718,46 @@ export class ChatUI {
     }
 
     this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
+    this.publicProfileMoreBtnEl.setAttribute('aria-label', t('dating.moreActionsAria'));
     this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
-    this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
+    this.publicProfileBlockBtnEl.textContent = this.isPublicProfileBlockConfirmPending
+      ? t('dating.blockConfirmBtn')
+      : t('dating.blockBtn');
     this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
     this.publicProfileTopCloseBtnEl.setAttribute('aria-label', t('common.close'));
-    this.publicProfileSafetyRowEl.style.display =
-      !isSelf && !isLegacyTarget ? 'flex' : 'none';
+    this.isPublicProfileMoreOpen = false;
+    this.resetPublicProfileBlockConfirmState();
+    this.syncPublicProfileMoreMenuUI();
+    this.publicProfileMoreWrapEl.style.display =
+      !isSelf && !isLegacyTarget ? 'inline-flex' : 'none';
 
     this.syncUniversalProfileActions(target, isSelf, isLegacyTarget);
     this.renderProfileActivitySection(target, isSelf, isLegacyTarget);
     this.renderProfileContextSection(target, isSelf, isLegacyTarget);
+  }
+
+  private resetPublicProfileBlockConfirmState(): void {
+    if (this.publicProfileBlockConfirmTimerId) {
+      clearTimeout(this.publicProfileBlockConfirmTimerId);
+      this.publicProfileBlockConfirmTimerId = null;
+    }
+    this.isPublicProfileBlockConfirmPending = false;
+    if (this.publicProfileBlockBtnEl) {
+      this.publicProfileBlockBtnEl.classList.remove('is-confirming');
+      this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
+    }
+  }
+
+  private syncPublicProfileMoreMenuUI(): void {
+    if (this.publicProfileMoreBtnEl) {
+      this.publicProfileMoreBtnEl.setAttribute(
+        'aria-expanded',
+        this.isPublicProfileMoreOpen ? 'true' : 'false'
+      );
+    }
+    if (this.publicProfileMoreMenuEl) {
+      this.publicProfileMoreMenuEl.style.display = this.isPublicProfileMoreOpen ? 'flex' : 'none';
+    }
   }
 
   private syncUniversalProfileActions(
@@ -6878,6 +7028,9 @@ export class ChatUI {
     this.profileContextNonce++;
     this.activeProfileTarget = null;
     this.isProfilePhotoExpanded = false;
+    this.isPublicProfileMoreOpen = false;
+    this.resetPublicProfileBlockConfirmState();
+    this.syncPublicProfileMoreMenuUI();
     if (this.publicProfileLoadingEl) {
       this.publicProfileLoadingEl.style.display = 'none';
     }
@@ -6921,11 +7074,9 @@ export class ChatUI {
     this.closeSettingsModal();
     this.closeReportModal();
     this.closePublicProfileModal();
-    this.resetChatBlockConfirmState();
     this.setChatBlockedState(false);
     this.currentChatPartnerUid = null;
     this.currentChatPartnerName = '';
-    this.chatBlockBtnEl.style.display = 'none';
     if (this.chatProposeActivityBtnEl) {
       this.chatProposeActivityBtnEl.style.display = 'none';
     }
@@ -7031,6 +7182,14 @@ export class ChatUI {
     } else {
       this.statusEl.classList.remove('is-online', 'is-offline');
     }
+  }
+
+  private getBackArrowIconSvg(): string {
+    return `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg>`;
+  }
+
+  private getPadlockIconSvg(): string {
+    return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
   }
 
   private getNetworkIconSvg(): string {
@@ -7158,10 +7317,6 @@ export class ChatUI {
 
     this.currentChatPartnerUid = partnerUid;
     this.currentChatPartnerName = partnerName;
-    if (this.chatBlockBtnEl) {
-      this.chatBlockBtnEl.style.display =
-        session.conversationId && partnerUid ? 'inline-block' : 'none';
-    }
     if (this.chatProposeActivityBtnEl) {
       this.chatProposeActivityBtnEl.style.display =
         session.talk2tmId && session.conversationId && partnerUid && !this.isChatBlocked
@@ -7329,11 +7484,8 @@ export class ChatUI {
     checkSpan.className = 'msg-check';
     checkSpan.textContent = '✓ ';
 
-    const timeSpan = document.createElement('span');
-    timeSpan.className = 'msg-time';
-    timeSpan.textContent = `[${formatTime(msg.createdAt)}] `;
     const fullDt = formatFullDateTime(msg.createdAt);
-    if (fullDt) timeSpan.title = fullDt;
+    if (fullDt) rowEl.title = fullDt;
 
     const senderSpan = document.createElement('span');
     senderSpan.className = 'msg-sender';
@@ -7364,7 +7516,6 @@ export class ChatUI {
     const reportBtn = this.createMessageReportButton(msg, isSelf);
 
     rowEl.appendChild(checkSpan);
-    rowEl.appendChild(timeSpan);
     rowEl.appendChild(senderSpan);
     rowEl.appendChild(textSpan);
     if (isSelf) {
@@ -7377,7 +7528,7 @@ export class ChatUI {
 
     this.attachMessageSelectionHandlers(rowEl, msg.messageId);
 
-    // Inserção cronológica estável (ignora separadores de data durante a varredura)
+    // Inserção cronológica estável (ignora marcadores temporais nas extremidades)
     let insertBeforeNode: ChildNode | null = null;
     const children = this.msgListEl.children;
     for (let i = children.length - 1; i >= 0; i--) {
@@ -7393,10 +7544,10 @@ export class ChatUI {
 
     if (insertBeforeNode) {
       this.msgListEl.insertBefore(rowEl, insertBeforeNode);
-      this.syncDateSeparators();
+      this.syncConversationTimeBoundaries();
     } else {
       this.msgListEl.appendChild(rowEl);
-      this.syncDateSeparators();
+      this.syncConversationTimeBoundaries();
       this.scrollToBottom();
     }
     this.renderedMessageIds.add(msg.messageId);
@@ -7439,11 +7590,8 @@ export class ChatUI {
       checkSpan.className = 'msg-check';
       checkSpan.textContent = '✓ ';
 
-      const timeSpan = document.createElement('span');
-      timeSpan.className = 'msg-time';
-      timeSpan.textContent = `[${formatTime(msg.createdAt)}] `;
       const fullDt = formatFullDateTime(msg.createdAt);
-      if (fullDt) timeSpan.title = fullDt;
+      if (fullDt) rowEl.title = fullDt;
 
       const senderSpan = document.createElement('span');
       senderSpan.className = 'msg-sender';
@@ -7474,7 +7622,6 @@ export class ChatUI {
       const reportBtn = this.createMessageReportButton(msg, isSelf);
 
       rowEl.appendChild(checkSpan);
-      rowEl.appendChild(timeSpan);
       rowEl.appendChild(senderSpan);
       rowEl.appendChild(textSpan);
       if (isSelf) {
@@ -7492,7 +7639,7 @@ export class ChatUI {
     });
 
     this.msgListEl.insertBefore(fragment, this.msgListEl.firstChild);
-    this.syncDateSeparators();
+    this.syncConversationTimeBoundaries();
     this.msgListEl.scrollTop = this.msgListEl.scrollHeight - previousHeight;
   }
 
@@ -7523,59 +7670,49 @@ export class ChatUI {
     return reportBtn;
   }
 
+  private formatBoundaryDateTime(isoString: string, referenceNow: Date): string {
+    const dateLabel = formatDateSeparatorLabel(isoString, referenceNow);
+    const timeLabel = formatTime(isoString);
+    if (dateLabel && timeLabel) return `${dateLabel} · ${timeLabel}`;
+    return dateLabel || timeLabel || '';
+  }
+
   /**
-   * Garante um único separador de data acima da primeira mensagem visível de cada dia.
-   * Mantém a lista limpa sem repetir a data em todas as mensagens e remove separadores órfãos.
+   * Fixa data e hora exclusivamente no início (antes da 1.ª mensagem) e no fim (após a última mensagem)
+   * da conversa, evitando poluição visual no início de cada frase.
    */
-  private syncDateSeparators(): void {
+  private syncConversationTimeBoundaries(): void {
     if (!this.msgListEl) return;
 
-    const existingSeparators = Array.from(this.msgListEl.querySelectorAll('.ttm-date-separator')) as HTMLElement[];
+    const existingBoundaries = Array.from(
+      this.msgListEl.querySelectorAll('.ttm-conv-boundary-time')
+    ) as HTMLElement[];
+    existingBoundaries.forEach((el) => el.remove());
+
     const rows = Array.from(this.msgListEl.querySelectorAll('.ttm-msg-row')) as HTMLElement[];
+    if (rows.length === 0) return;
 
-    if (rows.length === 0) {
-      existingSeparators.forEach((sep) => sep.remove());
-      return;
-    }
-
-    const neededBeforeRow = new Map<HTMLElement, { dateKey: string; label: string }>();
-    let prevDateKey = '';
     const referenceNow = new Date();
-
-    for (const row of rows) {
-      const createdAt = row.getAttribute('data-created-at') || '';
-      const dateKey = row.getAttribute('data-date-key') || getLocalDateKey(createdAt);
-      if (dateKey && dateKey !== prevDateKey) {
-        const label = formatDateSeparatorLabel(createdAt, referenceNow);
-        if (label) {
-          neededBeforeRow.set(row, { dateKey, label });
-        }
-        prevDateKey = dateKey;
-      }
+    const firstRow = rows[0];
+    const firstCreatedAt = firstRow.getAttribute('data-created-at') || '';
+    const startLabel = this.formatBoundaryDateTime(firstCreatedAt, referenceNow);
+    if (startLabel) {
+      const startEl = document.createElement('div');
+      startEl.className = 'ttm-conv-boundary-time is-start';
+      startEl.textContent = startLabel;
+      this.msgListEl.insertBefore(startEl, firstRow);
     }
 
-    for (const sep of existingSeparators) {
-      const next = sep.nextElementSibling as HTMLElement | null;
-      const needed = next ? neededBeforeRow.get(next) : undefined;
-      if (!needed || sep.getAttribute('data-date-key') !== needed.dateKey) {
-        sep.remove();
-      } else {
-        const span = sep.querySelector('span');
-        if (span && span.textContent !== needed.label) {
-          span.textContent = needed.label;
-        }
-        neededBeforeRow.delete(next!);
+    if (rows.length >= 2) {
+      const lastRow = rows[rows.length - 1];
+      const lastCreatedAt = lastRow.getAttribute('data-created-at') || '';
+      const endLabel = this.formatBoundaryDateTime(lastCreatedAt, referenceNow);
+      if (endLabel) {
+        const endEl = document.createElement('div');
+        endEl.className = 'ttm-conv-boundary-time is-end';
+        endEl.textContent = endLabel;
+        this.msgListEl.appendChild(endEl);
       }
-    }
-
-    for (const [row, info] of neededBeforeRow.entries()) {
-      const sepEl = document.createElement('div');
-      sepEl.className = 'ttm-date-separator';
-      sepEl.setAttribute('data-date-key', info.dateKey);
-      const labelSpan = document.createElement('span');
-      labelSpan.textContent = info.label;
-      sepEl.appendChild(labelSpan);
-      this.msgListEl.insertBefore(sepEl, row);
     }
   }
 
@@ -7925,10 +8062,18 @@ export class ChatUI {
     this.lockScreen?.refreshLocale();
 
     // Cabeçalho
+    if (this.headerBackBtnEl) {
+      this.headerBackBtnEl.title = t('common.back');
+      this.headerBackBtnEl.setAttribute('aria-label', t('common.back'));
+    }
     this.connectionsBtnEl.textContent = t('chat.connectionsBtn');
     this.connectionsBtnEl.title = t('chat.connectionsTitle');
     this.settingsBtnEl.title = t('chat.settingsTitle');
     this.settingsBtnEl.setAttribute('aria-label', t('chat.settingsBtn'));
+    if (this.lockAppBtnEl) {
+      this.lockAppBtnEl.title = t('chat.lockDefaultTitle');
+      this.lockAppBtnEl.setAttribute('aria-label', t('chat.lockDefaultTitle'));
+    }
     this.updateConnectionState(this.lastConnectionState);
 
     // Tela manual de PIN
@@ -8162,10 +8307,6 @@ export class ChatUI {
       ? t('chat.exitSelection')
       : t('chat.selectAll');
     this.selectModeBtn.title = t('chat.selectAllTitle');
-    this.chatBlockBtnEl.textContent = this.isChatBlockConfirmPending
-      ? t('safety.blockUserConfirmBtn')
-      : t('safety.blockUserBtn');
-    this.chatBlockBtnEl.title = t('safety.blockUserTitle');
     this.updateInactivityBadge();
     this.msgInputEl.placeholder = this.isChatBlocked
       ? t('safety.blockedChatPlaceholder')
@@ -8185,12 +8326,8 @@ export class ChatUI {
     for (const [messageId, item] of this.renderedMessages.entries()) {
       const row = document.getElementById(`ttm-msg-${messageId}`);
       if (!row) continue;
-      const timeSpan = row.querySelector('.msg-time') as HTMLElement | null;
-      if (timeSpan) {
-        timeSpan.textContent = `[${formatTime(item.msg.createdAt)}] `;
-        const fullDt = formatFullDateTime(item.msg.createdAt);
-        if (fullDt) timeSpan.title = fullDt;
-      }
+      const fullDt = formatFullDateTime(item.msg.createdAt);
+      if (fullDt) row.title = fullDt;
       const statusSpan = row.querySelector('.msg-status') as HTMLElement | null;
       if (statusSpan && item.isSelf) {
         const st = this.computeMessageStatus(item.msg, item.isSelf);
@@ -8209,7 +8346,7 @@ export class ChatUI {
         delBtn.setAttribute('aria-label', t('chat.deleteSingleAria'));
       }
     }
-    this.syncDateSeparators();
+    this.syncConversationTimeBoundaries();
 
     // Modal de definições
     this.settingsModalTitleEl.textContent = t('settings.title');
@@ -8271,7 +8408,7 @@ export class ChatUI {
           if (row.parentNode) {
             row.parentNode.removeChild(row);
           }
-          this.syncDateSeparators();
+          this.syncConversationTimeBoundaries();
         }, 200);
       }
     });
@@ -8775,7 +8912,7 @@ export class ChatUI {
     const row = document.getElementById(`ttm-media-${transferId}`);
     if (row) {
       row.remove();
-      this.syncDateSeparators();
+      this.syncConversationTimeBoundaries();
     }
   }
 
@@ -8810,12 +8947,8 @@ export class ChatUI {
     }
 
     rowEl.innerHTML = '';
-
-    const timeSpan = document.createElement('span');
-    timeSpan.className = 'msg-time';
-    timeSpan.textContent = `[${formatTime(manifest.createdAt)}] `;
     const fullDt = formatFullDateTime(manifest.createdAt);
-    if (fullDt) timeSpan.title = fullDt;
+    if (fullDt) rowEl.title = fullDt;
 
     const senderSpan = document.createElement('span');
     senderSpan.className = 'msg-sender';
@@ -8904,7 +9037,6 @@ export class ChatUI {
     card.appendChild(body);
     card.appendChild(openBtn);
 
-    rowEl.appendChild(timeSpan);
     rowEl.appendChild(senderSpan);
     rowEl.appendChild(card);
     rowEl.appendChild(delBtn);
@@ -8924,10 +9056,10 @@ export class ChatUI {
       }
       if (insertBeforeNode) {
         this.msgListEl.insertBefore(rowEl, insertBeforeNode);
-        this.syncDateSeparators();
+        this.syncConversationTimeBoundaries();
       } else {
         this.msgListEl.appendChild(rowEl);
-        this.syncDateSeparators();
+        this.syncConversationTimeBoundaries();
         this.scrollToBottom();
       }
     }

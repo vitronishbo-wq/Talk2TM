@@ -433,6 +433,16 @@ html, body {
   padding: 0;
 }
 
+.ttm-btn-back,
+.ttm-btn-padlock {
+  color: var(--text-muted);
+}
+
+.ttm-btn-back:hover,
+.ttm-btn-padlock:hover {
+  color: var(--text-main);
+}
+
 /* =========================================================
    3. CABEÇALHO EDITORIAL & CHAT
    ========================================================= */
@@ -727,24 +737,28 @@ html, body {
   border-color: rgba(37, 99, 235, 0.26);
 }
 
-/* Separador Discreto de Data (1ª mensagem de cada dia) */
-.ttm-date-separator {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 4px 0 2px 0;
+/* Marcador temporal minimalista apenas no início e no fim da conversa */
+.ttm-conv-boundary-time {
+  align-self: center;
+  margin: 4px 0;
+  padding: 2px 6px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  opacity: 0.78;
   user-select: none;
+  text-align: center;
 }
 
-.ttm-date-separator span {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
-  color: var(--text-muted);
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 2px 10px;
+.ttm-conv-boundary-time.is-start {
+  margin-bottom: 6px;
+}
+
+.ttm-conv-boundary-time.is-end {
+  margin-top: 6px;
 }
 
 /* Botão sutil [×] desktop no hover */
@@ -786,12 +800,6 @@ html, body {
 /* Oculta botão individual de exclusão no modo de seleção múltipla */
 .ttm-selecting-mode .ttm-msg-del {
   display: none !important;
-}
-
-.ttm-msg-row .msg-time {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
 }
 
 .ttm-msg-row .msg-sender {
@@ -2989,6 +2997,22 @@ html, body {
   width: 100%;
 }
 
+.ttm-lock-id-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-bottom: 4px;
+}
+
+.ttm-lock-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+
 .ttm-lock-shell .ttm-lock-input {
   width: 100%;
   min-height: 48px;
@@ -3639,6 +3663,43 @@ html, body {
 
 .ttm-dating-filters {
   gap: 8px;
+}
+
+.ttm-dating-subhead-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.ttm-dating-subhead-title {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ttm-btn-back-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ttm-btn-back-inline:hover {
+  background: var(--surface-hover);
+  color: var(--text-main);
+  border-color: var(--border-strong);
 }
 
 .ttm-dating-grid-2 {
@@ -4615,11 +4676,15 @@ html, body {
 }
 
 .ttm-more-menu-item:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: var(--surface-hover);
 }
 
 .ttm-more-menu-item.is-danger {
   color: #f85149;
+}
+
+[data-theme="alabaster"] .ttm-more-menu-item.is-danger {
+  color: #dc2626;
 }
 
 .ttm-more-menu-item.is-danger:hover:not(:disabled) {
@@ -4630,6 +4695,10 @@ html, body {
   background-color: rgba(248, 81, 73, 0.22);
   color: #ff7b72;
   font-weight: 700;
+}
+
+[data-theme="alabaster"] .ttm-more-menu-item.is-confirming {
+  color: #b91c1c;
 }
 
 .ttm-dating-match-name-row {
@@ -6241,11 +6310,24 @@ html, body {
   }
 }
 
-.ttm-drawer-close-btn {
+.ttm-drawer-top-actions {
   position: absolute;
   top: 14px;
   right: 14px;
-  z-index: 4;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ttm-drawer-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ttm-drawer-more-btn,
+.ttm-drawer-close-btn {
   width: 34px;
   height: 34px;
   border-radius: 999px;
@@ -6259,10 +6341,17 @@ html, body {
   transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
+.ttm-drawer-more-btn:hover,
 .ttm-drawer-close-btn:hover {
   color: var(--text-main);
   background: var(--surface-hover);
   border-color: var(--border-strong);
+}
+
+.ttm-drawer-more-menu {
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 12;
 }
 
 .ttm-profile-status-pill {
@@ -6337,14 +6426,6 @@ html, body {
 .ttm-public-profile-hint {
   text-align: center;
   line-height: 1.4;
-}
-
-.ttm-public-profile-safety-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
 }
 
 .ttm-connect-subtabs {

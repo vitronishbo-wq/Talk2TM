@@ -86,6 +86,8 @@ export class Talk2TMLockScreen {
   private isAccountModalOpen: boolean = false;
   private formEl!: HTMLFormElement;
   private identifierFieldEl!: HTMLElement;
+  private identifierHeaderEl!: HTMLElement;
+  private identifierBackBtn!: HTMLButtonElement;
   private identifierLabelEl!: HTMLLabelElement;
   private identifierInput!: HTMLInputElement;
   private pinFieldEl!: HTMLElement;
@@ -266,6 +268,23 @@ export class Talk2TMLockScreen {
     this.identifierFieldEl = document.createElement('div');
     this.identifierFieldEl.className = 'ttm-lock-field';
 
+    this.identifierHeaderEl = document.createElement('div');
+    this.identifierHeaderEl.className = 'ttm-lock-id-head';
+    this.identifierHeaderEl.style.display = 'none';
+
+    this.identifierBackBtn = document.createElement('button');
+    this.identifierBackBtn.type = 'button';
+    this.identifierBackBtn.className = 'ttm-lock-link ttm-lock-back-link';
+    this.identifierBackBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg><span>${t('common.back')}</span>`;
+    this.identifierBackBtn.setAttribute('aria-label', t('common.back'));
+    this.identifierBackBtn.addEventListener('click', () => {
+      const accounts = getAllLocalIdentities();
+      if (accounts.length > 0) {
+        this.selectLocalProfile(accounts[0].uid, true);
+      }
+    });
+    this.identifierHeaderEl.appendChild(this.identifierBackBtn);
+
     this.identifierLabelEl = document.createElement('label');
     this.identifierLabelEl.className = 'sr-only';
     this.identifierLabelEl.htmlFor = 'ttm-login-identifier';
@@ -284,6 +303,7 @@ export class Talk2TMLockScreen {
       this.handleIdentifierInput();
     });
 
+    this.identifierFieldEl.appendChild(this.identifierHeaderEl);
     this.identifierFieldEl.appendChild(this.identifierLabelEl);
     this.identifierFieldEl.appendChild(this.identifierInput);
 
@@ -804,6 +824,11 @@ export class Talk2TMLockScreen {
     if (!this.identifierFieldEl) return;
     const shouldHide = Boolean(this.selectedUid) && !this.isManualIdentifierOpen;
     this.identifierFieldEl.style.display = shouldHide ? 'none' : 'block';
+    if (this.identifierHeaderEl) {
+      const hasSaved = getAllLocalIdentities().length > 0;
+      this.identifierHeaderEl.style.display =
+        !shouldHide && this.isManualIdentifierOpen && hasSaved ? 'flex' : 'none';
+    }
   }
 
   private getPinValue(): string {
@@ -1308,6 +1333,10 @@ export class Talk2TMLockScreen {
     this.renderLocalProfiles();
     this.unreadDotEl.setAttribute('aria-label', t('lock.unreadLabel'));
     this.unreadDotEl.title = t('lock.unreadLabel');
+    if (this.identifierBackBtn) {
+      this.identifierBackBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg><span>${t('common.back')}</span>`;
+      this.identifierBackBtn.setAttribute('aria-label', t('common.back'));
+    }
     this.identifierInput.placeholder = t('login.identifierPlaceholder');
     if (this.pinBoxesWrapEl) {
       this.pinBoxesWrapEl.setAttribute('aria-label', t('lock.pinLabel'));

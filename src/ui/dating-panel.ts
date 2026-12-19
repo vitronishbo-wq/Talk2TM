@@ -262,6 +262,8 @@ export class DatingPanel {
   private matchContinueBtn!: HTMLButtonElement;
 
   private filtersCardEl!: HTMLElement;
+  private filterCloseBtn!: HTMLButtonElement;
+  private filterTitleEl!: HTMLElement;
   private filterMinAgeLabelEl!: HTMLElement;
   private filterMinAgeInput!: HTMLInputElement;
   private filterMaxAgeLabelEl!: HTMLElement;
@@ -297,6 +299,7 @@ export class DatingPanel {
 
   // Profile / Setup elements
   private profileWrapEl!: HTMLElement;
+  private profileBackBtn!: HTMLButtonElement;
   private profileTitleEl!: HTMLElement;
   private profileHintEl!: HTMLElement;
   private profileFormEl!: HTMLFormElement;
@@ -607,6 +610,24 @@ export class DatingPanel {
     this.filtersCardEl.className = 'ttm-connect-card ttm-dating-filters';
     this.filtersCardEl.style.display = 'none';
 
+    const filtersHeaderRow = document.createElement('div');
+    filtersHeaderRow.className = 'ttm-dating-subhead-row';
+
+    this.filterCloseBtn = document.createElement('button');
+    this.filterCloseBtn.type = 'button';
+    this.filterCloseBtn.className = 'ttm-btn-back-inline';
+    this.filterCloseBtn.addEventListener('click', () => {
+      this.showFilters = false;
+      this.filtersCardEl.style.display = 'none';
+      this.filtersToggleBtn?.classList.remove('is-active');
+    });
+
+    this.filterTitleEl = document.createElement('span');
+    this.filterTitleEl.className = 'ttm-dating-subhead-title';
+
+    filtersHeaderRow.appendChild(this.filterCloseBtn);
+    filtersHeaderRow.appendChild(this.filterTitleEl);
+
     const ageRow = document.createElement('div');
     ageRow.className = 'ttm-dating-grid-2';
 
@@ -673,6 +694,7 @@ export class DatingPanel {
       void this.handleApplyFilters();
     });
 
+    this.filtersCardEl.appendChild(filtersHeaderRow);
     this.filtersCardEl.appendChild(ageRow);
     this.filtersCardEl.appendChild(seekCountryRow);
     this.filtersCardEl.appendChild(this.filterCityInput);
@@ -828,8 +850,22 @@ export class DatingPanel {
     this.profileWrapEl.className = 'ttm-section ttm-dating-section';
     this.profileWrapEl.style.display = 'none';
 
+    const profileHeaderRow = document.createElement('div');
+    profileHeaderRow.className = 'ttm-dating-subhead-row';
+
+    this.profileBackBtn = document.createElement('button');
+    this.profileBackBtn.type = 'button';
+    this.profileBackBtn.className = 'ttm-btn-back-inline';
+    this.profileBackBtn.addEventListener('click', () => {
+      this.isEditingProfile = false;
+      this.render();
+    });
+
     this.profileTitleEl = document.createElement('div');
     this.profileTitleEl.className = 'ttm-section-head';
+
+    profileHeaderRow.appendChild(this.profileBackBtn);
+    profileHeaderRow.appendChild(this.profileTitleEl);
 
     this.profileHintEl = document.createElement('div');
     this.profileHintEl.className = 'ttm-field-hint ttm-dating-setup-hint';
@@ -1134,7 +1170,7 @@ export class DatingPanel {
     this.profileFormEl.appendChild(this.saveProfileBtn);
     this.profileFormEl.appendChild(this.cancelEditBtn);
 
-    this.profileWrapEl.appendChild(this.profileTitleEl);
+    this.profileWrapEl.appendChild(profileHeaderRow);
     this.profileWrapEl.appendChild(this.profileHintEl);
     this.profileWrapEl.appendChild(this.profileFormEl);
 
@@ -1252,6 +1288,11 @@ export class DatingPanel {
     this.populateSelectOptions();
 
     this.filtersToggleLabelEl.textContent = t('dating.filtersBtn');
+    this.filterCloseBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg><span>${t('common.back')}</span>`;
+    this.filterCloseBtn.setAttribute('aria-label', t('common.back'));
+    this.filterTitleEl.textContent = t('dating.filtersBtn');
+    this.profileBackBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg><span>${t('common.back')}</span>`;
+    this.profileBackBtn.setAttribute('aria-label', t('common.back'));
     this.profileBtnLabelEl.textContent = t('dating.profileBtn');
     this.reactivateBtn.textContent = t('dating.reactivateBtn');
 
@@ -2298,6 +2339,21 @@ export class DatingPanel {
       this.populateProfileFormFromExisting(this.currentProfile);
     }
     this.render();
+  }
+
+  public handleBackStep(): boolean {
+    if (this.subViewMode !== 'matches' && this.isEditingProfile) {
+      this.isEditingProfile = false;
+      this.render();
+      return true;
+    }
+    if (this.subViewMode !== 'matches' && this.showFilters) {
+      this.showFilters = false;
+      this.filtersCardEl.style.display = 'none';
+      this.filtersToggleBtn?.classList.remove('is-active');
+      return true;
+    }
+    return false;
   }
 
   private async handleSaveProfileSubmit(): Promise<void> {

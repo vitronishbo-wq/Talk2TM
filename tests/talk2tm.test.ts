@@ -7531,6 +7531,48 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
   });
 
+  // 122. Navegação Voltar + Cadeado de Bloqueio, Ocultação do Bloqueio Excessivo e Timestamps apenas no Início/Fim
+  await checkAsync('Navegação Voltar + Cadeado no cabeçalho, Bloqueio discreto em menu··· e Data/Hora apenas no início e fim da conversa', async () => {
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+
+    assert(
+      domSrc.includes('headerBackBtnEl') &&
+        domSrc.includes('handleHeaderBackNavigation') &&
+        domSrc.includes('lockAppBtnEl') &&
+        domSrc.includes('ttm-btn-padlock') &&
+        domSrc.includes('getPadlockIconSvg') &&
+        panelSrc.includes('handleBackStep') &&
+        panelSrc.includes('filterCloseBtn') &&
+        panelSrc.includes('profileBackBtn') &&
+        lockSrc.includes('identifierBackBtn'),
+      'Cabeçalho principal, DatingPanel e LockScreen devem oferecer navegação Voltar e botão Cadeado no cabeçalho'
+    );
+
+    assert(
+      !domSrc.includes('chatBlockBtnEl') &&
+        !domSrc.includes('publicProfileSafetyRowEl') &&
+        domSrc.includes('publicProfileMoreBtnEl') &&
+        domSrc.includes('publicProfileMoreMenuEl') &&
+        domSrc.includes('isPublicProfileBlockConfirmPending'),
+      'Chat TopBar e Perfil Público não devem expor botão permanente de bloquear interlocutor; ação deve ficar recolhida no menu ··· com confirmação em 2 passos'
+    );
+
+    assert(
+      !domSrc.includes("timeSpan.className = 'msg-time'") &&
+        !domSrc.includes('syncDateSeparators') &&
+        domSrc.includes('syncConversationTimeBoundaries') &&
+        domSrc.includes('ttm-conv-boundary-time is-start') &&
+        domSrc.includes('ttm-conv-boundary-time is-end') &&
+        styleSrc.includes('.ttm-conv-boundary-time') &&
+        !styleSrc.includes('.ttm-date-separator') &&
+        !styleSrc.includes('.ttm-msg-row .msg-time'),
+      'Mensagens não devem exibir [HH:MM] nem separadores repetidos no início de cada frase; data e hora devem fixar-se apenas no início e fim da conversa'
+    );
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }
