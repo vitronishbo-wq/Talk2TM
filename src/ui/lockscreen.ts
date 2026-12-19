@@ -240,7 +240,15 @@ export class Talk2TMLockScreen {
 
     this.logoWrapEl = document.createElement('div');
     this.logoWrapEl.className = 'ttm-lock-logo-wrap';
-    this.logoWrapEl.innerHTML = getTalk2TMIconSvg(54, 'ttm-lock-logo');
+
+    const logoImgEl = document.createElement('img');
+    logoImgEl.className = 'ttm-lock-logo';
+    logoImgEl.src = '/assets/aistudio/talk2tm-logo-transparent.png';
+    logoImgEl.alt = 'Talk2TM';
+    logoImgEl.width = 72;
+    logoImgEl.height = 72;
+    logoImgEl.decoding = 'async';
+    this.logoWrapEl.appendChild(logoImgEl);
 
     this.unreadDotEl = document.createElement('span');
     this.unreadDotEl.className = 'ttm-lock-unread-dot';

@@ -7573,6 +7573,36 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
   });
 
+  // 123. Logótipo PNG transparente (extração determinística ~72px) em .ttm-lock-logo-wrap preservando JPEG original e SVG/PWA intactos
+  await checkAsync('LockScreen .ttm-lock-logo-wrap usa PNG transparente determinístico (~72px) preservando JPEG original e getTalk2TMIconSvg intacto', async () => {
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const jpegPath = path.resolve(process.cwd(), 'public/assets/aistudio/WhatsApp_Image_2026-12-17_at_08.18.51__1__0f0d98d2.jpeg');
+    const pngPath = path.resolve(process.cwd(), 'public/assets/aistudio/talk2tm-logo-transparent.png');
+
+    assert(fs.existsSync(jpegPath), 'Ficheiro JPEG original do logo deve continuar preservado sem alterações em public/assets/aistudio/');
+    assert(fs.existsSync(pngPath), 'Ficheiro PNG transparente determinístico do logo deve existir em public/assets/aistudio/');
+    assert(
+      lockSrc.includes("'/assets/aistudio/talk2tm-logo-transparent.png'") &&
+        lockSrc.includes('logoImgEl.width = 72;') &&
+        lockSrc.includes('logoImgEl.height = 72;') &&
+        lockSrc.includes("logoImgEl.className = 'ttm-lock-logo'") &&
+        lockSrc.includes('export function getTalk2TMIconSvg') &&
+        lockSrc.includes('this.unreadDotEl'),
+      'src/ui/lockscreen.ts deve renderizar o PNG transparente (~72px) em .ttm-lock-logo-wrap mantendo unreadDotEl e getTalk2TMIconSvg intactos'
+    );
+    assert(
+      styleSrc.includes('width: clamp(64px, 14vw, 72px);') &&
+        styleSrc.includes('height: clamp(64px, 14vw, 72px);') &&
+        styleSrc.includes('aspect-ratio: 1 / 1;') &&
+        styleSrc.includes('object-fit: contain;') &&
+        styleSrc.includes('box-shadow: none;') &&
+        styleSrc.includes('filter: none;') &&
+        !styleSrc.includes('drop-shadow(0 0 24px rgba(59, 130, 246, 0.55))'),
+      'style.css deve preservar proporções 1:1 (~72px) com object-fit: contain e zero halo/sombra/moldura em .ttm-lock-logo-wrap/.ttm-lock-logo'
+    );
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }
