@@ -45,6 +45,37 @@ export const USER_AUTH_CREDENTIALS: Record<AllowedUser, { email: string; pass: s
   },
 };
 
+export const LEGACY_MIGRATION_CONFIG: Record<
+  AllowedUser,
+  {
+    talk2tmId: string;
+    defaultDisplayName: string;
+    requiresGoogleLink: boolean;
+    legacyEmail: string;
+  }
+> = {
+  Truman: {
+    talk2tmId: 'TM-TRMN-8524',
+    defaultDisplayName: 'Truman',
+    requiresGoogleLink: true,
+    legacyEmail: USER_AUTH_CREDENTIALS.Truman.email,
+  },
+  Mãezinha: {
+    talk2tmId: 'TM-MAEZ-1357',
+    defaultDisplayName: 'Mãezinha',
+    requiresGoogleLink: false,
+    legacyEmail: USER_AUTH_CREDENTIALS.Mãezinha.email,
+  },
+};
+
+export function getLegacyOriginForEmail(email?: string | null): AllowedUser | null {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === USER_AUTH_CREDENTIALS.Truman.email) return 'Truman';
+  if (clean === USER_AUTH_CREDENTIALS.Mãezinha.email) return 'Mãezinha';
+  return null;
+}
+
 export function getCredentialsByUser(user: AllowedUser) {
   return USER_AUTH_CREDENTIALS[user];
 }
@@ -57,13 +88,13 @@ export function getUserByPin(pin: string): AllowedUser | null {
   return null;
 }
 
-export type AppAppearanceMode = 'talk2tm' | 'calculator';
+export type AppAppearanceMode = 'talk2tm';
 export type AppThemeMode = 'obsidian' | 'alabaster';
 
 export interface AppSettings {
   sessionTimeoutMinutes: number; // 0 = desativado, ou 1, 5, 15, 30, 60
   inactivityLockSeconds: number; // 0 = desativado, 60 = 1 min, 300 = 5 min (padrão), etc.
-  appearance?: AppAppearanceMode; // 'talk2tm' (padrão) ou 'calculator' (modo discreto local)
+  appearance?: AppAppearanceMode; // Sempre 'talk2tm' (entrada direta única)
   theme?: AppThemeMode; // 'obsidian' (padrão) ou 'alabaster' (tema claro editorial)
   language?: LanguagePreference; // 'auto' (padrão) ou 'pt' | 'en' | 'fr' | 'es' (apenas neste dispositivo)
   pushEnabled?: boolean; // Notificações Web Push discretas neste dispositivo (opt-in)
@@ -84,8 +115,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   version: 2,
 };
 
-export function normalizeAppearanceMode(value: unknown): AppAppearanceMode {
-  return value === 'calculator' ? 'calculator' : 'talk2tm';
+export function normalizeAppearanceMode(_value?: unknown): AppAppearanceMode {
+  return 'talk2tm';
 }
 
 export function normalizeThemeMode(value: unknown): AppThemeMode {
@@ -136,7 +167,7 @@ export function loadSettings(): AppSettings {
         const migrated: AppSettings = {
           sessionTimeoutMinutes: typeof parsed.sessionTimeoutMinutes === 'number' && parsed.sessionTimeoutMinutes > 0 ? parsed.sessionTimeoutMinutes : DEFAULT_SETTINGS.sessionTimeoutMinutes,
           inactivityLockSeconds: DEFAULT_SETTINGS.inactivityLockSeconds,
-          appearance: normalizeAppearanceMode(parsed.appearance),
+          appearance: 'talk2tm',
           theme: normalizeThemeMode(parsed.theme),
           language: normalizeSettingsLanguage(parsed.language),
           ...notif,
@@ -149,7 +180,7 @@ export function loadSettings(): AppSettings {
       return {
         sessionTimeoutMinutes: typeof parsed.sessionTimeoutMinutes === 'number' ? parsed.sessionTimeoutMinutes : DEFAULT_SETTINGS.sessionTimeoutMinutes,
         inactivityLockSeconds: typeof parsed.inactivityLockSeconds === 'number' ? parsed.inactivityLockSeconds : DEFAULT_SETTINGS.inactivityLockSeconds,
-        appearance: normalizeAppearanceMode(parsed.appearance),
+        appearance: 'talk2tm',
         theme: normalizeThemeMode(parsed.theme),
         language: normalizeSettingsLanguage(parsed.language),
         ...notif,
@@ -169,7 +200,7 @@ export function saveSettings(settings: AppSettings): void {
     const notif = normalizeNotificationSettings(settings);
     const payload: AppSettings = {
       ...settings,
-      appearance: normalizeAppearanceMode(settings.appearance),
+      appearance: 'talk2tm',
       theme: normalizeThemeMode(settings.theme),
       language: normalizeSettingsLanguage(settings.language),
       ...notif,

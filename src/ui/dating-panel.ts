@@ -3174,7 +3174,6 @@ export class DatingPanel {
         cacheCandidatePhotoUrl(item.uid, safePhoto);
         const img = document.createElement('img');
         img.className = 'ttm-discover-card-img';
-        img.src = safePhoto;
         img.alt = item.displayName;
         img.loading = 'lazy';
         img.decoding = 'async';
@@ -3185,14 +3184,22 @@ export class DatingPanel {
             blurImg = null;
           }
         };
-        img.addEventListener('load', cleanupBlur, { once: true });
+        const handleReady = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().then(cleanupBlur, cleanupBlur);
+          } else {
+            cleanupBlur();
+          }
+        };
+        img.addEventListener('load', handleReady, { once: true });
         img.addEventListener('error', () => {
           img.style.display = 'none';
           cleanupBlur();
         });
+        img.src = safePhoto;
         mediaEl.appendChild(img);
         if (img.complete && img.naturalWidth > 0) {
-          cleanupBlur();
+          handleReady();
         }
       }
 

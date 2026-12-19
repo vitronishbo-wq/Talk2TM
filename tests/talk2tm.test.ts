@@ -18,6 +18,7 @@ import {
   normalizeThemeMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
+  getLegacyOriginForEmail,
 } from '../src/config';
 import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../src/utils/color';
 import { getTalk2TMIconSvg, resolveLocalProfileIdentifier } from '../src/ui/lockscreen';
@@ -134,6 +135,7 @@ import {
   unsealLoginDirectoryEmail,
   sealPhoneForVault,
   unsealPhoneFromVault,
+  isMigratedAccountIncomplete,
   LocalIdentity,
 } from '../src/identity';
 import {
@@ -164,7 +166,7 @@ import {
   searchPhoneCountries,
 } from '../src/utils/phone';
 import { testIdentityAcceptanceFlow } from '../src/firebase/diagnostic';
-import { normalizeCalculatorSequence, isAdminRouteSequence } from '../src/ui/calculator';
+import { normalizeCalculatorSequence, isAdminRouteSequence } from '../src/utils/admin-route';
 import { formatAdminActivationDate } from '../src/ui/admin';
 import { ADMIN_PAGE_SIZE } from '../src/firebase/admin';
 import {
@@ -1836,7 +1838,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(DEFAULT_SETTINGS.appearance === 'talk2tm', 'Aparência padrão deve ser talk2tm');
     assert(normalizeAppearanceMode(undefined) === 'talk2tm', 'Valor indefinido deve normalizar para talk2tm');
     assert(normalizeAppearanceMode('notas') === 'talk2tm', 'Modo inválido ou notas não suportado deve normalizar para talk2tm');
-    assert(normalizeAppearanceMode('calculator') === 'calculator', 'Modo calculator deve ser preservado');
+    assert(normalizeAppearanceMode('calculator') === 'talk2tm', 'Modo calculator descontinuado deve normalizar para talk2tm');
 
     const svgFilePath = path.resolve(process.cwd(), 'public/icon-talk2tm.svg');
     assert(fs.existsSync(svgFilePath), 'public/icon-talk2tm.svg deve existir');
@@ -1866,10 +1868,9 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     assert(
-      domSrc.includes("val: 'talk2tm'") &&
-      domSrc.includes("val: 'calculator'") &&
+      !domSrc.includes("val: 'calculator'") &&
       !domSrc.includes('Modo Notas'),
-      'Definições locais devem alternar apenas entre Talk2TM e Calculadora'
+      'Modo calculadora removido das definições locais'
     );
   });
 
@@ -1917,16 +1918,17 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(maskPhoneNumber('+5511987654321') === '+55 ••• 321', 'Mascaramento deve respeitar indicativo de 2 dígitos (+55)');
     assert(maskPhoneNumber('+244923456789') === '+244 ••• 789', 'Mascaramento legado +244 deve permanecer intacto');
 
-    // 5. Componente único reutilizado no registo e convites; recuperação usa apenas e-mail
+    // 5. Componente único reutilizado no registo, conclusão de migração e convites; recuperação usa apenas e-mail
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const occurrences = domSrc.match(/createPhoneInputField\(/g)?.length ?? 0;
-    assert(occurrences === 2, `createPhoneInputField deve ser reutilizado exatamente 2 vezes (registo e convites; encontradas: ${occurrences})`);
+    assert(occurrences === 3, `createPhoneInputField deve ser reutilizado exatamente 3 vezes (registo, conclusão de cadastro e convites; encontradas: ${occurrences})`);
     assert(
       domSrc.includes("id: 'ttm-onboarding-phone'") &&
+      domSrc.includes("id: 'ttm-reg-phone'") &&
       domSrc.includes("id = 'ttm-recovery-email'") &&
       !domSrc.includes("id: 'ttm-recovery-phone'") &&
       domSrc.includes("autocomplete = 'username'"),
-      'Campos unificados devem preservar registo por telefone/user e recuperação exclusivamente por e-mail'
+      'Campos unificados devem preservar registo/conclusão por telefone/user e recuperação exclusivamente por e-mail'
     );
   });
 
@@ -3985,13 +3987,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
-    const calcSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/calculator.ts'), 'utf8');
 
     assert(identitySrc.includes('cred.user.uid !== currentIdentity.uid'), 'authenticateVaultIdentity deve validar que Firebase Auth corresponde ao UID selecionado');
     assert(appSrc.includes('currentAuth && currentAuth.uid !== identity.uid'), 'unlockWithLocalIdentity deve fazer signOut antes de trocar para outro UID');
     assert(appSrc.includes('openAccountPickerModal'), 'app.ts deve abrir o seletor discreto quando houver 2+ contas para o mesmo PIN');
     assert(domSrc.includes('nameEl.textContent') && !domSrc.includes('accountPickerListEl.innerHTML = `<'), 'Seletor de perfis deve usar textContent para evitar XSS');
-    assert(lockSrc.includes('onRecordFailedPinAttempt') && calcSrc.includes('onRecordFailedPinAttempt'), 'Ambas telas de bloqueio devem respeitar contador/bloqueio de PIN');
+    assert(lockSrc.includes('onRecordFailedPinAttempt'), 'Tela de bloqueio deve respeitar contador/bloqueio de PIN');
   });
 
   // 74. Gravação prioritária de perfil sem foto: zero leituras redundantes e zero espera por discovery
@@ -5977,17 +5978,17 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'render.yaml e firebase.json devem garantir Cache-Control no-store para sw.js/index.html/manifest.json e immutable para assets'
     );
 
-    // 4. Exibição da versão ativa nas Definições/Conta (nunca na Calculadora) e separação real UI Conversas vs Convites & Explorar
+    // 4. Exibição da versão ativa nas Definições/Conta (com módulo da Calculadora totalmente removido) e separação real UI Conversas vs Convites & Explorar
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const calcSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/calculator.ts'), 'utf8');
+    const calcPath = path.resolve(process.cwd(), 'src/ui/calculator.ts');
     const privacySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
     assert(
       domSrc.includes('ttm-settings-build-version') &&
         domSrc.includes('ttm-account-build-version') &&
         domSrc.includes('getActiveBuildVersion()') &&
-        !calcSrc.includes('getActiveBuildVersion') &&
-        !calcSrc.includes('buildVersion'),
-      'Versão ativa deve aparecer apenas nas Definições e Conta, mantendo a Calculadora discreta limpa'
+        !fs.existsSync(calcPath) &&
+        !domSrc.includes('MobileCalculator'),
+      'Versão ativa deve aparecer apenas nas Definições e Conta, sem módulo legado de Calculadora'
     );
     assert(
       domSrc.includes('ttm-subtab-chats') &&
@@ -6096,10 +6097,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       appSrc.indexOf('private async restoreExistingSession(')
     );
     assert(
-      unlockSlice.includes('const shouldResumeLegacyChannelOnly = !session.talk2tmId || isLegacyAccount;') &&
+      unlockSlice.includes('const shouldResumeLegacyChannelOnly = !session.talk2tmId;') &&
         unlockSlice.includes("initialDest: hasPendingDirectInvite ? 'connections' : 'discover'") &&
         !unlockSlice.includes("const lastConvId = !isEphemeral ? this.getSavedLastConversationId"),
-      'unlockWithLocalIdentity deve abrir contas Hub em discover (ou connections só com ?u=), mantendo retoma de lastConvId apenas para canais legados'
+      'unlockWithLocalIdentity deve abrir todas as contas com talk2tmId (incluindo Truman/Mãezinha migrados) no Hub em discover (ou connections só com ?u=)'
     );
 
     // Verifica arranque em Descobrir -> Encontros (palco retrato para todos), fallback de sugestões próximas/disponíveis e criação só no ❤️
@@ -6818,7 +6819,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'DOM e PWA Prompt devem incluir seletor de tema, cabeçalho editorial limpo sem botão Bloquear global e estilos adaptáveis aos dois temas'
     );
 
-    // 6. CSS preserva invariantes críticos e mantém calculadora #000000 mesmo em modo Alabaster
+    // 6. CSS preserva invariantes críticos, remove estilos da calculadora e estiliza o banner de conclusão de cadastro
     assert(
       styleSrc.includes('[data-theme="alabaster"]') &&
         styleSrc.includes('.ttm-discover-grid') &&
@@ -6826,13 +6827,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         styleSrc.includes('grid-template-columns: repeat(2, minmax(0, 1fr));') &&
         styleSrc.includes('grid-template-columns: repeat(3, minmax(0, 1fr));') &&
         styleSrc.includes('grid-template-columns: repeat(4, minmax(0, 1fr));') &&
-        styleSrc.includes('.ttm-calc-shell') &&
-        styleSrc.includes('background-color: #000000;') &&
+        !styleSrc.includes('.ttm-calc-shell') &&
+        styleSrc.includes('.ttm-reg-banner') &&
         !styleSrc.includes('.ttm-btn-lock') &&
         !styleSrc.includes('#182030') &&
         !styleSrc.includes('#1c212c') &&
         !styleSrc.includes('#202533'),
-      'style.css deve suportar Alabaster, grelha 2->3->4 colunas, manter calculadora #000000 camuflada, remover .ttm-btn-lock e hexes escuros residuais'
+      'style.css deve suportar Alabaster, grelha 2->3->4 colunas, remover .ttm-calc-shell/.ttm-btn-lock e estilizar .ttm-reg-banner sem hexes escuros residuais'
     );
 
     // 7. Chaves de idioma em PT / EN / ES / FR
@@ -7410,6 +7411,123 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         styleSrc.includes('.ttm-discover-grid') &&
         styleSrc.includes('.ttm-profile-drawer-backdrop'),
       'style.css deve incluir estilização completa para 6 caixas de PIN, olho SVG, grelha mosaico 2->3->4 colunas e gaveta universal'
+    );
+  });
+
+  // 121. Remoção da Calculadora, Acesso Direto Truman/Mãezinha, Notificação Não-Bloqueante e Ponte Bilateral
+  await checkAsync('Remoção da Calculadora, Acesso Direto (852456/135790), Notificação de Cadastro e Ponte Bilateral + Regras', async () => {
+    const calcFile = path.resolve(process.cwd(), 'src/ui/calculator.ts');
+    const calcIcon = path.resolve(process.cwd(), 'public/icon-calc.svg');
+    assert(!fs.existsSync(calcFile), 'src/ui/calculator.ts deve ter sido removido');
+    assert(!fs.existsSync(calcIcon), 'public/icon-calc.svg deve ter sido removido');
+
+    assert(getLegacyOriginForEmail('truman@talk2tm.internal') === 'Truman', 'getLegacyOriginForEmail deve identificar Truman');
+    assert(getLegacyOriginForEmail('maezinha@talk2tm.internal') === 'Mãezinha', 'getLegacyOriginForEmail deve identificar Mãezinha');
+    assert(getLegacyOriginForEmail('user@example.com') === null, 'E-mail externo não deve ser tratado como legado');
+
+    // Regras de cadastro pendente para Truman (Google obrigatório) e Mãezinha (username + phone + email real)
+    assert(
+      isMigratedAccountIncomplete({
+        legacyOrigin: 'Truman',
+        registrationCompleted: false,
+        googleLinked: false,
+        username: 'truman',
+        phoneHash: 'hash_t',
+        internalEmail: 'truman@talk2tm.internal',
+      }) === true,
+      'Truman sem vinculação Google deve permanecer pendente'
+    );
+    assert(
+      isMigratedAccountIncomplete({
+        legacyOrigin: 'Truman',
+        registrationCompleted: true,
+        googleLinked: false,
+        username: 'truman',
+        phoneHash: 'hash_t',
+        internalEmail: 'truman@talk2tm.internal',
+      }) === true,
+      'Truman com registrationCompleted=true mas sem googleLinked deve exigir Google'
+    );
+    assert(
+      isMigratedAccountIncomplete({
+        legacyOrigin: 'Truman',
+        registrationCompleted: false,
+        googleLinked: true,
+        username: 'truman',
+        phoneHash: 'hash_t',
+        internalEmail: 'truman@talk2tm.internal',
+      }) === false,
+      'Truman com Google vinculado + username + telefone fica completo'
+    );
+    assert(
+      isMigratedAccountIncomplete({
+        legacyOrigin: 'Mãezinha',
+        registrationCompleted: false,
+        username: 'maezinha',
+        phoneHash: 'hash_m',
+        internalEmail: 'maezinha@talk2tm.internal',
+      }) === true,
+      'Mãezinha ainda com @talk2tm.internal deve permanecer pendente até atualizar e-mail'
+    );
+    assert(
+      isMigratedAccountIncomplete({
+        legacyOrigin: 'Mãezinha',
+        registrationCompleted: false,
+        username: 'maezinha',
+        phoneHash: 'hash_m',
+        internalEmail: 'maezinha@exemplo.com',
+      }) === false,
+      'Mãezinha com username + telefone + e-mail pessoal fica completa'
+    );
+    assert(
+      isMigratedAccountIncomplete({
+        username: undefined,
+        phoneHash: undefined,
+        internalEmail: 'normal@exemplo.com',
+      }) === false,
+      'Contas gerais sem legacyOrigin não disparam banner de migração legada'
+    );
+
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
+    const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+    assert(
+      !domSrc.includes('MobileCalculator') &&
+        !domSrc.includes('appearanceSelectEl') &&
+        domSrc.includes('ttm-reg-banner') &&
+        domSrc.includes('ttm-complete-reg-modal') &&
+        domSrc.includes('syncRegistrationStatus'),
+      'ChatUI deve remover seletor de calculadora e incluir banner e modal não-bloqueantes de completar cadastro'
+    );
+
+    assert(
+      appSrc.includes('ensureMigratedGeneralAccountDocs') &&
+        appSrc.includes('ensureAndSurfaceLegacyPairConversation') &&
+        appSrc.includes('isLegacyPairConversation') &&
+        appSrc.includes('ACCESS_CONFIG.DEFAULT_ROOM') &&
+        !appSrc.includes("appearance === 'calculator'"),
+      'Talk2TMApp deve auto-migrar contas legadas, manter ponte bilateral sem convite e preservar histórico truman-maezinha'
+    );
+
+    assert(
+      fsSrc.includes('emailHints: string[] = []') &&
+        fsSrc.includes('getOrCreateLegacyPairConversation') &&
+        identitySrc.includes('currentIdentity.pendingEmail'),
+      'Autenticação silenciosa e cofre devem suportar fallback de e-mail atualizado e ponte bilateral automática'
+    );
+
+    assert(
+      rulesSrc.includes('isVerifiedLegacyBridgePair') &&
+        rulesSrc.includes("'TM-TRMN-8524'") &&
+        rulesSrc.includes("'TM-MAEZ-1357'") &&
+        rulesSrc.includes('legacyOrigin') &&
+        rulesSrc.includes('registrationCompleted') &&
+        rulesSrc.includes('googleLinked') &&
+        rulesSrc.includes("resource.data.get('username', null) == null"),
+      'firestore.rules deve permitir ponte direta Truman/Mãezinha, acesso contínuo à sala legada após troca de e-mail e conclusão única de username'
     );
   });
 

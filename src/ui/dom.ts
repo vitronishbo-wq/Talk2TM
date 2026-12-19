@@ -59,7 +59,6 @@ import { VALID_REPORT_REASONS } from '../safety';
 import {
   AppSettings,
   AppThemeMode,
-  normalizeAppearanceMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
   normalizeThemeMode,
@@ -69,7 +68,7 @@ import {
   requestWebNotificationPermission,
 } from '../notifications';
 import { formatDateSeparatorLabel, formatFullDateTime, formatTime, getLocalDateKey } from '../utils/sanitize';
-import { MobileCalculator, isAdminRouteSequence } from './calculator';
+import { isAdminRouteSequence } from '../utils/admin-route';
 import { Talk2TMLockScreen } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
@@ -83,6 +82,7 @@ import {
   LocalIdentity,
   buildPickerAccountSummary,
   getAllLocalIdentities,
+  isMigratedAccountIncomplete,
   isProtectedLegacyUid,
   validateAccountEmail,
   validateLocalPin,
@@ -228,6 +228,13 @@ export interface UIEvents {
   onRequestAddAccount?: () => void;
   onFetchExplorableProfile?: (uid: string) => Promise<Partial<ExplorableProfileTarget> | null>;
   onInviteExplorableProfile?: (target: ExplorableProfileTarget) => Promise<void>;
+  onLinkGoogleAccount?: () => Promise<{ googleEmail: string }>;
+  onCompleteMigratedRegistration?: (params: {
+    username: string;
+    phone: string;
+    email: string;
+    newPin?: string;
+  }) => Promise<{ verificationEmailSent: boolean }>;
   onPrefillChatConversation?: (conversationId: string, draftText: string) => Promise<void>;
   onRequestPreMatchMedia?: (params: {
     peerUid: string;
@@ -287,9 +294,7 @@ export class ChatUI {
   private events: UIEvents;
   private settings: AppSettings;
 
-  // Telas de bloqueio (Padrão Talk2TM e Discreto Calculadora)
   private lockScreen!: Talk2TMLockScreen;
-  private calculator!: MobileCalculator;
   private pwaPromptBar!: PWAPromptBar;
   private lastConnectionState: ConnectionState = 'conectando';
   private isEphemeralActive = false;
@@ -656,14 +661,12 @@ export class ChatUI {
   private settingsModalTitleEl!: HTMLElement;
   private settingsSessionLabelEl!: HTMLElement;
   private settingsInactivityLabelEl!: HTMLElement;
-  private settingsAppearanceLabelEl!: HTMLElement;
   private settingsThemeLabelEl!: HTMLElement;
   private settingsLanguageLabelEl!: HTMLElement;
   private settingsSaveBtnEl!: HTMLButtonElement;
   private settingsCancelBtnEl!: HTMLButtonElement;
   private sessionSelectEl!: HTMLSelectElement;
   private inactivitySelectEl!: HTMLSelectElement;
-  private appearanceSelectEl!: HTMLSelectElement;
   private themeSelectEl!: HTMLSelectElement;
   private languageSelectEl!: HTMLSelectElement;
   private settingsPushLabelEl!: HTMLElement;
@@ -678,6 +681,40 @@ export class ChatUI {
   private settingsPushPermissionBtnEl!: HTMLButtonElement;
   private settingsBuildVersionEl!: HTMLElement;
   private inactivityNoticeEl!: HTMLElement;
+
+  // Notificação não-bloqueante + Modal de Conclusão de Cadastro (Truman & Mãezinha)
+  private regBannerEl!: HTMLElement;
+  private regBannerTitleEl!: HTMLElement;
+  private regBannerDescEl!: HTMLElement;
+  private regBannerActionBtnEl!: HTMLButtonElement;
+  private regBannerDismissBtnEl!: HTMLButtonElement;
+  private regBannerDismissed = false;
+  private regStatusBadgeEl!: HTMLElement;
+  private regAccountCompleteBtnEl!: HTMLButtonElement;
+  private regModalEl!: HTMLElement;
+  private regModalTitleEl!: HTMLElement;
+  private regModalDescEl!: HTMLElement;
+  private regGoogleCardEl!: HTMLElement;
+  private regGoogleLabelEl!: HTMLElement;
+  private regGoogleBtnEl!: HTMLButtonElement;
+  private regGoogleBtnTextEl!: HTMLElement;
+  private regGoogleStatusEl!: HTMLElement;
+  private regFormEl!: HTMLFormElement;
+  private regUsernameInput!: HTMLInputElement;
+  private regUsernameHintEl!: HTMLElement;
+  private regPhoneField!: PhoneInputField;
+  private regPhonePreviewEl!: HTMLElement;
+  private regEmailLabelEl!: HTMLLabelElement;
+  private regEmailInput!: HTMLInputElement;
+  private regEmailHintEl!: HTMLElement;
+  private regPinLabelEl!: HTMLLabelElement;
+  private regPinInput!: HTMLInputElement;
+  private regPinToggleBtnEl!: HTMLButtonElement;
+  private regPinHintEl!: HTMLElement;
+  private regErrorEl!: HTMLElement;
+  private regSubmitBtnEl!: HTMLButtonElement;
+  private regCancelBtnEl!: HTMLButtonElement;
+  private regActiveSession: UserSession | null = null;
 
   // Modal inline de Denúncia (Reports)
   private reportModalEl!: HTMLElement;
@@ -750,7 +787,7 @@ export class ChatUI {
     // Notificação Fina de Instalação PWA
     this.pwaPromptBar = new PWAPromptBar(this.appWrapper);
 
-    // 1. Tela de entrada direta Talk2TM (Padrão) + Calculadora Camuflada (Modo discreto opcional)
+    // 1. Tela de entrada direta Talk2TM
     this.lockScreen = new Talk2TMLockScreen(this.appWrapper, {
       onUnlock: (_user, pin) => {
         this.events.onUnlockByPin(pin);
@@ -774,21 +811,6 @@ export class ChatUI {
       },
       resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
       extractError: (err) => this.extractReadableError(err),
-    });
-
-    this.calculator = new MobileCalculator(this.appWrapper, {
-      onUnlock: (_user, pin) => {
-        this.events.onUnlockByPin(pin);
-      },
-      onCheckCustomPin: this.events.onCheckCustomPin,
-      onCheckPinAttemptBlocked: this.events.onCheckPinAttemptBlocked,
-      onRecordFailedPinAttempt: this.events.onRecordFailedPinAttempt,
-      onOpenManualEntry: () => {
-        this.showPassEntryView();
-      },
-      onOpenAdminRoute: () => {
-        this.events.onOpenAdminRoute?.();
-      },
     });
 
     // 2. Cabeçalho Minimalista
@@ -884,6 +906,7 @@ export class ChatUI {
     this.buildAccountPickerModal();
     this.buildPublicProfileModal();
     this.buildEmailActivationGateModal();
+    this.buildCompleteRegistrationModal();
     this.buildActivityProposalModal();
 
     this.mainEl.appendChild(this.passViewEl);
@@ -900,6 +923,7 @@ export class ChatUI {
     this.appWrapper.appendChild(this.accountPickerModalEl);
     this.appWrapper.appendChild(this.publicProfileModalEl);
     this.appWrapper.appendChild(this.emailGateModalEl);
+    this.appWrapper.appendChild(this.regModalEl);
     this.appWrapper.appendChild(this.activityModalEl);
 
     this.mediaComposerModal = new MediaCaptureComposerModal(this.appWrapper);
@@ -907,7 +931,7 @@ export class ChatUI {
 
     this.container.appendChild(this.appWrapper);
 
-    // Inicia na tela configurada no dispositivo (Talk2TM padrão ou Calculadora)
+    // Inicia na tela direta Talk2TM
     this.showLockView();
   }
 
@@ -1861,8 +1885,14 @@ export class ChatUI {
     this.accountIdentityStatusEl = document.createElement('span');
     this.accountIdentityStatusEl.className = 'ttm-identity-status is-active';
 
+    this.regStatusBadgeEl = document.createElement('span');
+    this.regStatusBadgeEl.className = 'ttm-reg-status-badge';
+    this.regStatusBadgeEl.textContent = t('reg.statusBadgeIncomplete');
+    this.regStatusBadgeEl.style.display = 'none';
+
     selfNameLine.appendChild(this.connectSelfNameEl);
     selfNameLine.appendChild(this.accountIdentityStatusEl);
+    selfNameLine.appendChild(this.regStatusBadgeEl);
 
     this.connectSelfPhoneEl = document.createElement('div');
     this.connectSelfPhoneEl.className = 'ttm-identity-meta-sub';
@@ -1873,6 +1903,17 @@ export class ChatUI {
 
     const selfActions = document.createElement('div');
     selfActions.className = 'ttm-identity-actions';
+
+    this.regAccountCompleteBtnEl = document.createElement('button');
+    this.regAccountCompleteBtnEl.type = 'button';
+    this.regAccountCompleteBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
+    this.regAccountCompleteBtnEl.textContent = t('reg.accountCompleteBtn');
+    this.regAccountCompleteBtnEl.style.display = 'none';
+    this.regAccountCompleteBtnEl.addEventListener('click', () => {
+      if (this.currentSession) {
+        this.showCompleteRegistrationModal(this.currentSession);
+      }
+    });
 
     const editDatingBtn = document.createElement('button');
     editDatingBtn.type = 'button';
@@ -1890,6 +1931,7 @@ export class ChatUI {
     changePinBtn.textContent = t('connect.changePinBtn');
     this.connectChangePinBtnEl = changePinBtn;
 
+    selfActions.appendChild(this.regAccountCompleteBtnEl);
     selfActions.appendChild(editDatingBtn);
     selfActions.appendChild(changePinBtn);
     selfRow.appendChild(this.selfAvatarSlotEl);
@@ -2967,6 +3009,52 @@ export class ChatUI {
     });
     this.datingPanel.rootEl.style.display = 'flex';
 
+    // Banner não-bloqueante para completar cadastro de contas migradas (Truman & Mãezinha)
+    this.regBannerEl = document.createElement('div');
+    this.regBannerEl.id = 'ttm-reg-banner';
+    this.regBannerEl.className = 'ttm-reg-banner';
+    this.regBannerEl.style.display = 'none';
+
+    const regBannerBody = document.createElement('div');
+    regBannerBody.className = 'ttm-reg-banner-body';
+
+    this.regBannerTitleEl = document.createElement('div');
+    this.regBannerTitleEl.className = 'ttm-reg-banner-title';
+    this.regBannerDescEl = document.createElement('div');
+    this.regBannerDescEl.className = 'ttm-reg-banner-desc';
+
+    regBannerBody.appendChild(this.regBannerTitleEl);
+    regBannerBody.appendChild(this.regBannerDescEl);
+
+    const regBannerActions = document.createElement('div');
+    regBannerActions.className = 'ttm-reg-banner-actions';
+
+    this.regBannerActionBtnEl = document.createElement('button');
+    this.regBannerActionBtnEl.type = 'button';
+    this.regBannerActionBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
+    this.regBannerActionBtnEl.textContent = t('reg.bannerActionBtn');
+    this.regBannerActionBtnEl.addEventListener('click', () => {
+      if (this.currentSession) {
+        this.showCompleteRegistrationModal(this.currentSession);
+      }
+    });
+
+    this.regBannerDismissBtnEl = document.createElement('button');
+    this.regBannerDismissBtnEl.type = 'button';
+    this.regBannerDismissBtnEl.className = 'ttm-btn-mini';
+    this.regBannerDismissBtnEl.textContent = t('reg.bannerLaterBtn');
+    this.regBannerDismissBtnEl.addEventListener('click', () => {
+      this.regBannerDismissed = true;
+      this.regBannerEl.style.display = 'none';
+    });
+
+    regBannerActions.appendChild(this.regBannerActionBtnEl);
+    regBannerActions.appendChild(this.regBannerDismissBtnEl);
+
+    this.regBannerEl.appendChild(regBannerBody);
+    this.regBannerEl.appendChild(regBannerActions);
+
+    this.hubContentEl.appendChild(this.regBannerEl);
     this.hubContentEl.appendChild(this.datingPanel.rootEl);
     this.hubContentEl.appendChild(this.conversasSectionEl);
     this.hubContentEl.appendChild(this.accountSectionEl);
@@ -3462,22 +3550,7 @@ export class ChatUI {
     inactivityGroup.appendChild(inactivityLabel);
     inactivityGroup.appendChild(this.inactivitySelectEl);
 
-    // Configuração 3: Aparência local no dispositivo (Talk2TM Padrão vs Calculadora Discreta)
-    const appearanceGroup = document.createElement('div');
-    appearanceGroup.className = 'ttm-setting-group';
-
-    const appearanceLabel = document.createElement('label');
-    appearanceLabel.className = 'ttm-setting-label';
-    appearanceLabel.textContent = t('settings.appearanceLabel');
-    this.settingsAppearanceLabelEl = appearanceLabel;
-
-    this.appearanceSelectEl = document.createElement('select');
-    this.appearanceSelectEl.className = 'ttm-select';
-
-    appearanceGroup.appendChild(appearanceLabel);
-    appearanceGroup.appendChild(this.appearanceSelectEl);
-
-    // Configuração 3b: Tema visual (Obsidian Escuro vs Alabaster Claro)
+    // Configuração 3: Tema visual (Obsidian Escuro vs Alabaster Claro)
     const themeGroup = document.createElement('div');
     themeGroup.className = 'ttm-setting-group';
 
@@ -3598,7 +3671,7 @@ export class ChatUI {
       this.settings = {
         sessionTimeoutMinutes: Number(this.sessionSelectEl.value),
         inactivityLockSeconds: Number(this.inactivitySelectEl.value),
-        appearance: normalizeAppearanceMode(this.appearanceSelectEl.value),
+        appearance: 'talk2tm',
         theme: normalizeThemeMode(this.themeSelectEl.value),
         language: normalizeSettingsLanguage(this.languageSelectEl.value),
         pushEnabled: this.pushEnabledCheckboxEl.checked,
@@ -3632,7 +3705,6 @@ export class ChatUI {
     modalBox.appendChild(modalTitle);
     modalBox.appendChild(sessionGroup);
     modalBox.appendChild(inactivityGroup);
-    modalBox.appendChild(appearanceGroup);
     modalBox.appendChild(themeGroup);
     modalBox.appendChild(languageGroup);
     modalBox.appendChild(pushGroup);
@@ -3725,22 +3797,6 @@ export class ChatUI {
       this.inactivitySelectEl.appendChild(option);
     });
 
-    const appearanceOptions: Array<{ val: 'talk2tm' | 'calculator'; label: string }> = [
-      { val: 'talk2tm', label: t('settings.appearanceTalk2tm') },
-      { val: 'calculator', label: t('settings.appearanceCalc') },
-    ];
-    const currentAppearance = normalizeAppearanceMode(this.settings.appearance);
-    this.appearanceSelectEl.innerHTML = '';
-    appearanceOptions.forEach((opt) => {
-      const option = document.createElement('option');
-      option.value = opt.val;
-      option.textContent = opt.label;
-      if (opt.val === currentAppearance) {
-        option.selected = true;
-      }
-      this.appearanceSelectEl.appendChild(option);
-    });
-
     const themeOptions: Array<{ val: AppThemeMode; label: string }> = [
       { val: 'obsidian', label: t('settings.themeObsidian') },
       { val: 'alabaster', label: t('settings.themeAlabaster') },
@@ -3791,7 +3847,6 @@ export class ChatUI {
   public openSettingsModal(): void {
     this.sessionSelectEl.value = String(this.settings.sessionTimeoutMinutes);
     this.inactivitySelectEl.value = String(this.settings.inactivityLockSeconds);
-    this.appearanceSelectEl.value = normalizeAppearanceMode(this.settings.appearance);
     this.themeSelectEl.value = normalizeThemeMode(this.settings.theme);
     this.languageSelectEl.value = normalizeSettingsLanguage(this.settings.language);
     const notif = normalizeNotificationSettings(this.settings);
@@ -4170,6 +4225,432 @@ export class ChatUI {
     }
   }
 
+  private buildCompleteRegistrationModal(): void {
+    this.regModalEl = document.createElement('div');
+    this.regModalEl.id = 'ttm-complete-reg-modal';
+    this.regModalEl.className = 'ttm-modal-backdrop';
+    this.regModalEl.style.display = 'none';
+    this.regModalEl.addEventListener('click', (e) => {
+      if (e.target === this.regModalEl) {
+        this.closeCompleteRegistrationModal();
+      }
+    });
+
+    const box = document.createElement('div');
+    box.className = 'ttm-modal-box ttm-reg-modal-box';
+
+    this.regModalTitleEl = document.createElement('h2');
+    this.regModalTitleEl.className = 'ttm-modal-title';
+    this.regModalTitleEl.textContent = t('reg.modalTitleMaezinha');
+
+    this.regModalDescEl = document.createElement('p');
+    this.regModalDescEl.className = 'ttm-onboarding-tip';
+    this.regModalDescEl.textContent = t('reg.modalDescMaezinha');
+
+    this.regGoogleCardEl = document.createElement('div');
+    this.regGoogleCardEl.className = 'ttm-reg-google-card';
+    this.regGoogleCardEl.style.display = 'none';
+
+    this.regGoogleLabelEl = document.createElement('div');
+    this.regGoogleLabelEl.className = 'ttm-setting-label';
+    this.regGoogleLabelEl.textContent = t('reg.googleSectionLabel');
+
+    this.regGoogleBtnEl = document.createElement('button');
+    this.regGoogleBtnEl.type = 'button';
+    this.regGoogleBtnEl.className = 'ttm-btn-google';
+    const googleIcon = document.createElement('span');
+    googleIcon.setAttribute('aria-hidden', 'true');
+    googleIcon.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="#EA4335" d="M12 10.2v3.9h5.4c-.24 1.26-.96 2.33-2.04 3.04l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.47 0-.72-.06-1.41-.19-2.03H12z"/>' +
+      '<path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.3-2.56c-.91.61-2.08.97-3.32.97-2.55 0-4.71-1.72-5.48-4.04H3.11v2.64A10 10 0 0 0 12 22z"/>' +
+      '<path fill="#4A90E2" d="M6.52 13.94A5.99 5.99 0 0 1 6.2 12c0-.67.12-1.32.32-1.94V7.42H3.11A10 10 0 0 0 2 12c0 1.61.39 3.14 1.11 4.58l3.41-2.64z"/>' +
+      '<path fill="#FBBC05" d="M12 6.02c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 3.02 14.7 2 12 2a10 10 0 0 0-8.89 5.42l3.41 2.64C7.29 7.74 9.45 6.02 12 6.02z"/>' +
+      '</svg>';
+    this.regGoogleBtnTextEl = document.createElement('span');
+    this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
+    this.regGoogleBtnEl.appendChild(googleIcon);
+    this.regGoogleBtnEl.appendChild(this.regGoogleBtnTextEl);
+
+    this.regGoogleStatusEl = document.createElement('div');
+    this.regGoogleStatusEl.className = 'ttm-reg-google-status';
+    this.regGoogleStatusEl.style.display = 'none';
+
+    this.regGoogleBtnEl.addEventListener('click', async () => {
+      if (!this.events.onLinkGoogleAccount) return;
+      this.regErrorEl.textContent = '';
+      this.regGoogleBtnEl.disabled = true;
+      this.regGoogleBtnTextEl.textContent = t('reg.googleLinkingBtn');
+      try {
+        const res = await this.events.onLinkGoogleAccount();
+        const activeSess = this.regActiveSession || this.currentSession;
+        if (activeSess) {
+          activeSess.googleLinked = true;
+          activeSess.googleEmail = res.googleEmail;
+        }
+        this.regGoogleStatusEl.textContent = t('reg.googleLinkedStatus', {
+          email: res.googleEmail || 'Google',
+        });
+        this.regGoogleStatusEl.style.display = 'block';
+        this.regGoogleBtnEl.style.display = 'none';
+        if (!this.regEmailInput.value.trim() && res.googleEmail) {
+          this.regEmailInput.value = res.googleEmail;
+        }
+        this.showTemporaryNotice(
+          t('reg.googleLinkedNotice', { email: res.googleEmail || 'Google' })
+        );
+      } catch (err: any) {
+        this.regErrorEl.textContent = this.extractReadableError(err);
+        this.regGoogleBtnEl.disabled = false;
+        this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
+      }
+    });
+
+    this.regGoogleCardEl.appendChild(this.regGoogleLabelEl);
+    this.regGoogleCardEl.appendChild(this.regGoogleBtnEl);
+    this.regGoogleCardEl.appendChild(this.regGoogleStatusEl);
+
+    this.regFormEl = document.createElement('form');
+    this.regFormEl.className = 'ttm-form';
+
+    this.regUsernameInput = document.createElement('input');
+    this.regUsernameInput.type = 'text';
+    this.regUsernameInput.id = 'ttm-reg-username';
+    this.regUsernameInput.className = 'ttm-input ttm-input-left';
+    this.regUsernameInput.placeholder = t('onboarding.namePlaceholder');
+    this.regUsernameInput.maxLength = 24;
+    this.regUsernameInput.autocomplete = 'username';
+    this.regUsernameInput.autocapitalize = 'none';
+
+    this.regUsernameHintEl = document.createElement('div');
+    this.regUsernameHintEl.className = 'ttm-field-hint';
+    this.regUsernameHintEl.style.display = 'none';
+
+    this.regUsernameInput.addEventListener('input', () => {
+      const raw = this.regUsernameInput.value;
+      if (!raw.trim()) {
+        this.regUsernameHintEl.textContent = '';
+        this.regUsernameHintEl.style.display = 'none';
+        this.regUsernameHintEl.classList.remove('is-valid', 'is-invalid');
+        return;
+      }
+      const check = validateUsername(raw);
+      if (check.valid) {
+        this.regUsernameHintEl.textContent = `@${check.username}`;
+        this.regUsernameHintEl.style.display = 'block';
+        this.regUsernameHintEl.classList.add('is-valid');
+        this.regUsernameHintEl.classList.remove('is-invalid');
+      } else {
+        this.regUsernameHintEl.textContent = check.error || t('err.usernameFormat');
+        this.regUsernameHintEl.style.display = 'block';
+        this.regUsernameHintEl.classList.add('is-invalid');
+        this.regUsernameHintEl.classList.remove('is-valid');
+      }
+    });
+
+    this.regPhonePreviewEl = document.createElement('div');
+    this.regPhonePreviewEl.className = 'ttm-field-hint';
+
+    this.regPhoneField = createPhoneInputField({
+      id: 'ttm-reg-phone',
+      placeholder: t('onboarding.phonePlaceholder'),
+      autocomplete: 'tel',
+      onChange: (raw, res, country) => {
+        this.updatePhonePreview(raw, res, country, this.regPhonePreviewEl, 'onboarding');
+      },
+    });
+    this.updatePhonePreview(
+      '',
+      { valid: false },
+      this.regPhoneField.getCountry(),
+      this.regPhonePreviewEl,
+      'onboarding'
+    );
+
+    this.regEmailLabelEl = document.createElement('label');
+    this.regEmailLabelEl.className = 'ttm-setting-label';
+    this.regEmailLabelEl.htmlFor = 'ttm-reg-email';
+    this.regEmailLabelEl.textContent = t('reg.emailSectionLabel');
+
+    this.regEmailInput = document.createElement('input');
+    this.regEmailInput.type = 'email';
+    this.regEmailInput.id = 'ttm-reg-email';
+    this.regEmailInput.name = 'email';
+    this.regEmailInput.className = 'ttm-input ttm-input-left';
+    this.regEmailInput.placeholder = t('onboarding.emailPlaceholder');
+    this.regEmailInput.maxLength = 120;
+    this.regEmailInput.autocomplete = 'email';
+    this.regEmailInput.inputMode = 'email';
+
+    this.regEmailHintEl = document.createElement('div');
+    this.regEmailHintEl.className = 'ttm-field-hint';
+    this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
+
+    this.regEmailInput.addEventListener('input', () => {
+      const raw = this.regEmailInput.value.trim();
+      if (!raw) {
+        this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
+        this.regEmailHintEl.classList.remove('is-valid', 'is-invalid');
+        return;
+      }
+      const check = validateAccountEmail(raw);
+      if (check.valid && check.email) {
+        this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
+        this.regEmailHintEl.classList.add('is-valid');
+        this.regEmailHintEl.classList.remove('is-invalid');
+      } else {
+        this.regEmailHintEl.textContent = check.error || t('onboarding.emailInvalid');
+        this.regEmailHintEl.classList.add('is-invalid');
+        this.regEmailHintEl.classList.remove('is-valid');
+      }
+    });
+
+    this.regPinLabelEl = document.createElement('label');
+    this.regPinLabelEl.className = 'ttm-setting-label';
+    this.regPinLabelEl.htmlFor = 'ttm-reg-pin';
+    this.regPinLabelEl.textContent = t('reg.pinOptionalLabel');
+
+    const regPinWrap = this.createPinInputWithToggle(
+      'ttm-reg-pin',
+      t('reg.pinOptionalPlaceholder'),
+      128,
+      'off'
+    );
+    this.regPinInput = regPinWrap.input;
+    this.regPinToggleBtnEl = regPinWrap.toggleBtn;
+
+    this.regPinHintEl = document.createElement('div');
+    this.regPinHintEl.className = 'ttm-field-hint';
+    this.regPinHintEl.textContent = t('reg.pinOptionalHint');
+
+    this.regErrorEl = document.createElement('div');
+    this.regErrorEl.className = 'ttm-error';
+    this.regErrorEl.textContent = '';
+
+    const actions = document.createElement('div');
+    actions.className = 'ttm-modal-actions';
+
+    this.regSubmitBtnEl = document.createElement('button');
+    this.regSubmitBtnEl.type = 'submit';
+    this.regSubmitBtnEl.className = 'ttm-btn ttm-btn-primary';
+    this.regSubmitBtnEl.textContent = t('reg.submitBtn');
+
+    this.regCancelBtnEl = document.createElement('button');
+    this.regCancelBtnEl.type = 'button';
+    this.regCancelBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.regCancelBtnEl.textContent = t('common.close');
+    this.regCancelBtnEl.addEventListener('click', () => {
+      this.closeCompleteRegistrationModal();
+    });
+
+    actions.appendChild(this.regSubmitBtnEl);
+    actions.appendChild(this.regCancelBtnEl);
+
+    this.regFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      this.regErrorEl.textContent = '';
+      const activeSess = this.regActiveSession || this.currentSession;
+      if (!activeSess || !this.events.onCompleteMigratedRegistration) return;
+
+      const isTruman = activeSess.legacyOrigin === 'Truman';
+      if (isTruman && !activeSess.googleLinked) {
+        this.regErrorEl.textContent = t('reg.googleRequiredErr');
+        return;
+      }
+
+      const userCheck = validateUsername(this.regUsernameInput.value);
+      if (!userCheck.valid) {
+        this.regErrorEl.textContent = userCheck.error || t('onboarding.errNameRequired');
+        return;
+      }
+
+      const phoneCheck = this.regPhoneField.validate();
+      if (!phoneCheck.valid || !phoneCheck.e164) {
+        this.regErrorEl.textContent = phoneCheck.error || t('onboarding.errPhoneInvalid');
+        return;
+      }
+
+      const rawEmail = this.regEmailInput.value.trim();
+      let finalEmail = '';
+      if (!isTruman || rawEmail) {
+        const emailCheck = validateAccountEmail(rawEmail);
+        if (!emailCheck.valid || !emailCheck.email) {
+          this.regErrorEl.textContent = emailCheck.error || t('onboarding.errEmailInvalid');
+          return;
+        }
+        finalEmail = emailCheck.email;
+      } else {
+        finalEmail = activeSess.googleEmail || '';
+      }
+
+      const rawPin = this.regPinInput.value.trim();
+      if (rawPin) {
+        if (!/^\d{6,}$/.test(rawPin)) {
+          this.regErrorEl.textContent = t('onboarding.errPinFormat');
+          return;
+        }
+        const pinCheck = await validateLocalPin(rawPin, false);
+        if (!pinCheck.valid) {
+          this.regErrorEl.textContent = pinCheck.error || t('onboarding.errPinInvalid');
+          return;
+        }
+      }
+
+      this.regSubmitBtnEl.disabled = true;
+      this.regSubmitBtnEl.textContent = t('reg.savingBtn');
+      try {
+        const res = await this.events.onCompleteMigratedRegistration({
+          username: userCheck.username,
+          phone: phoneCheck.e164,
+          email: finalEmail,
+          ...(rawPin ? { newPin: rawPin } : {}),
+        });
+        this.closeCompleteRegistrationModal();
+        this.showTemporaryNotice(
+          res.verificationEmailSent ? t('reg.savedEmailSentNotice') : t('reg.savedNotice')
+        );
+      } catch (err: any) {
+        this.regErrorEl.textContent = this.extractReadableError(err);
+      } finally {
+        this.regSubmitBtnEl.disabled = false;
+        this.regSubmitBtnEl.textContent = t('reg.submitBtn');
+      }
+    });
+
+    this.regFormEl.appendChild(this.regUsernameInput);
+    this.regFormEl.appendChild(this.regUsernameHintEl);
+    this.regFormEl.appendChild(this.regPhoneField.wrapper);
+    this.regFormEl.appendChild(this.regPhonePreviewEl);
+    this.regFormEl.appendChild(this.regEmailLabelEl);
+    this.regFormEl.appendChild(this.regEmailInput);
+    this.regFormEl.appendChild(this.regEmailHintEl);
+    this.regFormEl.appendChild(this.regPinLabelEl);
+    this.regFormEl.appendChild(regPinWrap.wrapper);
+    this.regFormEl.appendChild(this.regPinHintEl);
+    this.regFormEl.appendChild(this.regErrorEl);
+    this.regFormEl.appendChild(actions);
+
+    box.appendChild(this.regModalTitleEl);
+    box.appendChild(this.regModalDescEl);
+    box.appendChild(this.regGoogleCardEl);
+    box.appendChild(this.regFormEl);
+    this.regModalEl.appendChild(box);
+  }
+
+  public syncRegistrationStatus(session: UserSession, isIncomplete: boolean): void {
+    const showIncomplete = Boolean(isIncomplete && session.legacyOrigin);
+    if (this.regStatusBadgeEl) {
+      this.regStatusBadgeEl.textContent = t('reg.statusBadgeIncomplete');
+      this.regStatusBadgeEl.style.display = showIncomplete ? 'inline-flex' : 'none';
+    }
+    if (this.regAccountCompleteBtnEl) {
+      this.regAccountCompleteBtnEl.textContent = t('reg.accountCompleteBtn');
+      this.regAccountCompleteBtnEl.style.display = showIncomplete ? 'inline-flex' : 'none';
+    }
+    if (this.regBannerEl) {
+      if (showIncomplete && !this.regBannerDismissed) {
+        const isTruman = session.legacyOrigin === 'Truman';
+        this.regBannerTitleEl.textContent = isTruman
+          ? t('reg.bannerTitleTruman')
+          : t('reg.bannerTitleMaezinha');
+        this.regBannerDescEl.textContent = isTruman
+          ? t('reg.bannerDescTruman')
+          : t('reg.bannerDescMaezinha');
+        this.regBannerActionBtnEl.textContent = t('reg.bannerActionBtn');
+        this.regBannerDismissBtnEl.textContent = t('reg.bannerLaterBtn');
+        this.regBannerEl.style.display = 'flex';
+      } else {
+        this.regBannerEl.style.display = 'none';
+      }
+    }
+  }
+
+  public showCompleteRegistrationModal(session: UserSession): void {
+    if (!this.regModalEl) return;
+    this.regActiveSession = session;
+    const isTruman = session.legacyOrigin === 'Truman';
+
+    this.regModalTitleEl.textContent = isTruman
+      ? t('reg.modalTitleTruman')
+      : t('reg.modalTitleMaezinha');
+    this.regModalDescEl.textContent = isTruman
+      ? t('reg.modalDescTruman')
+      : t('reg.modalDescMaezinha');
+
+    if (isTruman) {
+      this.regGoogleCardEl.style.display = 'flex';
+      this.regGoogleLabelEl.textContent = t('reg.googleSectionLabel');
+      if (session.googleLinked) {
+        this.regGoogleBtnEl.style.display = 'none';
+        this.regGoogleStatusEl.textContent = t('reg.googleLinkedStatus', {
+          email: session.googleEmail || session.email || 'Google',
+        });
+        this.regGoogleStatusEl.style.display = 'block';
+      } else {
+        this.regGoogleBtnEl.style.display = 'inline-flex';
+        this.regGoogleBtnEl.disabled = false;
+        this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
+        this.regGoogleStatusEl.style.display = 'none';
+      }
+    } else {
+      this.regGoogleCardEl.style.display = 'none';
+    }
+
+    this.regUsernameInput.placeholder = t('onboarding.namePlaceholder');
+    this.regUsernameInput.value = session.username || '';
+    if (this.regUsernameInput.value.trim()) {
+      const check = validateUsername(this.regUsernameInput.value);
+      this.regUsernameHintEl.textContent = check.valid ? `@${check.username}` : '';
+      this.regUsernameHintEl.style.display = check.valid ? 'block' : 'none';
+      this.regUsernameHintEl.classList.toggle('is-valid', check.valid);
+      this.regUsernameHintEl.classList.remove('is-invalid');
+    } else {
+      this.regUsernameHintEl.textContent = '';
+      this.regUsernameHintEl.style.display = 'none';
+      this.regUsernameHintEl.classList.remove('is-valid', 'is-invalid');
+    }
+
+    this.regPhoneField.reset();
+    this.regPhoneField.input.placeholder = t('onboarding.phonePlaceholder');
+    this.updatePhonePreview(
+      '',
+      { valid: false },
+      this.regPhoneField.getCountry(),
+      this.regPhonePreviewEl,
+      'onboarding'
+    );
+
+    const nonInternalEmail =
+      session.email && !session.email.toLowerCase().endsWith('@talk2tm.internal')
+        ? session.email
+        : '';
+    this.regEmailLabelEl.textContent = t('reg.emailSectionLabel');
+    this.regEmailInput.placeholder = t('onboarding.emailPlaceholder');
+    this.regEmailInput.value = session.googleEmail || nonInternalEmail || '';
+    this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
+    this.regEmailHintEl.classList.remove('is-valid', 'is-invalid');
+
+    this.regPinLabelEl.textContent = t('reg.pinOptionalLabel');
+    this.regPinInput.placeholder = t('reg.pinOptionalPlaceholder');
+    this.regPinInput.value = '';
+    this.regPinInput.type = 'password';
+    this.regPinToggleBtnEl.textContent = t('common.show');
+    this.regPinHintEl.textContent = t('reg.pinOptionalHint');
+    this.regErrorEl.textContent = '';
+    this.regSubmitBtnEl.disabled = false;
+    this.regSubmitBtnEl.textContent = t('reg.submitBtn');
+    this.regCancelBtnEl.textContent = t('common.close');
+
+    this.regModalEl.style.display = 'flex';
+  }
+
+  public closeCompleteRegistrationModal(): void {
+    this.regActiveSession = null;
+    if (this.regModalEl) {
+      this.regModalEl.style.display = 'none';
+    }
+  }
+
   private buildAccountPickerModal(): void {
     this.accountPickerModalEl = document.createElement('div');
     this.accountPickerModalEl.id = 'ttm-account-picker-modal';
@@ -4224,16 +4705,9 @@ export class ChatUI {
     onSelect: (account: LocalIdentity) => Promise<void> | void,
     onCancel?: () => void
   ): void {
-    const isStealthCalculator =
-      normalizeAppearanceMode(this.settings.appearance) === 'calculator';
-
     this.accountPickerOnCancel = onCancel || null;
-    this.accountPickerTitleEl.textContent = isStealthCalculator
-      ? t('picker.titleNeutral')
-      : t('picker.title');
-    this.accountPickerDescEl.textContent = isStealthCalculator
-      ? t('picker.subtitleNeutral')
-      : t('picker.subtitle');
+    this.accountPickerTitleEl.textContent = t('picker.title');
+    this.accountPickerDescEl.textContent = t('picker.subtitle');
     this.accountPickerCancelBtnEl.textContent = t('common.cancel');
 
     this.accountPickerListEl.innerHTML = '';
@@ -4301,7 +4775,6 @@ export class ChatUI {
 
   public clearLockAndCalculatorInputs(): void {
     this.lockScreen?.clear();
-    this.calculator?.clear();
     if (this.singlePassInput) {
       this.singlePassInput.value = '';
     }
@@ -4518,7 +4991,12 @@ export class ChatUI {
     if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
     if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
     this.closePublicProfileModal();
+    this.closeCompleteRegistrationModal();
     this.closeActivityProposalModal();
+    this.regBannerDismissed = false;
+    if (this.regBannerEl) this.regBannerEl.style.display = 'none';
+    if (this.regStatusBadgeEl) this.regStatusBadgeEl.style.display = 'none';
+    if (this.regAccountCompleteBtnEl) this.regAccountCompleteBtnEl.style.display = 'none';
     this.activities = [];
     this.mediaComposerModal?.close();
     this.mediaLightboxModal?.close();
@@ -4762,11 +5240,7 @@ export class ChatUI {
   }
 
   private returnToEntryScreen(): void {
-    if (normalizeAppearanceMode(this.settings.appearance) === 'calculator') {
-      this.showPassEntryView();
-    } else {
-      this.showLockView();
-    }
+    this.showLockView();
   }
 
   private updateReferralLandingLocale(): void {
@@ -4837,13 +5311,13 @@ export class ChatUI {
     this.closeReportModal();
     this.closeAccountPickerModal();
     this.closePublicProfileModal();
+    this.closeCompleteRegistrationModal();
     this.hideEmailActivationGate();
     this.dismissLiveNotificationPill();
     this.resetChatBlockConfirmState();
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
     this.lockScreen.hide();
-    this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
@@ -4860,11 +5334,7 @@ export class ChatUI {
 
   public showLockView(): void {
     this.hideAllPrimaryViews();
-    if (normalizeAppearanceMode(this.settings.appearance) === 'calculator') {
-      this.calculator.show();
-    } else {
-      this.lockScreen.show();
-    }
+    this.lockScreen.show();
   }
 
   public setLockSelectedUid(uid: string | null): void {
@@ -4887,7 +5357,6 @@ export class ChatUI {
     this.closeReportModal();
     this.hideEmailActivationGate();
     this.lockScreen.hide();
-    this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.chatViewEl.style.display = 'none';
     this.connectViewEl.style.display = 'none';
@@ -4901,10 +5370,7 @@ export class ChatUI {
     this.unseenDatingMatchCount = 0;
     this.syncDatingTabLabel();
     if (this.backToLockBtnEl) {
-      this.backToLockBtnEl.textContent =
-        normalizeAppearanceMode(this.settings.appearance) === 'calculator'
-          ? t('pass.backToCalc')
-          : t('pass.backToLock');
+      this.backToLockBtnEl.textContent = t('pass.backToLock');
     }
     const hasSavedVault = getAllLocalIdentities().length > 0;
     this.passSubtitleEl.textContent = hasSavedVault
@@ -4926,7 +5392,6 @@ export class ChatUI {
     this.closeReportModal();
     this.hideEmailActivationGate();
     this.lockScreen.hide();
-    this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
@@ -4965,7 +5430,6 @@ export class ChatUI {
     this.closeSettingsModal();
     this.closeReportModal();
     this.lockScreen.hide();
-    this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
@@ -4995,7 +5459,6 @@ export class ChatUI {
     this.closeReportModal();
     this.hideEmailActivationGate();
     this.lockScreen.hide();
-    this.calculator.hide();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
@@ -5054,7 +5517,7 @@ export class ChatUI {
     this.accountIdentityStatusEl.appendChild(txt);
   }
 
-  private applyConnectSessionMeta(session: UserSession): void {
+  public applyConnectSessionMeta(session: UserSession): void {
     this.connectionsBtnEl.style.display = session.talk2tmId ? 'inline-flex' : 'none';
     const hideLocalActions = this.isEphemeralActive || !session.talk2tmId;
     if (this.connectChangePinBtnEl) {
@@ -5134,7 +5597,6 @@ export class ChatUI {
     this.resetChatBlockConfirmState();
     this.setChatBlockedState(false);
     this.lockScreen.hide();
-    this.calculator.hide();
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
@@ -6435,12 +6897,11 @@ export class ChatUI {
   }
 
   public setCalculatorUnreadDot(active: boolean): void {
-    this.calculator.setUnreadDot(active);
-    this.lockScreen.setUnreadDot(active);
+    this.lockScreen?.setUnreadDot(active);
   }
 
   public hasCalculatorUnreadDot(): boolean {
-    return this.calculator.hasUnreadDot() || this.lockScreen.hasUnreadDot();
+    return Boolean(this.lockScreen?.hasUnreadDot());
   }
 
   public clearMessages(): void {
@@ -6476,7 +6937,6 @@ export class ChatUI {
         session.talk2tmId && session.conversationId ? 'inline-flex' : 'none';
     }
     this.lockScreen.hide();
-    this.calculator.hide();
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
     this.onboardingViewEl.style.display = 'none';
@@ -7463,7 +7923,6 @@ export class ChatUI {
   public refreshLocale(): void {
     this.pwaPromptBar?.refreshLocale();
     this.lockScreen?.refreshLocale();
-    this.calculator?.refreshLocale();
 
     // Cabeçalho
     this.connectionsBtnEl.textContent = t('chat.connectionsBtn');
@@ -7485,10 +7944,7 @@ export class ChatUI {
     this.passCreateBtnEl.textContent = t('pass.createBtn');
     this.passRecoverBtnEl.textContent = t('pass.recoverBtn');
     this.passLoginBtnEl.textContent = t('login.useLoginLink');
-    this.backToLockBtnEl.textContent =
-      normalizeAppearanceMode(this.settings.appearance) === 'calculator'
-        ? t('pass.backToCalc')
-        : t('pass.backToLock');
+    this.backToLockBtnEl.textContent = t('pass.backToLock');
 
     // Cadastro e Ativação
     this.onboardingTitleEl.textContent = t('onboarding.title');
@@ -7759,8 +8215,14 @@ export class ChatUI {
     this.settingsModalTitleEl.textContent = t('settings.title');
     this.settingsSessionLabelEl.textContent = t('settings.sessionLabel');
     this.settingsInactivityLabelEl.textContent = t('settings.inactivityLabel');
-    this.settingsAppearanceLabelEl.textContent = t('settings.appearanceLabel');
     this.settingsThemeLabelEl.textContent = t('settings.themeLabel');
+    if (this.currentSession?.legacyOrigin) {
+      this.syncRegistrationStatus(
+        this.currentSession,
+        !this.currentSession.registrationCompleted ||
+          (this.currentSession.legacyOrigin === 'Truman' && !this.currentSession.googleLinked)
+      );
+    }
     this.settingsLanguageLabelEl.textContent = t('settings.languageLabel');
     this.settingsPushLabelEl.textContent = t('settings.pushLabel');
     this.settingsPushEnableTextEl.textContent = t('settings.pushMasterToggle');

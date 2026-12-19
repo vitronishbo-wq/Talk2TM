@@ -285,7 +285,10 @@ export async function restoreAuthSession(timeoutMs: number = 1500): Promise<User
  * - Não utiliza criação de contas dentro de blocos catch (1.7)
  * - Não exibe erro através de telas de login (1.8)
  */
-export async function silentAuthenticateWithEmail(userType: AllowedUser): Promise<User | null> {
+export async function silentAuthenticateWithEmail(
+  userType: AllowedUser,
+  emailHints: string[] = []
+): Promise<User | null> {
   const { configured } = await initFirebase();
   if (!configured || !firebaseAuth) {
     currentAuthState = AuthState.FAILED;
@@ -302,8 +305,15 @@ export async function silentAuthenticateWithEmail(userType: AllowedUser): Promis
   }
 
   const creds = USER_AUTH_CREDENTIALS[userType];
+  const candidateEmails = Array.from(
+    new Set(
+      [creds.email, ...emailHints]
+        .map((e) => (e || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
   const current = firebaseAuth.currentUser;
-  if (current && !current.isAnonymous && current.email === creds.email) {
+  if (current && !current.isAnonymous && candidateEmails.includes((current.email || '').toLowerCase())) {
     activeAuthUser = current;
     currentAuthState = AuthState.AUTHENTICATED_NON_ANONYMOUS;
     return current;
@@ -319,22 +329,33 @@ export async function silentAuthenticateWithEmail(userType: AllowedUser): Promis
         // continua se persistência já ativa
       }
 
-      let result;
-      try {
-        // Tenta autenticar primeiro com a senha de 6 dígitos correspondente ao PIN cadastrado no console
-        result = await signInWithEmailAndPassword(firebaseAuth!, creds.email, creds.pinPass);
-      } catch (pinErr: any) {
-        if (
-          pinErr?.code === 'auth/invalid-credential' ||
-          pinErr?.code === 'auth/wrong-password' ||
-          String(pinErr?.message || '').includes('INVALID_LOGIN_CREDENTIALS') ||
-          String(pinErr).includes('INVALID_LOGIN_CREDENTIALS')
-        ) {
-          console.debug(`Talk2TM [Auth]: Tentando senha secundária de contingência para ${creds.email}...`);
-          result = await signInWithEmailAndPassword(firebaseAuth!, creds.email, creds.pass);
-        } else {
-          throw pinErr;
+      let result: any = null;
+      let lastErr: any = null;
+      for (const emailCandidate of candidateEmails) {
+        try {
+          result = await signInWithEmailAndPassword(firebaseAuth!, emailCandidate, creds.pinPass);
+          break;
+        } catch (pinErr: any) {
+          if (
+            pinErr?.code === 'auth/invalid-credential' ||
+            pinErr?.code === 'auth/wrong-password' ||
+            pinErr?.code === 'auth/user-not-found' ||
+            String(pinErr?.message || '').includes('INVALID_LOGIN_CREDENTIALS') ||
+            String(pinErr).includes('INVALID_LOGIN_CREDENTIALS')
+          ) {
+            try {
+              result = await signInWithEmailAndPassword(firebaseAuth!, emailCandidate, creds.pass);
+              break;
+            } catch (passErr: any) {
+              lastErr = passErr;
+            }
+          } else {
+            throw pinErr;
+          }
         }
+      }
+      if (!result) {
+        throw lastErr || new Error('AUTH_FAILED');
       }
       activeAuthUser = result.user;
       currentAuthState = AuthState.AUTHENTICATED_NON_ANONYMOUS;
@@ -1114,6 +1135,58 @@ export async function getOrCreateConversation(
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/**
+ * Garante a criação direta (sem convite prévio) da conversa bilateral canónica entre Truman e Mãezinha
+ * assim que ambos possuem UIDs reais no Firebase Auth e perfis gerais criados.
+ */
+export async function getOrCreateLegacyPairConversation(
+  selfUser: { uid: string; talk2tmId: string; displayName: string },
+  partnerTalk2tmId: string
+): Promise<Conversation | null> {
+  const { db, configured } = await initFirebase();
+  if (!configured || !db || !isAuthValidAndNonAnonymous()) return null;
+  if (!selfUser.uid || !selfUser.talk2tmId || !partnerTalk2tmId) return null;
+
+  try {
+    const partnerSnap = await getDoc(doc(db, 'userProfiles', partnerTalk2tmId));
+    if (!partnerSnap.exists()) return null;
+    const partnerProfile = partnerSnap.data() as UserProfile;
+    if (!partnerProfile?.uid || partnerProfile.uid === selfUser.uid) return null;
+
+    const { conversationId, participantA } = buildCanonicalPairIds(selfUser.uid, partnerProfile.uid);
+    const convRef = doc(db, 'conversations', conversationId);
+    const existingSnap = await getDoc(convRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      return existingSnap.data() as Conversation;
+    }
+
+    const pA =
+      selfUser.uid === participantA
+        ? selfUser
+        : {
+            uid: partnerProfile.uid,
+            talk2tmId: partnerProfile.talk2tmId,
+            displayName: partnerProfile.displayName || 'Contato',
+          };
+    const pB =
+      selfUser.uid === participantA
+        ? {
+            uid: partnerProfile.uid,
+            talk2tmId: partnerProfile.talk2tmId,
+            displayName: partnerProfile.displayName || 'Contato',
+          }
+        : selfUser;
+
+    const now = new Date().toISOString();
+    const convDoc = buildCanonicalConversationDoc(pA, pB, now);
+    await setDoc(convRef, convDoc);
+    return convDoc;
+  } catch (err) {
+    console.debug('Talk2TM [LegacyBridge]: ponte bilateral adiou até parceiro consolidar:', err);
+    return null;
+  }
 }
 
 /**

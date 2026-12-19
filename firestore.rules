@@ -34,12 +34,22 @@ service cloud.firestore {
     function isLegacyPairEmail() {
       return isAuthenticated() && (
         request.auth.token.email == 'truman@talk2tm.internal' ||
-        request.auth.token.email == 'maezinha@talk2tm.internal'
+        request.auth.token.email == 'maezinha@talk2tm.internal' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.talk2tmId in ['TM-TRMN-8524', 'TM-MAEZ-1357']
+        )
       );
     }
 
     function legacyDisplayNameForEmail() {
-      return request.auth.token.email == 'truman@talk2tm.internal' ? 'Truman' : 'Mãezinha';
+      return (
+        request.auth.token.email == 'truman@talk2tm.internal' ||
+        (
+          request.auth.token.email != 'maezinha@talk2tm.internal' &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.talk2tmId == 'TM-TRMN-8524'
+        )
+      ) ? 'Truman' : 'Mãezinha';
     }
 
     // Conta administrativa autorizada exclusivamente pelo e-mail master verificado no Firebase Auth
@@ -355,27 +365,47 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isUser(uid) &&
                        request.resource.data.keys().hasAll(['uid', 'talk2tmId', 'createdAt']) &&
-                       request.resource.data.keys().hasOnly(['uid', 'talk2tmId', 'createdAt', 'phoneHash', 'phoneMasked', 'username']) &&
+                       request.resource.data.keys().hasOnly([
+                         'uid', 'talk2tmId', 'createdAt', 'phoneHash', 'phoneMasked',
+                         'username', 'legacyOrigin', 'registrationCompleted', 'googleLinked'
+                       ]) &&
                        request.resource.data.uid == request.auth.uid &&
                        isValidTalk2tmId(request.resource.data.talk2tmId) &&
                        request.resource.data.createdAt is string &&
                        request.resource.data.createdAt.size() >= 1 &&
                        (!('phoneHash' in request.resource.data) || isValidPhoneHash(request.resource.data.phoneHash)) &&
                        (!('phoneMasked' in request.resource.data) || (request.resource.data.phoneMasked is string && request.resource.data.phoneMasked.size() >= 3 && request.resource.data.phoneMasked.size() <= 30)) &&
-                       (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() >= 3 && request.resource.data.username.size() <= 30));
+                       (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() >= 3 && request.resource.data.username.size() <= 30)) &&
+                       (!('legacyOrigin' in request.resource.data) || (
+                         isLegacyPairEmail() &&
+                         request.resource.data.legacyOrigin in ['Truman', 'Mãezinha'] &&
+                         request.resource.data.talk2tmId in ['TM-TRMN-8524', 'TM-MAEZ-1357']
+                       )) &&
+                       (!('registrationCompleted' in request.resource.data) || request.resource.data.registrationCompleted is bool) &&
+                       (!('googleLinked' in request.resource.data) || request.resource.data.googleLinked is bool);
       allow update: if isUser(uid) &&
-                       !isProtectedLegacyUid(uid) &&
                        request.resource.data.uid == resource.data.uid &&
                        request.resource.data.talk2tmId == resource.data.talk2tmId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.get('phoneHash', null) == resource.data.get('phoneHash', null) &&
-                       request.resource.data.get('phoneMasked', null) == resource.data.get('phoneMasked', null) &&
-                       request.resource.data.get('username', null) == resource.data.get('username', null) &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'deletionRequestedAt']) &&
-                       request.resource.data.accountStatus == 'deleting' &&
-                       request.resource.data.deletionRequestedAt is string &&
-                       request.resource.data.deletionRequestedAt.size() >= 1 &&
-                       request.resource.data.deletionRequestedAt.size() <= 64;
+                       request.resource.data.get('legacyOrigin', null) == resource.data.get('legacyOrigin', null) &&
+                       (
+                         (
+                           !isProtectedLegacyUid(uid) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'deletionRequestedAt']) &&
+                           request.resource.data.accountStatus == 'deleting' &&
+                           request.resource.data.deletionRequestedAt is string &&
+                           request.resource.data.deletionRequestedAt.size() >= 1 &&
+                           request.resource.data.deletionRequestedAt.size() <= 64
+                         ) ||
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'phoneHash', 'phoneMasked', 'registrationCompleted', 'googleLinked']) &&
+                           (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() >= 3 && request.resource.data.username.size() <= 30)) &&
+                           (!('phoneHash' in request.resource.data) || isValidPhoneHash(request.resource.data.phoneHash)) &&
+                           (!('phoneMasked' in request.resource.data) || (request.resource.data.phoneMasked is string && request.resource.data.phoneMasked.size() >= 3 && request.resource.data.phoneMasked.size() <= 30)) &&
+                           (!('registrationCompleted' in request.resource.data) || request.resource.data.registrationCompleted is bool) &&
+                           (!('googleLinked' in request.resource.data) || request.resource.data.googleLinked is bool)
+                         )
+                       );
       allow delete: if isUser(uid) && !isProtectedLegacyUid(uid);
     }
 
@@ -409,22 +439,31 @@ service cloud.firestore {
                        request.resource.data.uid == resource.data.uid &&
                        request.resource.data.talk2tmId == resource.data.talk2tmId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.get('username', null) == resource.data.get('username', null) &&
                        (
                          (
                            resource.data.uid == request.auth.uid &&
                            resource.data.active == true &&
                            request.resource.data.active == true &&
                            request.resource.data.get('plan', null) == resource.data.get('plan', null) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active']) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'username']) &&
                            request.resource.data.displayName is string &&
                            request.resource.data.displayName.size() >= 1 &&
-                           request.resource.data.displayName.size() <= 30
+                           request.resource.data.displayName.size() <= 30 &&
+                           (
+                             request.resource.data.get('username', null) == resource.data.get('username', null) ||
+                             (
+                               resource.data.get('username', null) == null &&
+                               request.resource.data.username is string &&
+                               request.resource.data.username.size() >= 3 &&
+                               request.resource.data.username.size() <= 30
+                             )
+                           )
                          ) ||
                          (
                            isAdmin() &&
                            !isProtectedLegacyUid(resource.data.uid) &&
                            request.resource.data.displayName == resource.data.displayName &&
+                           request.resource.data.get('username', null) == resource.data.get('username', null) &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'plan']) &&
                            request.resource.data.active is bool &&
                            (!('plan' in request.resource.data) || (
@@ -722,6 +761,11 @@ service cloud.firestore {
              );
     }
 
+    function isVerifiedLegacyBridgePair(idA, idB) {
+      return (idA == 'TM-TRMN-8524' && idB == 'TM-MAEZ-1357') ||
+             (idA == 'TM-MAEZ-1357' && idB == 'TM-TRMN-8524');
+    }
+
     match /conversations/{conversationId} {
       allow get: if isAuthenticated() &&
                     isValidId(conversationId) &&
@@ -797,6 +841,10 @@ service cloud.firestore {
                              request.resource.data.talk2tmIdA,
                              request.resource.data.talk2tmIdB
                            )
+                         ) ||
+                         isVerifiedLegacyBridgePair(
+                           request.resource.data.talk2tmIdA,
+                           request.resource.data.talk2tmIdB
                          )
                        );
       allow update: if isValidId(conversationId) &&

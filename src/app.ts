@@ -12,7 +12,9 @@ import {
   CONFIG,
   ACCESS_CONFIG,
   AppSettings,
+  LEGACY_MIGRATION_CONFIG,
   applyThemeToDocument,
+  getLegacyOriginForEmail,
   loadSettings,
   normalizeSettingsLanguage,
   normalizeThemeMode,
@@ -199,6 +201,7 @@ import {
   subscribeToOutgoingInvites,
   subscribeToUserConversations,
   subscribeToOwnUserProfile,
+  getOrCreateLegacyPairConversation,
 } from './firebase/firestore';
 import {
   hasUnreadIncomingMessage,
@@ -237,6 +240,10 @@ import {
   unsealAuthSecretWithPin,
   updateLocalPinForAccount,
   verifyInAppPasswordResetCode,
+  ensureMigratedGeneralAccountDocs,
+  linkCurrentUserWithGoogle,
+  completeMigratedRegistration,
+  isMigratedAccountIncomplete,
   LocalIdentity,
 } from './identity';
 
@@ -430,6 +437,9 @@ export class Talk2TMApp {
 
         // 1. Marca tombstone no armazenamento local/IndexedDB para o canal ativo
         hideMessagesLocally(channelId, messageIds);
+        if (this.currentSession.legacyOrigin && channelId !== ACCESS_CONFIG.DEFAULT_ROOM) {
+          hideMessagesLocally(ACCESS_CONFIG.DEFAULT_ROOM, messageIds);
+        }
         // 2. Remove do IndexedDB local
         await deleteLocalMessages(messageIds);
         // 3. Se houver mensagens no outbox ainda pendentes, remove para não enviar após apagadas
@@ -470,6 +480,44 @@ export class Talk2TMApp {
       },
       onInviteDirectoryPerson: async (person: PublicDirectoryEntry) => {
         await this.handleInviteDirectoryPerson(person);
+      },
+      onLinkGoogleAccount: async () => {
+        const uid = this.currentSession?.userId || getCurrentAuthUser()?.uid;
+        if (!uid) throw new Error(t('err.authNonAnonRequired'));
+        const res = await linkCurrentUserWithGoogle({ currentPin: this.activeUnlockPin || undefined });
+        if (this.currentSession) {
+          this.currentSession.googleLinked = true;
+          this.currentSession.googleEmail = res.googleEmail;
+          saveSession(this.currentSession);
+          this.ui.applyConnectSessionMeta(this.currentSession);
+        }
+        return res;
+      },
+      onCompleteMigratedRegistration: async (params) => {
+        const session = this.currentSession;
+        if (!session || !session.legacyOrigin || !session.userId) {
+          throw new Error(t('err.identityNeededInvite'));
+        }
+        const res = await completeMigratedRegistration({
+          uid: session.userId,
+          legacyOrigin: session.legacyOrigin,
+          username: params.username,
+          phone: params.phone,
+          email: params.email,
+          newPin: params.newPin,
+          currentPin: this.activeUnlockPin || undefined,
+        });
+        session.username = res.identity.username;
+        session.phoneMasked = res.identity.phoneMasked;
+        session.email = res.identity.internalEmail;
+        session.emailVerified = res.identity.emailVerified;
+        session.registrationCompleted = true;
+        session.googleLinked = res.identity.googleLinked;
+        session.googleEmail = res.identity.googleEmail;
+        saveSession(session);
+        this.ui.applyConnectSessionMeta(session);
+        this.ui.syncRegistrationStatus(session, false);
+        return { verificationEmailSent: res.verificationEmailSent };
       },
       onLoadPublicDirectory: async (cursorUpdatedAt?: string) => {
         return await this.handleLoadPublicDirectory(cursorUpdatedAt);
@@ -872,31 +920,21 @@ export class Talk2TMApp {
     }
 
     resetPinAttemptGuard();
-    // Isolamento rigoroso ao entrar/alternar para conta legada (Truman / Mãezinha)
-    const wasEphemeralBefore = this.isEphemeralSession;
-    const prevEphemeralUid = this.currentSession?.userId;
-    const prevEphemeralConvIds = Array.from(
-      new Set([
-        ...this.hubConversations.map((c) => c.conversationId),
-        ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
-      ])
-    );
     this.resetSessionStateForSwitch();
     const switchNonce = this.activeSwitchNonce;
 
-    if (wasEphemeralBefore) {
-      if (prevEphemeralUid) {
-        await forgetAccountFromDevice(prevEphemeralUid, prevEphemeralConvIds).catch(() => {});
-      } else {
-        await clearAccountScopedIndexedDBData(prevEphemeralConvIds).catch(() => {});
-      }
-      if (this.activeSwitchNonce !== switchNonce) return false;
-    }
+    const { user, userId } = verification;
+    const meta = LEGACY_MIGRATION_CONFIG[user];
+    const existingLocal = getAllLocalIdentities().find(
+      (a) => a.legacyOrigin === user || a.talk2tmId === meta.talk2tmId
+    );
+    const emailHints = [existingLocal?.internalEmail, existingLocal?.pendingEmail]
+      .map((e) => (e || '').trim().toLowerCase())
+      .filter(Boolean);
+    const allowedAuthEmails = new Set([meta.legacyEmail.toLowerCase(), ...emailHints]);
 
     const currentAuth = getCurrentAuthUser();
-    const expectedLegacyEmail =
-      verification.user === 'Truman' ? 'truman@talk2tm.internal' : 'maezinha@talk2tm.internal';
-    if (currentAuth && (currentAuth.email || '').toLowerCase() !== expectedLegacyEmail) {
+    if (currentAuth && !allowedAuthEmails.has((currentAuth.email || '').toLowerCase())) {
       const auth = getFirebaseAuth();
       if (auth) {
         await signOut(auth).catch(() => {});
@@ -904,89 +942,55 @@ export class Talk2TMApp {
       syncAuthState(null);
     }
 
-    const roomId = ACCESS_CONFIG.DEFAULT_ROOM;
-    const { user, userId } = verification;
+    const authUser = await silentAuthenticateWithEmail(user, emailHints);
+    if (this.activeSwitchNonce !== switchNonce) return false;
+    const effectiveUid = authUser?.uid || existingLocal?.uid || userId;
+
+    const migratedIdentity = await ensureMigratedGeneralAccountDocs({
+      legacyOrigin: user,
+      authUser:
+        authUser ||
+        ({
+          uid: effectiveUid,
+          email: existingLocal?.internalEmail || meta.legacyEmail,
+          emailVerified: true,
+        } as any),
+      pin: cleanInput,
+    });
+    if (this.activeSwitchNonce !== switchNonce) return false;
 
     const session: UserSession = {
-      userId,
-      displayName: user,
-      roomId,
+      userId: effectiveUid,
+      displayName: migratedIdentity.displayName || user,
+      roomId: '',
+      talk2tmId: meta.talk2tmId,
+      legacyOrigin: user,
+      registrationCompleted: migratedIdentity.registrationCompleted,
+      googleLinked: migratedIdentity.googleLinked,
+      googleEmail: migratedIdentity.googleEmail,
+      username: migratedIdentity.username,
+      phoneMasked: migratedIdentity.phoneMasked,
+      email: migratedIdentity.internalEmail,
+      emailVerified: migratedIdentity.emailVerified,
     };
 
-    const nowIso = new Date().toISOString();
-    const existingRoom = await getLocalRoom(roomId).catch(() => null);
-    if (this.activeSwitchNonce !== switchNonce) return false;
-    const roomToUse: Room = existingRoom || {
-      roomId,
-      participantA: userId,
-      participantAName: user,
-      participantB: null,
-      participantBName: null,
-      createdAt: nowIso,
-      lastActivity: nowIso,
-    };
-
+    this.activeUnlockPin = cleanInput;
     this.currentSession = session;
-    this.currentRoom = roomToUse;
-    saveSession(session);
-    this.persistMonitorContext(session);
-    saveLocalRoom(roomToUse).catch(console.warn);
-
-    // 1. DESBLOQUEIO IMEDIATO DA INTERFACE DO CHAT (Zero latência)
-    this.ui.showChatView(session, roomToUse);
-    this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
-
-    // 2. Inicia temporizadores de sessão, inatividade e sync leve de chat ativo
+    if (!this.isEphemeralSession) {
+      saveSession(session);
+    }
     this.startSessionTimeout();
     this.resetInactivityTimer();
-    this.startActiveChatSyncLoop();
 
-    // 3. Carrega histórico local imediato do IndexedDB (carregando tombstones antes)
-    let latestLocalIso: string | null = null;
-    try {
-      await loadHiddenMessagesFromDB(roomId);
-      const localHistory = await getLocalMessages(roomId, CONFIG.HISTORY_LIMIT);
-      const normalized = normalizeAndDeduplicateMessages(localHistory, userId, (id) =>
-        isMessageHiddenLocally(roomId, id)
-      );
-      for (const msg of normalized) {
-        this.ui.appendOrUpdateMessage(msg, this.isOwnMessage(msg, session));
-        if (!latestLocalIso || msg.createdAt > latestLocalIso) {
-          latestLocalIso = msg.createdAt;
-        }
-      }
-      if (normalized.length >= CONFIG.HISTORY_LIMIT) {
-        this.ui.setHasOlderMessages(true);
-      }
-    } catch (dbErr) {
-      console.warn('Erro ao ler mensagens locais:', dbErr);
+    await this.openBilateralHub(session);
+    const isIncomplete = isMigratedAccountIncomplete(migratedIdentity);
+    this.ui.syncRegistrationStatus(session, isIncomplete);
+    if (isIncomplete) {
+      this.maybePresentRegistrationPill(session);
     }
 
-    // Se offline, marca somente até o último item local consultado e apaga o indicador local
-    if (!navigator.onLine && this.ui.isChatActive()) {
-      await this.markChatAsRead(false, latestLocalIso || undefined);
-    }
-
-    // Layer 4 — 2. Complete Silent Auth (if new session)
-    // Autenticação transparente sem prompt visual na calculadora
-    const authUser = await silentAuthenticateWithEmail(user);
-    if (this.activeSwitchNonce !== switchNonce || !this.currentSession) {
-      return false;
-    }
-    const effectiveUid = authUser?.uid || userId;
-    if (effectiveUid !== session.userId) {
-      session.userId = effectiveUid;
-      roomToUse.participantA = effectiveUid;
-      this.currentSession = session;
-      saveSession(session);
-      this.persistMonitorContext(session);
-    }
-
-    // Layer 4 — 3. Initialize Firestore Listeners + Sincronização imediata das mensagens pendentes
-    await this.connectFirestoreBackground(roomId, effectiveUid, user);
-
-    // Layer 4 — 4. Flush Offline Outbox
-    await this.syncPendingOutbox();
+    // Bridge bilateral automático sem convite em background
+    void this.ensureAndSurfaceLegacyPairConversation(session);
 
     return true;
   }
@@ -2756,9 +2760,11 @@ export class Talk2TMApp {
       if (this.activeSwitchNonce !== switchNonce) return false;
     }
 
-    const isLegacyAccount = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    const legacyOrigin =
+      identity.legacyOrigin || getLegacyOriginForEmail(identity.internalEmail) || undefined;
+    const isInternalLegacyEmail = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
     // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
-    if (!isLegacyAccount) {
+    if (!isInternalLegacyEmail) {
       if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
         try {
           await unsealAuthSecretWithPin(identity, pin);
@@ -2784,8 +2790,16 @@ export class Talk2TMApp {
       roomId: '',
       talk2tmId: identity.talk2tmId,
       phoneMasked: identity.phoneMasked,
-      email: isLegacyAccount ? undefined : identity.internalEmail,
-      emailVerified: isLegacyAccount ? true : Boolean(identity.emailVerified),
+      email: isInternalLegacyEmail ? undefined : identity.internalEmail,
+      emailVerified: isInternalLegacyEmail ? true : Boolean(identity.emailVerified),
+      ...(legacyOrigin ? { legacyOrigin } : {}),
+      ...(legacyOrigin
+        ? {
+            registrationCompleted: Boolean(identity.registrationCompleted),
+            googleLinked: Boolean(identity.googleLinked),
+            googleEmail: identity.googleEmail,
+          }
+        : {}),
     };
 
     this.currentSession = session;
@@ -2798,7 +2812,7 @@ export class Talk2TMApp {
     const authPromise = authenticateVaultIdentity(identity, pin, {
       persistLocally: !isEphemeral,
     }).catch(() => null);
-    const shouldResumeLegacyChannelOnly = !session.talk2tmId || isLegacyAccount;
+    const shouldResumeLegacyChannelOnly = !session.talk2tmId;
     const lastConvId =
       !isEphemeral && shouldResumeLegacyChannelOnly
         ? this.getSavedLastConversationId(identity.uid)
@@ -2838,12 +2852,13 @@ export class Talk2TMApp {
           session.username = authRes.identity.username;
           changed = true;
         }
-        const syncedEmail = isLegacyAccount ? undefined : authRes.identity.internalEmail;
+        const syncedInternal = authRes.identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+        const syncedEmail = syncedInternal ? undefined : authRes.identity.internalEmail;
         if (syncedEmail !== session.email) {
           session.email = syncedEmail;
           changed = true;
         }
-        const syncedVerified = isLegacyAccount ? true : Boolean(authRes.identity.emailVerified);
+        const syncedVerified = syncedInternal ? true : Boolean(authRes.identity.emailVerified);
         if (syncedVerified !== session.emailVerified) {
           session.emailVerified = syncedVerified;
           changed = true;
@@ -2878,7 +2893,15 @@ export class Talk2TMApp {
       this.renderConnectHubData();
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
 
-      if (!isLegacyAccount && !session.emailVerified) {
+      if (legacyOrigin) {
+        const localIncomplete = isMigratedAccountIncomplete(identity);
+        this.ui.syncRegistrationStatus(session, localIncomplete);
+        if (localIncomplete) {
+          this.maybePresentRegistrationPill(session);
+        }
+      }
+
+      if (!legacyOrigin && !session.emailVerified) {
         this.pendingActivationIdentity = identity;
         this.pendingActivationPin = pin || null;
         this.ui.showEmailActivationGate(
@@ -2899,23 +2922,51 @@ export class Talk2TMApp {
         return false;
       }
       if (authRes) {
+        let resolvedIdentity = authRes.identity;
+        if (legacyOrigin) {
+          resolvedIdentity = await ensureMigratedGeneralAccountDocs({
+            legacyOrigin,
+            authUser:
+              authRes.user ||
+              ({
+                uid: identity.uid,
+                email: authRes.identity.internalEmail,
+                emailVerified: true,
+              } as any),
+            pin,
+          });
+          if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
+            return false;
+          }
+        }
         let changed = false;
-        if (authRes.displayName && authRes.displayName !== session.displayName) {
-          session.displayName = authRes.displayName;
+        if (resolvedIdentity.displayName && resolvedIdentity.displayName !== session.displayName) {
+          session.displayName = resolvedIdentity.displayName;
           changed = true;
         }
-        if (authRes.identity.username && authRes.identity.username !== session.username) {
-          session.username = authRes.identity.username;
+        if (resolvedIdentity.username && resolvedIdentity.username !== session.username) {
+          session.username = resolvedIdentity.username;
           changed = true;
         }
-        const syncedEmail = isLegacyAccount ? undefined : authRes.identity.internalEmail;
+        if (resolvedIdentity.phoneMasked && resolvedIdentity.phoneMasked !== session.phoneMasked) {
+          session.phoneMasked = resolvedIdentity.phoneMasked;
+          changed = true;
+        }
+        const syncedInternal = resolvedIdentity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+        const syncedEmail = syncedInternal ? undefined : resolvedIdentity.internalEmail;
         if (syncedEmail !== session.email) {
           session.email = syncedEmail;
           changed = true;
         }
-        const syncedVerified = isLegacyAccount ? true : Boolean(authRes.identity.emailVerified);
+        const syncedVerified = syncedInternal ? true : Boolean(resolvedIdentity.emailVerified);
         if (syncedVerified !== session.emailVerified) {
           session.emailVerified = syncedVerified;
+          changed = true;
+        }
+        if (legacyOrigin) {
+          session.registrationCompleted = resolvedIdentity.registrationCompleted;
+          session.googleLinked = resolvedIdentity.googleLinked;
+          session.googleEmail = resolvedIdentity.googleEmail;
           changed = true;
         }
         if (syncedVerified) {
@@ -2926,8 +2977,8 @@ export class Talk2TMApp {
         if (changed && !isEphemeral) {
           saveSession(session);
         }
-        if (!isEphemeral && pin && (!authRes.identity.portableAuthSynced || authRes.identity.pendingAuthSync)) {
-          void syncPortableAuthInBackground(authRes.identity, pin);
+        if (!isEphemeral && pin && !legacyOrigin && (!resolvedIdentity.portableAuthSynced || resolvedIdentity.pendingAuthSync)) {
+          void syncPortableAuthInBackground(resolvedIdentity, pin);
         }
       }
       if (this.currentSession && this.currentSession.userId === identity.uid) {
@@ -2935,6 +2986,22 @@ export class Talk2TMApp {
         this.attachUserBlocksSubscription(identity.uid);
         this.syncWeeklyActivityTelemetry(identity.uid);
         await this.openBilateralHub(session);
+        if (legacyOrigin) {
+          const incomplete = isMigratedAccountIncomplete({
+            ...identity,
+            legacyOrigin,
+            username: session.username,
+            phoneHash: identity.phoneHash || (session.phoneMasked ? 'present' : undefined),
+            googleLinked: session.googleLinked,
+            internalEmail: session.email || identity.internalEmail,
+            registrationCompleted: session.registrationCompleted,
+          });
+          this.ui.syncRegistrationStatus(session, incomplete);
+          if (incomplete) {
+            this.maybePresentRegistrationPill(session);
+          }
+          void this.ensureAndSurfaceLegacyPairConversation(session);
+        }
       }
     }
 
@@ -3224,25 +3291,96 @@ export class Talk2TMApp {
     }
   }
 
+  private getLegacyPartnerMeta(
+    session?: UserSession | null
+  ): { partnerTalk2tmId: string; partnerName: string } | null {
+    const s = session ?? this.currentSession;
+    if (!s) return null;
+    if (s.legacyOrigin === 'Truman' || s.talk2tmId === 'TM-TRMN-8524') {
+      return { partnerTalk2tmId: 'TM-MAEZ-1357', partnerName: 'Mãezinha' };
+    }
+    if (s.legacyOrigin === 'Mãezinha' || s.talk2tmId === 'TM-MAEZ-1357') {
+      return { partnerTalk2tmId: 'TM-TRMN-8524', partnerName: 'Truman' };
+    }
+    return null;
+  }
+
+  private isLegacyPairConversation(
+    convOrRoom: { talk2tmIdA?: string; talk2tmIdB?: string | null } | null | undefined,
+    session?: UserSession | null
+  ): boolean {
+    const partnerMeta = this.getLegacyPartnerMeta(session);
+    if (!partnerMeta || !convOrRoom) return false;
+    return (
+      convOrRoom.talk2tmIdA === partnerMeta.partnerTalk2tmId ||
+      convOrRoom.talk2tmIdB === partnerMeta.partnerTalk2tmId
+    );
+  }
+
+  private async ensureAndSurfaceLegacyPairConversation(session: UserSession): Promise<void> {
+    const partnerMeta = this.getLegacyPartnerMeta(session);
+    if (!partnerMeta || !session.talk2tmId) return;
+    const conv = await getOrCreateLegacyPairConversation(
+      {
+        uid: session.userId,
+        talk2tmId: session.talk2tmId,
+        displayName: session.displayName,
+      },
+      partnerMeta.partnerTalk2tmId
+    );
+    if (!conv || this.currentSession?.userId !== session.userId) return;
+    await saveLocalConversation(conv).catch(() => {});
+    if (!this.hubConversations.some((c) => c.conversationId === conv.conversationId)) {
+      this.hubConversations = [conv, ...this.hubConversations];
+      if (this.ui.isConnectViewActive()) {
+        this.renderConnectHubData();
+      }
+    }
+  }
+
   private renderConnectHubData(): void {
     const myUid = getCurrentAuthUser()?.uid || this.currentSession?.userId || '';
     const unmatchedIds = getUnmatchedConversationIds(this.hubDatingMatches);
+    const filteredConvs = this.hubConversations.filter((c) => {
+      if (unmatchedIds.has(c.conversationId)) return false;
+      const partnerUid = this.getConversationPartnerUid(c, myUid);
+      return !this.isPeerBlocked(myUid, partnerUid);
+    });
+
+    const partnerMeta = this.getLegacyPartnerMeta(this.currentSession);
+    if (partnerMeta && this.currentSession?.talk2tmId) {
+      const hasCanonicalPair = filteredConvs.some(
+        (c) =>
+          c.conversationId !== ACCESS_CONFIG.DEFAULT_ROOM &&
+          (c.talk2tmIdA === partnerMeta.partnerTalk2tmId ||
+            c.talk2tmIdB === partnerMeta.partnerTalk2tmId)
+      );
+      if (!hasCanonicalPair && !filteredConvs.some((c) => c.conversationId === ACCESS_CONFIG.DEFAULT_ROOM)) {
+        filteredConvs.push({
+          conversationId: ACCESS_CONFIG.DEFAULT_ROOM,
+          participantA: myUid,
+          participantB: '',
+          talk2tmIdA: this.currentSession.talk2tmId,
+          talk2tmIdB: partnerMeta.partnerTalk2tmId,
+          displayNameA: this.currentSession.displayName,
+          displayNameB: partnerMeta.partnerName,
+          createdAt: '1970-01-01T00:00:00.000Z',
+          updatedAt: '1970-01-01T00:00:00.000Z',
+        });
+      }
+    }
+
     this.ui.updateConnectHubData({
       incoming: this.hubIncomingInvites.filter((inv) => !this.isPeerBlocked(myUid, inv.fromUid)),
       outgoing: this.hubOutgoingInvites.filter((inv) => !this.isPeerBlocked(myUid, inv.toUid)),
-      conversations: this.hubConversations.filter((c) => {
-        if (unmatchedIds.has(c.conversationId)) return false;
-        const partnerUid = this.getConversationPartnerUid(c, myUid);
-        return !this.isPeerBlocked(myUid, partnerUid);
-      }),
+      conversations: filteredConvs,
     });
     this.syncUnifiedAppBadge();
   }
 
   private syncUnifiedAppBadge(): void {
     if (!this.currentSession) {
-      const isDiscreetLock = this.appSettings?.appearance === 'calculator';
-      syncAppBadge(0, { isDiscreetLock });
+      syncAppBadge(0, { isDiscreetLock: false });
       return;
     }
     const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
@@ -3346,6 +3484,24 @@ export class Talk2TMApp {
       this.maybePresentIncomingInvitePill(firstPending);
     }
     void this.maybeOpenPendingDirectInviteSheet(this.currentSession);
+  }
+
+  private maybePresentRegistrationPill(session: UserSession): void {
+    const key = `reg:${session.userId}`;
+    if (this.notifiedLivePillKeys.has(key)) return;
+    this.notifiedLivePillKeys.add(key);
+    const isTruman = session.legacyOrigin === 'Truman';
+    this.ui.showLiveNotificationPill({
+      key,
+      kind: 'jit',
+      title: t('reg.pillTitle'),
+      subtitle: isTruman ? t('reg.pillSubtitleTruman') : t('reg.pillSubtitleMaezinha'),
+      actionLabel: t('reg.pillAction'),
+      durationMs: 14_000,
+      onAction: () => {
+        this.ui.showCompleteRegistrationModal(session);
+      },
+    });
   }
 
   private maybePromptJitNotifications(): void {
@@ -4562,6 +4718,87 @@ export class Talk2TMApp {
 
     const effectiveUid = this.currentSession.userId;
     this.currentSession.userId = effectiveUid;
+
+    if (conversationId === ACCESS_CONFIG.DEFAULT_ROOM) {
+      this.currentSession.conversationId = undefined;
+      this.currentSession.roomId = ACCESS_CONFIG.DEFAULT_ROOM;
+      if (!this.isEphemeralSession) {
+        saveSession(this.currentSession);
+        this.persistMonitorContext(this.currentSession);
+      }
+      this.stopBackgroundMonitor();
+
+      if (!isAuthValidAndNonAnonymous()) {
+        await waitForAuthCompletion(3000);
+      }
+
+      if (this.currentSession?.talk2tmId && isAuthValidAndNonAnonymous()) {
+        this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
+      }
+      const partnerMeta = this.getLegacyPartnerMeta(this.currentSession);
+      const nowIso = new Date().toISOString();
+      const localLegacyRoom: Room =
+        (await getLocalRoom(ACCESS_CONFIG.DEFAULT_ROOM).catch(() => null)) || {
+          roomId: ACCESS_CONFIG.DEFAULT_ROOM,
+          participantA: effectiveUid,
+          participantB: '',
+          participantAName: this.currentSession.displayName,
+          participantBName: partnerMeta?.partnerName || 'Contato',
+          createdAt: nowIso,
+          lastActivity: nowIso,
+          lastRead: {},
+        };
+      this.currentRoom = localLegacyRoom;
+      this.ui.showChatView(this.currentSession, localLegacyRoom);
+      this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
+      this.startSessionTimeout();
+      this.resetInactivityTimer();
+      this.startActiveChatSyncLoop();
+
+      let latestLegacyIso: string | null = null;
+      try {
+        await loadHiddenMessagesFromDB(ACCESS_CONFIG.DEFAULT_ROOM);
+        const localHistory = await getLocalMessages(ACCESS_CONFIG.DEFAULT_ROOM, CONFIG.HISTORY_LIMIT);
+        const normalized = normalizeAndDeduplicateMessages(localHistory, effectiveUid, (id) =>
+          isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, id)
+        );
+        this.ui.clearMessages();
+        for (const msg of normalized) {
+          this.ui.appendOrUpdateMessage(msg, this.isOwnMessage(msg, this.currentSession));
+          if (!latestLegacyIso || msg.createdAt > latestLegacyIso) {
+            latestLegacyIso = msg.createdAt;
+          }
+        }
+        if (normalized.length >= CONFIG.HISTORY_LIMIT) {
+          this.ui.setHasOlderMessages(true);
+        }
+      } catch (err) {
+        console.warn('Erro ao carregar mensagens locais do canal legado:', err);
+      }
+
+      if (isAuthValidAndNonAnonymous()) {
+        const joinResult = await joinFirestoreRoom(
+          ACCESS_CONFIG.DEFAULT_ROOM,
+          effectiveUid,
+          this.currentSession.displayName
+        ).catch(() => null);
+        if (joinResult?.success && joinResult.room && this.currentSession) {
+          this.currentRoom = joinResult.room;
+          await saveLocalRoom(joinResult.room).catch(() => {});
+          this.ui.updateRoomInfo(joinResult.room, this.currentSession);
+          this.ui.updateReadReceipts(joinResult.room, this.currentSession);
+        }
+      }
+      this.setupRealtimeListeners(ACCESS_CONFIG.DEFAULT_ROOM);
+      await this.refreshLatestChannelFromServer(ACCESS_CONFIG.DEFAULT_ROOM, false, effectiveUid);
+      if (this.ui.isChatActive() && document.visibilityState === 'visible') {
+        await this.markChatAsRead(true, latestLegacyIso || undefined);
+      }
+      await this.syncPendingOutbox();
+      this.setConnectionState(navigator.onLine ? 'online' : 'offline');
+      return;
+    }
+
     this.currentSession.conversationId = conversationId;
     this.currentSession.roomId = conversationId;
     if (!this.isEphemeralSession) {
@@ -4584,21 +4821,28 @@ export class Talk2TMApp {
     this.startMediaCoordinatorIfEligible(this.currentSession);
 
     // Carrega metadados da conversa bilateral para resolver nomes de participantA/participantB e lastRead
+    let resolvedConv: Conversation | null =
+      this.hubConversations.find((c) => c.conversationId === conversationId) || null;
     let convRoom: Room | null = await getLocalRoom(conversationId).catch(() => null);
-    if (!convRoom) {
-      const localConv = await getLocalConversation(conversationId).catch(() => null);
+    if (!convRoom || !resolvedConv) {
+      const localConv = resolvedConv || (await getLocalConversation(conversationId).catch(() => null));
       if (localConv) {
-        convRoom = conversationToRoom(localConv);
+        resolvedConv = localConv;
+        if (!convRoom) {
+          convRoom = conversationToRoom(localConv);
+        }
       }
     }
-    if (!convRoom) {
+    if (!convRoom || !resolvedConv) {
       const remoteConv =
-        this.hubConversations.find((c) => c.conversationId === conversationId) ||
-        (await getConversationById(conversationId));
+        resolvedConv || (await getConversationById(conversationId));
       if (remoteConv) {
+        resolvedConv = remoteConv;
         await saveLocalConversation(remoteConv).catch(() => {});
-        convRoom = conversationToRoom(remoteConv);
-        await saveLocalRoom(convRoom).catch(() => {});
+        if (!convRoom) {
+          convRoom = conversationToRoom(remoteConv);
+          await saveLocalRoom(convRoom).catch(() => {});
+        }
       }
     }
 
@@ -4620,13 +4864,22 @@ export class Talk2TMApp {
     this.resetInactivityTimer();
     this.startActiveChatSyncLoop();
 
-    // Carrega mensagens locais do IndexedDB para a conversa respeitando tombstones
+    const includeLegacyHistory = this.isLegacyPairConversation(resolvedConv, this.currentSession);
+
+    // Carrega mensagens locais do IndexedDB para a conversa respeitando tombstones (incluindo histórico legado para o par Truman <-> Mãezinha)
     let latestLocalIso: string | null = null;
     try {
       await loadHiddenMessagesFromDB(conversationId);
       const localHistory = await getLocalMessages(conversationId, CONFIG.HISTORY_LIMIT);
-      const normalized = normalizeAndDeduplicateMessages(localHistory, effectiveUid, (id) =>
-        isMessageHiddenLocally(conversationId, id)
+      let combinedHistory = localHistory;
+      if (includeLegacyHistory) {
+        await loadHiddenMessagesFromDB(ACCESS_CONFIG.DEFAULT_ROOM).catch(() => {});
+        const legacyLocal = await getLocalMessages(ACCESS_CONFIG.DEFAULT_ROOM, CONFIG.HISTORY_LIMIT).catch(() => []);
+        combinedHistory = [...legacyLocal, ...localHistory];
+      }
+      const normalized = normalizeAndDeduplicateMessages(combinedHistory, effectiveUid, (id) =>
+        isMessageHiddenLocally(conversationId, id) ||
+        (includeLegacyHistory && isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, id))
       );
       this.ui.clearMessages();
       for (const msg of normalized) {
@@ -4663,6 +4916,33 @@ export class Talk2TMApp {
 
     // Configura listeners em tempo real para conversations/{conversationId} e sincroniza do servidor
     this.setupRealtimeListeners(conversationId);
+    if (includeLegacyHistory && navigator.onLine && isAuthValidAndNonAnonymous()) {
+      void fetchLatestMessagesFromServer(ACCESS_CONFIG.DEFAULT_ROOM, false, effectiveUid)
+        .then(async (legacyRemote) => {
+          if (!this.currentSession || this.currentSession.conversationId !== conversationId) return;
+          for (const msg of legacyRemote) {
+            if (msg.deletedFor && Array.isArray(msg.deletedFor) && msg.deletedFor.includes(effectiveUid)) {
+              hideMessagesLocally(ACCESS_CONFIG.DEFAULT_ROOM, [msg.messageId]);
+              continue;
+            }
+            if (
+              isMessageHiddenLocally(conversationId, msg.messageId) ||
+              isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, msg.messageId)
+            ) {
+              continue;
+            }
+            await saveLocalMessage(msg).catch(() => {});
+            const resolvedMsg = this.resolveConversationSenderName(msg, convRoom);
+            if (this.ui.isChatActive()) {
+              this.ui.appendOrUpdateMessage(
+                resolvedMsg,
+                this.isOwnMessage(resolvedMsg, this.currentSession)
+              );
+            }
+          }
+        })
+        .catch(() => {});
+    }
     await this.refreshLatestChannelFromServer(conversationId, true, effectiveUid);
     if (this.ui.isChatActive() && document.visibilityState === 'visible') {
       await this.markChatAsRead(true);

@@ -135,6 +135,27 @@
           "minLength": 3,
           "maxLength": 30
         },
+        "phoneHash": {
+          "type": "string",
+          "description": "Hash SHA-256 do telefone normalizado E.164."
+        },
+        "phoneMasked": {
+          "type": "string",
+          "description": "Telefone mascarado para exibição local."
+        },
+        "legacyOrigin": {
+          "type": "string",
+          "enum": ["Truman", "Mãezinha"],
+          "description": "Origem legada preservada após migração automática para o estado geral."
+        },
+        "registrationCompleted": {
+          "type": "boolean",
+          "description": "Indica se a conta migrada já concluiu o preenchimento do cadastro geral."
+        },
+        "googleLinked": {
+          "type": "boolean",
+          "description": "Indica se a conta Google já foi vinculada ao utilizador."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

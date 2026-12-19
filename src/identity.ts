@@ -41,7 +41,11 @@ import {
   verifyPasswordResetCode,
   confirmPasswordReset,
   EmailAuthProvider,
+  GoogleAuthProvider,
+  browserPopupRedirectResolver,
+  linkWithPopup,
   reauthenticateWithCredential,
+  verifyBeforeUpdateEmail,
   User,
 } from 'firebase/auth';
 import {
@@ -69,6 +73,12 @@ import {
   getLocalConversationsForUser,
 } from './storage/indexeddb';
 import { deleteDatingPhotoFromStorage } from './media/photo';
+import {
+  AllowedUser,
+  LEGACY_MIGRATION_CONFIG,
+  USER_AUTH_CREDENTIALS,
+  getLegacyOriginForEmail,
+} from './config';
 
 const LOCAL_IDENTITY_V1_KEY = 'talk2tm_identity_v1';
 const LOCAL_VAULT_V2_KEY = 'talk2tm_identities_v2';
@@ -117,6 +127,12 @@ export interface LocalIdentity {
   pinFastHash?: string;
   vaultIv?: string;
   vaultCiphertext?: string;
+  legacyOrigin?: AllowedUser;
+  registrationCompleted?: boolean;
+  requiresGoogleLink?: boolean;
+  googleLinked?: boolean;
+  googleEmail?: string;
+  pendingEmail?: string;
   createdAt: string;
 }
 
@@ -1586,7 +1602,20 @@ export async function authenticateVaultIdentity(
           }
 
           if (secret) {
-            const cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
+            let cred;
+            try {
+              cred = await signInWithEmailAndPassword(auth, currentIdentity.internalEmail, secret);
+            } catch (signInErr: any) {
+              const fallbackEmail = (currentIdentity.pendingEmail || '').trim().toLowerCase();
+              if (
+                fallbackEmail &&
+                fallbackEmail !== currentIdentity.internalEmail.toLowerCase()
+              ) {
+                cred = await signInWithEmailAndPassword(auth, fallbackEmail, secret);
+              } else {
+                throw signInErr;
+              }
+            }
             if (cred.user.uid !== currentIdentity.uid) {
               await signOut(auth).catch(() => {});
               syncAuthState(null);
@@ -1611,20 +1640,26 @@ export async function authenticateVaultIdentity(
       resolveAuthReady(auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
     }
 
-    const isLegacyAccount = currentIdentity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    const activeEmailLower = (auth.currentUser?.email || currentIdentity.internalEmail).toLowerCase();
+    const isLegacyAccount = activeEmailLower.endsWith('@talk2tm.internal');
     if (auth.currentUser && auth.currentUser.uid === currentIdentity.uid) {
       if (!isLegacyAccount && !auth.currentUser.emailVerified && typeof navigator !== 'undefined' && navigator.onLine) {
         await auth.currentUser.reload().catch(() => {});
       }
       const activeEmail = auth.currentUser.email?.toLowerCase();
       const nextEmailVerified = isLegacyAccount ? true : Boolean(auth.currentUser.emailVerified);
+      const pendingResolved =
+        Boolean(currentIdentity.pendingEmail) &&
+        activeEmail === currentIdentity.pendingEmail?.toLowerCase();
       if (
         (activeEmail && activeEmail !== currentIdentity.internalEmail.toLowerCase()) ||
-        currentIdentity.emailVerified !== nextEmailVerified
+        currentIdentity.emailVerified !== nextEmailVerified ||
+        pendingResolved
       ) {
         currentIdentity = {
           ...currentIdentity,
           ...(activeEmail ? { internalEmail: activeEmail } : {}),
+          ...(pendingResolved ? { pendingEmail: undefined } : {}),
           emailVerified: nextEmailVerified,
         };
       }
@@ -2586,4 +2621,526 @@ export async function deleteOwnAccountCompletely(params: {
 
   return { deletedConversationIds: deletedList };
 }
+
+function getGoogleProviderEmail(user: User | null | undefined): string | undefined {
+  const provider = user?.providerData?.find((p) => p?.providerId === 'google.com');
+  const email = (provider?.email || '').trim().toLowerCase();
+  return email || undefined;
+}
+
+export function isMigratedAccountIncomplete(
+  subject: Pick<LocalIdentity, 'legacyOrigin' | 'registrationCompleted' | 'googleLinked' | 'requiresGoogleLink' | 'username' | 'phoneHash' | 'internalEmail'> | null | undefined
+): boolean {
+  if (!subject?.legacyOrigin) return false;
+  if (subject.registrationCompleted) {
+    if (subject.legacyOrigin === 'Truman' && !subject.googleLinked) return true;
+    return false;
+  }
+  const hasCoreFields = Boolean(subject.username && subject.phoneHash);
+  if (!hasCoreFields) return true;
+  if (subject.legacyOrigin === 'Truman') {
+    return !subject.googleLinked;
+  }
+  const email = (subject.internalEmail || '').trim().toLowerCase();
+  return !email || email.endsWith('@talk2tm.internal');
+}
+
+async function reauthenticateLegacyOrVaultUser(
+  user: User,
+  legacyOrigin?: AllowedUser,
+  vaultSecret?: string | null
+): Promise<boolean> {
+  const authEmail = (user.email || '').trim();
+  if (!authEmail) return false;
+  const creds = legacyOrigin ? USER_AUTH_CREDENTIALS[legacyOrigin] : null;
+  const candidates = Array.from(
+    new Set(
+      [vaultSecret, creds?.pinPass, creds?.pass].filter(
+        (v): v is string => Boolean(v && v.trim())
+      )
+    )
+  );
+  for (const candidate of candidates) {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(authEmail, candidate));
+      return true;
+    } catch {
+      // tenta próxima credencial conhecida
+    }
+  }
+  return false;
+}
+
+/**
+ * Garante idempotentemente que Truman (TM-TRMN-8524) e Mãezinha (TM-MAEZ-1357)
+ * possuam os documentos gerais (users/{uid}, userProfiles/{talk2tmId}, userPrivacy, publicDirectory)
+ * e retorna a LocalIdentity atualizada/selada com o estado real na nuvem.
+ */
+export async function ensureMigratedGeneralAccountDocs(params: {
+  legacyOrigin: AllowedUser;
+  authUser: User;
+  pin?: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<LocalIdentity> {
+  const { legacyOrigin, authUser, pin, storage } = params;
+  const meta = LEGACY_MIGRATION_CONFIG[legacyOrigin];
+  const creds = USER_AUTH_CREDENTIALS[legacyOrigin];
+  const db = getFirebaseDB();
+  const now = new Date().toISOString();
+
+  const existingLocal = getAllLocalIdentities(storage).find(
+    (a) =>
+      a.uid === authUser.uid ||
+      a.talk2tmId === meta.talk2tmId ||
+      a.legacyOrigin === legacyOrigin
+  );
+
+  const googleEmail = getGoogleProviderEmail(authUser) || existingLocal?.googleEmail;
+  const googleLinked = Boolean(googleEmail) || Boolean(existingLocal?.googleLinked);
+
+  let userAccount: UserAccount | null = null;
+  let userProfile: UserProfile | null = null;
+
+  if (db) {
+    try {
+      const [userSnap, profileSnap] = await Promise.all([
+        getDoc(doc(db, 'users', authUser.uid)).catch(() => null),
+        getDoc(doc(db, 'userProfiles', meta.talk2tmId)).catch(() => null),
+      ]);
+      userAccount = userSnap?.exists() ? (userSnap.data() as UserAccount) : null;
+      userProfile = profileSnap?.exists() ? (profileSnap.data() as UserProfile) : null;
+
+      if (!userAccount) {
+        const initialUser: UserAccount = {
+          uid: authUser.uid,
+          talk2tmId: meta.talk2tmId,
+          createdAt: existingLocal?.createdAt || now,
+          legacyOrigin,
+          registrationCompleted: false,
+          ...(legacyOrigin === 'Truman' ? { googleLinked } : {}),
+        };
+        await setDoc(doc(db, 'users', authUser.uid), initialUser).catch(() => {});
+        userAccount = initialUser;
+      } else if (
+        legacyOrigin === 'Truman' &&
+        googleLinked &&
+        userAccount.googleLinked !== true
+      ) {
+        await updateDoc(doc(db, 'users', authUser.uid), { googleLinked: true }).catch(() => {});
+        userAccount = { ...userAccount, googleLinked: true };
+      }
+
+      if (!userProfile) {
+        const initialProfile: UserProfile = {
+          talk2tmId: meta.talk2tmId,
+          uid: authUser.uid,
+          displayName: userAccount.username || meta.defaultDisplayName,
+          ...(userAccount.username ? { username: userAccount.username } : {}),
+          active: true,
+          createdAt: userAccount.createdAt || now,
+        };
+        await setDoc(doc(db, 'userProfiles', meta.talk2tmId), initialProfile).catch(() => {});
+        userProfile = initialProfile;
+      }
+    } catch {
+      // Offline ou erro transitório; mantém fallback local
+    }
+  }
+
+  const activeEmail = (authUser.email || existingLocal?.internalEmail || meta.legacyEmail).trim().toLowerCase();
+  const isInternalEmail = activeEmail.endsWith('@talk2tm.internal');
+  const resolvedUsername = userAccount?.username || userProfile?.username || existingLocal?.username;
+  const resolvedPhoneHash = userAccount?.phoneHash || existingLocal?.phoneHash;
+  const resolvedPhoneMasked = userAccount?.phoneMasked || existingLocal?.phoneMasked;
+  const resolvedDisplayName =
+    userProfile?.displayName || existingLocal?.displayName || meta.defaultDisplayName;
+  const resolvedGoogleLinked = Boolean(
+    googleLinked || userAccount?.googleLinked || existingLocal?.googleLinked
+  );
+
+  const serverOrFieldsComplete = Boolean(
+    (userAccount?.registrationCompleted || (resolvedUsername && resolvedPhoneHash && (legacyOrigin === 'Truman' ? resolvedGoogleLinked : !isInternalEmail))) &&
+      (legacyOrigin !== 'Truman' || resolvedGoogleLinked)
+  );
+
+  let sealedFields: Partial<LocalIdentity> = {};
+  const cleanPin = (pin || '').trim();
+  const shouldSealPin =
+    cleanPin &&
+    /^\d{6,}$/.test(cleanPin) &&
+    (!existingLocal?.vaultCiphertext ||
+      existingLocal.uid !== authUser.uid ||
+      existingLocal.pinSalt == null);
+
+  if (shouldSealPin) {
+    try {
+      const sealed = await sealAuthSecretWithPin(creds.pinPass, cleanPin);
+      sealedFields = {
+        pinLength: sealed.pinLength,
+        pinSalt: sealed.pinSalt,
+        pinFastHash: sealed.pinFastHash,
+        vaultIv: sealed.vaultIv,
+        vaultCiphertext: sealed.vaultCiphertext,
+      };
+    } catch {
+      // ignora se Web Crypto não disponível
+    }
+  }
+
+  const nextIdentity: LocalIdentity = {
+    ...(existingLocal || {
+      uid: authUser.uid,
+      talk2tmId: meta.talk2tmId,
+      displayName: resolvedDisplayName,
+      internalEmail: activeEmail,
+      createdAt: userAccount?.createdAt || now,
+    }),
+    uid: authUser.uid,
+    talk2tmId: meta.talk2tmId,
+    displayName: resolvedDisplayName,
+    ...(resolvedUsername ? { username: resolvedUsername } : {}),
+    internalEmail: activeEmail,
+    emailVerified: isInternalEmail ? true : Boolean(authUser.emailVerified),
+    ...(resolvedPhoneHash ? { phoneHash: resolvedPhoneHash } : {}),
+    ...(resolvedPhoneMasked ? { phoneMasked: resolvedPhoneMasked } : {}),
+    legacyOrigin,
+    requiresGoogleLink: meta.requiresGoogleLink,
+    googleLinked: resolvedGoogleLinked,
+    ...(googleEmail ? { googleEmail } : {}),
+    registrationCompleted: serverOrFieldsComplete,
+    ...sealedFields,
+  };
+
+  if (existingLocal && existingLocal.uid !== authUser.uid) {
+    const store = readVaultStore(storage);
+    const cleaned = store.accounts.filter((a) => a.uid !== existingLocal.uid);
+    writeVaultStore({ activeUid: authUser.uid, accounts: cleaned }, storage);
+  }
+  upsertLocalIdentity(nextIdentity, true, storage);
+  return nextIdentity;
+}
+
+/**
+ * Vincula a conta Google ao utilizador autenticado atual (usado por Truman) sem alterar o UID.
+ */
+export async function linkCurrentUserWithGoogle(options?: {
+  currentPin?: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<{ googleEmail: string; uid: string }> {
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  const user = auth?.currentUser;
+  if (!auth || !user) {
+    throw new Error(t('err.authNonAnonRequired'));
+  }
+
+  const existingLocal = getAllLocalIdentities(options?.storage).find((a) => a.uid === user.uid);
+  const origin = existingLocal?.legacyOrigin || getLegacyOriginForEmail(user.email) || undefined;
+
+  let googleEmail = getGoogleProviderEmail(user);
+  if (!googleEmail) {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    try {
+      const cred = await linkWithPopup(user, provider, browserPopupRedirectResolver);
+      googleEmail = getGoogleProviderEmail(cred.user) || getGoogleProviderEmail(auth.currentUser);
+      syncAuthState(cred.user);
+    } catch (err: any) {
+      if (err?.code === 'auth/provider-already-linked') {
+        await user.reload().catch(() => {});
+        googleEmail = getGoogleProviderEmail(auth.currentUser);
+      } else if (err?.code === 'auth/requires-recent-login') {
+        const vaultSecret =
+          options?.currentPin && existingLocal
+            ? await unsealAuthSecretWithPin(existingLocal, options.currentPin).catch(() => null)
+            : null;
+        const reauthed = await reauthenticateLegacyOrVaultUser(user, origin, vaultSecret);
+        if (!reauthed) {
+          throw err;
+        }
+        const retryCred = await linkWithPopup(user, provider, browserPopupRedirectResolver);
+        googleEmail = getGoogleProviderEmail(retryCred.user) || getGoogleProviderEmail(auth.currentUser);
+        syncAuthState(retryCred.user);
+      } else if (err?.code === 'auth/credential-already-in-use') {
+        throw new Error('Esta conta Google já está associada a outro utilizador.');
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const finalEmail = googleEmail || user.email || '';
+  if (db) {
+    await updateDoc(doc(db, 'users', user.uid), {
+      googleLinked: true,
+    }).catch(() => {});
+  }
+  if (existingLocal) {
+    upsertLocalIdentity(
+      {
+        ...existingLocal,
+        googleLinked: true,
+        ...(finalEmail ? { googleEmail: finalEmail } : {}),
+      },
+      existingLocal.uid === getLocalIdentity(options?.storage)?.uid,
+      options?.storage
+    );
+  }
+
+  return { googleEmail: finalEmail, uid: user.uid };
+}
+
+export interface CompleteMigratedRegistrationParams {
+  uid: string;
+  legacyOrigin: AllowedUser;
+  username: string;
+  phone: string;
+  email?: string;
+  newPin?: string;
+  currentPin?: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}
+
+export async function completeMigratedRegistration(
+  params: CompleteMigratedRegistrationParams
+): Promise<{
+  identity: LocalIdentity;
+  verificationEmailSent: boolean;
+}> {
+  const { legacyOrigin, storage } = params;
+  const meta = LEGACY_MIGRATION_CONFIG[legacyOrigin];
+  const creds = USER_AUTH_CREDENTIALS[legacyOrigin];
+
+  const usernameCheck = validateUsername(params.username);
+  if (!usernameCheck.valid) {
+    throw new Error(usernameCheck.error || t('onboarding.errNameRequired'));
+  }
+
+  const phoneCheck = normalizePhoneNumber(params.phone);
+  if (!phoneCheck.valid || !phoneCheck.e164) {
+    throw new Error(phoneCheck.error || t('onboarding.errPhoneInvalid'));
+  }
+
+  const rawNewPin = (params.newPin || '').trim();
+  if (rawNewPin) {
+    const pinCheck = await validateLocalPin(rawNewPin, false);
+    if (!pinCheck.valid) {
+      throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
+    }
+  }
+
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  const user = auth?.currentUser;
+  if (!auth || !db || !user || user.uid !== params.uid) {
+    throw new Error(t('err.authNonAnonRequired'));
+  }
+
+  const localExisting = getAllLocalIdentities(storage).find((a) => a.uid === user.uid);
+  const googleEmail = getGoogleProviderEmail(user) || localExisting?.googleEmail;
+  const hasGoogle = Boolean(googleEmail) || Boolean(localExisting?.googleLinked);
+
+  if (legacyOrigin === 'Truman' && !hasGoogle) {
+    throw new Error(t('reg.googleRequiredErr'));
+  }
+
+  let cleanEmail = (params.email || '').trim().toLowerCase();
+  if (legacyOrigin === 'Mãezinha') {
+    const emailCheck = validateAccountEmail(cleanEmail);
+    if (!emailCheck.valid || !emailCheck.email) {
+      throw new Error(emailCheck.error || t('onboarding.errEmailInvalid'));
+    }
+    cleanEmail = emailCheck.email;
+  } else if (cleanEmail) {
+    const emailCheck = validateAccountEmail(cleanEmail);
+    if (!emailCheck.valid || !emailCheck.email) {
+      throw new Error(emailCheck.error || t('onboarding.errEmailInvalid'));
+    }
+    cleanEmail = emailCheck.email;
+  } else {
+    cleanEmail = googleEmail || (user.email || '').trim().toLowerCase();
+  }
+
+  const e164Phone = phoneCheck.e164;
+  const phoneMasked = maskPhoneNumber(e164Phone);
+  const phoneHash = await hashPhoneNumber(e164Phone);
+
+  let usernameTakenPrivate = false;
+  const [existingUsernameSnap, existingPhoneSnap] = await Promise.all([
+    getDoc(doc(db, 'usernames', usernameCheck.usernameLower)).catch((err: any) => {
+      if (err?.code === 'permission-denied') {
+        usernameTakenPrivate = true;
+        return null;
+      }
+      throw err;
+    }),
+    getDoc(doc(db, 'phoneLookup', phoneHash)),
+  ]);
+
+  if (
+    usernameTakenPrivate ||
+    (existingUsernameSnap && existingUsernameSnap.exists() && existingUsernameSnap.data()?.uid !== user.uid)
+  ) {
+    throw new Error(t('err.usernameInUse'));
+  }
+  if (existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== user.uid) {
+    throw new Error(t('err.phoneInUse'));
+  }
+
+  let verificationEmailSent = false;
+  const currentAuthEmail = (user.email || '').trim().toLowerCase();
+  if (
+    cleanEmail &&
+    !cleanEmail.endsWith('@talk2tm.internal') &&
+    cleanEmail !== currentAuthEmail &&
+    legacyOrigin === 'Mãezinha'
+  ) {
+    const continueUrl = getAuthActionContinueUrl('verifyEmail');
+    try {
+      await verifyBeforeUpdateEmail(user, cleanEmail, { url: continueUrl });
+      verificationEmailSent = true;
+    } catch (err: any) {
+      if (err?.code === 'auth/requires-recent-login') {
+        const currentPin = (params.currentPin || creds.pinPass).trim();
+        const vaultSecret =
+          localExisting && localExisting.vaultCiphertext
+            ? await unsealAuthSecretWithPin(localExisting, currentPin).catch(() => null)
+            : null;
+        const ok = await reauthenticateLegacyOrVaultUser(user, legacyOrigin, vaultSecret);
+        if (!ok) throw err;
+        await verifyBeforeUpdateEmail(user, cleanEmail, { url: continueUrl });
+        verificationEmailSent = true;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const displayName = localExisting?.displayName || meta.defaultDisplayName;
+
+  await updateDoc(doc(db, 'users', user.uid), {
+    username: usernameCheck.username,
+    phoneHash,
+    phoneMasked,
+    registrationCompleted: true,
+    ...(legacyOrigin === 'Truman' ? { googleLinked: true } : {}),
+  });
+
+  await Promise.all([
+    updateDoc(doc(db, 'userProfiles', meta.talk2tmId), {
+      username: usernameCheck.username,
+    }).catch(() =>
+      setDoc(doc(db, 'userProfiles', meta.talk2tmId), {
+        talk2tmId: meta.talk2tmId,
+        uid: user.uid,
+        username: usernameCheck.username,
+        displayName,
+        active: true,
+        createdAt: localExisting?.createdAt || now,
+      })
+    ),
+    setDoc(doc(db, 'usernames', usernameCheck.usernameLower), {
+      usernameLower: usernameCheck.usernameLower,
+      username: usernameCheck.username,
+      uid: user.uid,
+      talk2tmId: meta.talk2tmId,
+      visibility: 'public',
+      createdAt: now,
+    }).catch(() => {}),
+    setDoc(doc(db, 'phoneLookup', phoneHash), {
+      phoneHash,
+      uid: user.uid,
+      talk2tmId: meta.talk2tmId,
+      displayName,
+      active: true,
+      createdAt: now,
+    }).catch(() => {}),
+  ]);
+
+  const initialPrivacy: UserPrivacySettings = {
+    uid: user.uid,
+    visibility: 'public',
+    showUsername: true,
+    showPhoto: false,
+    publicNote: '',
+    updatedAt: now,
+  };
+  saveLocalCachedUserPrivacy(initialPrivacy);
+
+  const initialPublicDir: PublicDirectoryEntry = {
+    uid: user.uid,
+    talk2tmId: meta.talk2tmId,
+    displayName,
+    username: usernameCheck.username,
+    photoUrl: null,
+    publicNote: '',
+    visibility: 'public',
+    active: true,
+    updatedAt: now,
+  };
+
+  void Promise.allSettled([
+    setDoc(doc(db, 'userPrivacy', user.uid), initialPrivacy),
+    setDoc(doc(db, 'publicDirectory', user.uid), initialPublicDir),
+  ]);
+
+  const effectivePin = rawNewPin || (params.currentPin || creds.pinPass).trim();
+  const currentSecret =
+    localExisting && localExisting.vaultCiphertext && params.currentPin
+      ? await unsealAuthSecretWithPin(localExisting, params.currentPin.trim()).catch(() => creds.pinPass)
+      : creds.pinPass;
+  const sealed = await sealVaultCredentialsBundle(currentSecret, e164Phone, effectivePin);
+
+  const updatedIdentity: LocalIdentity = {
+    ...(localExisting || {
+      uid: user.uid,
+      talk2tmId: meta.talk2tmId,
+      displayName,
+      internalEmail: currentAuthEmail || meta.legacyEmail,
+      createdAt: now,
+    }),
+    uid: user.uid,
+    talk2tmId: meta.talk2tmId,
+    displayName,
+    username: usernameCheck.username,
+    internalEmail: currentAuthEmail || cleanEmail || meta.legacyEmail,
+    ...(googleEmail ? { googleEmail } : {}),
+    ...(verificationEmailSent ? { pendingEmail: cleanEmail } : {}),
+    emailVerified: currentAuthEmail.endsWith('@talk2tm.internal')
+      ? true
+      : Boolean(user.emailVerified),
+    phoneHash,
+    phoneMasked,
+    legacyOrigin,
+    requiresGoogleLink: meta.requiresGoogleLink,
+    googleLinked: legacyOrigin === 'Truman' ? true : hasGoogle,
+    registrationCompleted: true,
+    ...(sealed.vaultPhoneIv && sealed.vaultPhoneCiphertext
+      ? {
+          vaultPhoneIv: sealed.vaultPhoneIv,
+          vaultPhoneCiphertext: sealed.vaultPhoneCiphertext,
+        }
+      : {}),
+    pinLength: sealed.pinLength,
+    pinSalt: sealed.pinSalt,
+    pinFastHash: sealed.pinFastHash,
+    vaultIv: sealed.vaultIv,
+    vaultCiphertext: sealed.vaultCiphertext,
+  };
+
+  upsertLocalIdentity(updatedIdentity, true, storage);
+
+  if (!currentAuthEmail.endsWith('@talk2tm.internal')) {
+    void syncPortableAuthInBackground(updatedIdentity, effectivePin, { e164Phone, storage });
+  }
+
+  return {
+    identity: updatedIdentity,
+    verificationEmailSent,
+  };
+}
+
 

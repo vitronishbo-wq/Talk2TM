@@ -16,7 +16,7 @@ import {
   parseLoginIdentifier,
 } from '../identity';
 import { hashPhoneNumber } from '../utils/phone';
-import { isAdminRouteSequence } from './calculator';
+import { isAdminRouteSequence } from '../utils/admin-route';
 import { getCurrentLocale, setAppLocaleSync, type SupportedLocale, t } from '../i18n';
 
 const LOCK_LOCALE_ORDER: SupportedLocale[] = ['en', 'pt', 'es', 'fr'];
@@ -979,7 +979,7 @@ export class Talk2TMLockScreen {
     const cleanPin = rawPin.trim();
     const identifier = this.identifierInput.value.trim();
 
-    if (!identifier && this.tryLegacyPinUnlock(cleanPin)) {
+    if ((!identifier || this.isSelectedMigratedOriginForPin(cleanPin)) && this.tryLegacyPinUnlock(cleanPin)) {
       return;
     }
 
@@ -990,6 +990,19 @@ export class Talk2TMLockScreen {
         void this.trySilentLocalUnlock(cleanPin, this.selectedUid);
       }
     }
+  }
+
+  private isSelectedMigratedOriginForPin(pin: string): boolean {
+    if (!this.selectedUid) return false;
+    const expected = getUserByPin(pin);
+    if (!expected) return false;
+    const acc = getAllLocalIdentities().find((a) => a.uid === this.selectedUid);
+    if (!acc) return false;
+    return (
+      acc.legacyOrigin === expected ||
+      (expected === 'Truman' && (acc.internalEmail === 'truman@talk2tm.internal' || acc.talk2tmId === 'TM-TRMN-8524')) ||
+      (expected === 'Mãezinha' && (acc.internalEmail === 'maezinha@talk2tm.internal' || acc.talk2tmId === 'TM-MAEZ-1357'))
+    );
   }
 
   private tryLegacyPinUnlock(pin: string): boolean {
@@ -1103,7 +1116,7 @@ export class Talk2TMLockScreen {
       return;
     }
 
-    if (!identifier && (pin === '852456' || pin === '135790')) {
+    if ((!identifier || this.isSelectedMigratedOriginForPin(pin)) && (pin === '852456' || pin === '135790')) {
       if (this.tryLegacyPinUnlock(pin)) return;
     }
 
