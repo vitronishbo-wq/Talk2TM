@@ -219,24 +219,29 @@ import {
   getDatingMatchPartner,
   getDatingPhotoGeneration,
   getDiscoveryRecycleTier,
+  getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
   getPassedCandidateHistoryCount,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   inspectActiveDatingFilters,
   isActiveDatingProfile,
+  isConfirmedNonHumanAccount,
   isExactDiscoveryMatch,
   isGenderCompatible,
+  isPlaceholderDatingBio,
   loadLocalDatingMatches,
   loadPassedCandidatesForReview,
   loadSavedDatingFilters,
   loadSavedDatingProfile,
+  normalizeCandidatePhotoUrl,
   normalizeCityKey,
   rankDiscoveryCandidatesWithFallback,
   recordLocalEvaluation,
   removeOwnDatingPhoto,
   removePassedCandidateSnapshot,
   resolveInitialDiscoverMode,
+  sanitizeVisibleDatingBio,
   saveLocalDatingFilters,
   saveLocalDatingMatches,
   saveLocalDatingProfile,
@@ -274,6 +279,7 @@ import {
   DATING_PHOTO_MAX_DIMENSION,
   DATING_PHOTO_MAX_RAW_BYTES,
   DATING_PHOTO_MIN_DIMENSION,
+  DATING_PHOTO_MIN_INPUT_DIMENSION,
   DatingPhotoError,
   STALE_FAILED_PHOTO_BANNER_MS,
   type StorageAvailabilityResult,
@@ -2118,28 +2124,33 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(isGenderCompatible('woman', 'men', 'non_binary', 'all') === false, 'Preferência estrita por homens exclui perfil non_binary');
 
     // Filtros e exclusões (ocultos, pausados, suspensos, bloqueados, avaliados, menor de idade)
-    const makeCandidate = (overrides: Partial<DatingProfile>): DatingProfile => ({
-      uid: 'cand_1',
-      talk2tmId: 'TM-CAND-0001',
-      displayName: 'Bruno',
-      age: 28,
-      gender: 'man',
-      seeking: 'women',
-      countryCode: 'AO',
-      city: 'Luanda',
-      cityKey: normalizeCityKey('Luanda'),
-      bio: 'Engenheiro civil e leitor.',
-      intent: 'meet_people',
-      adultConfirmed: true,
-      termsAcceptedAt: '2026-11-23T10:00:00.000Z',
-      termsVersion: '2026-11',
-      discoverable: true,
-      paused: false,
-      suspended: false,
-      createdAt: '2026-11-23T10:00:00.000Z',
-      updatedAt: '2026-11-23T10:00:00.000Z',
-      ...overrides,
-    });
+    const makeCandidate = (overrides: Partial<DatingProfile>): DatingProfile => {
+      const uid = overrides.uid || 'cand_1';
+      return {
+        uid,
+        talk2tmId: 'TM-CAND-0001',
+        displayName: 'Bruno',
+        age: 28,
+        gender: 'man',
+        seeking: 'women',
+        countryCode: 'AO',
+        city: 'Luanda',
+        cityKey: normalizeCityKey('Luanda'),
+        bio: 'Engenheiro civil e leitor.',
+        intent: 'meet_people',
+        adultConfirmed: true,
+        termsAcceptedAt: '2026-11-23T10:00:00.000Z',
+        termsVersion: '2026-11',
+        discoverable: true,
+        paused: false,
+        suspended: false,
+        photoUrl: `https://cdn.talk2tm.test/${uid}.webp`,
+        photoStatus: 'approved',
+        createdAt: '2026-11-23T10:00:00.000Z',
+        updatedAt: '2026-11-23T10:00:00.000Z',
+        ...overrides,
+      };
+    };
 
     const filters = validateDatingFilters({ minAge: 35, maxAge: 22, seeking: 'men', countryCode: 'AO', city: 'Luanda' });
     assert(filters.minAge === 35 && filters.maxAge === 35, 'maxAge deve ser ajustado para >= minAge');
@@ -2480,12 +2491,12 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'Foto com estado none não deve renderizar imagem'
     );
     assert(
-      shouldDisplayCandidatePhoto({
+      !shouldDisplayCandidatePhoto({
         ...baseCandidate,
         photoUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/avatar.webp',
         photoStatus: 'pending',
       }),
-      'Foto legada ainda em pending com HTTPS válido deve ser exibida no modelo publish-first'
+      'Foto em estado pending nunca pode aparecer no Discover público antes da aprovação'
     );
     assert(
       !shouldDisplayCandidatePhoto({
@@ -4107,7 +4118,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     assert(uploadedPaths.length === 2, 'Dois uploads devem ocorrer');
     assert(uploadedPaths[0] === `datingPhotos/${uid}/avatar.webp` && uploadedPaths[1] === uploadedPaths[0], 'Reenvio deve sobrescrever o caminho determinístico único sem duplicar');
-    assert(second.photoUrl === 'https://cdn.example/avatar.webp?v=2' && second.photoStatus === 'approved', 'Última foto confirmada deve publicar imediatamente com status approved');
+    assert(second.photoUrl === 'https://cdn.example/avatar.webp?v=2' && second.photoStatus === 'pending', 'Última foto confirmada deve guardar photoStatus=pending para moderação antes de aparecer no Discover');
     assert(patchUpdates.length === 2, 'Firestore deve ser atualizado apenas com metadados da foto confirmada');
   });
 
@@ -4392,7 +4403,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         isOnline: () => true,
       },
     });
-    assert(retried.photoUrl === `https://cdn.example/${uidA}/avatar.webp` && retried.photoStatus === 'approved', 'Retry pós-reload deve atualizar e publicar o perfil com sucesso');
+    assert(retried.photoUrl === `https://cdn.example/${uidA}/avatar.webp` && retried.photoStatus === 'pending', 'Retry pós-reload deve atualizar o perfil em photoStatus=pending para moderação');
     await clearPendingPhotoUpload(uidA);
     assert((await getPendingPhotoUpload(uidA)) === null, 'Fila pendente deve ser limpa após confirmação');
 
@@ -4846,8 +4857,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         isOnline: () => true,
       },
     });
-    assert(withPhoto.photoStatus === 'approved' && withPhoto.photoBlurDataUrl === sampleBlur, 'Upload deve guardar photoStatus=approved e photoBlurDataUrl <= 700 bytes');
-    assert(getOwnCachedPhotoUrl(uid) === `https://cdn.example/${uid}/avatar.webp`, 'getOwnCachedPhotoUrl deve devolver foto HTTPS do próprio perfil');
+    assert(withPhoto.photoStatus === 'pending' && withPhoto.photoBlurDataUrl === sampleBlur, 'Upload deve guardar photoStatus=pending e photoBlurDataUrl <= 700 bytes');
+    assert(getOwnCachedPhotoUrl(uid) === `https://cdn.example/${uid}/avatar.webp`, 'getOwnCachedPhotoUrl deve devolver pré-visualização privada HTTPS do próprio dono mesmo em pending');
+    assert(getOwnApprovedPhotoUrl(uid) === undefined, 'getOwnApprovedPhotoUrl não deve expor foto ainda em pending');
 
     const afterTextEdit = await upsertOwnDatingProfileWithSyncMeta(
       uid,
@@ -5599,9 +5611,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     assert(
       panelSrc.includes('shouldDisplayCandidatePhoto') &&
-        panelSrc.includes('ttm-discover-card-initials') &&
+        !panelSrc.includes('ttm-discover-card-initials') &&
+        panelSrc.includes('directorySectionEl') &&
         domSrc.includes('is-neutral-monogram'),
-      'Cartão e Gaveta Universal nunca devem expor fotos não aprovadas e devem renderizar iniciais/monograma neutro por predefinição'
+      'Mosaico principal do Discover nunca deve exibir iniciais/fotos não aprovadas, separando o directório público com monograma neutro'
     );
 
     const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
@@ -6084,11 +6097,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
     });
     assert(
-      ordered.length === 3 &&
+      ordered.length === 2 &&
         ordered[0].uid === 'photo_best' &&
-        ordered[1].uid === 'photo_weak' &&
-        ordered[2].uid === 'no_photo_new',
-      'filterAndLimitDiscoveryCandidates deve ordenar primeiro foto + maior compatibilidade, deixando sem foto por último'
+        ordered[1].uid === 'photo_weak',
+      'filterAndLimitDiscoveryCandidates deve excluir perfis sem foto aprovada e ordenar por compatibilidade'
     );
 
     // Verifica arranque direto em Descobrir -> Encontros para Hub, preservando contas legadas e ?u=@username
@@ -6163,11 +6175,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
     });
     assert(
-      fallbackQueue.length === 3 &&
+      fallbackQueue.length === 2 &&
         fallbackQueue[0].uid === 'fallback_country_photo' &&
-        fallbackQueue[1].uid === 'fallback_global_photo' &&
-        fallbackQueue[2].uid === 'fallback_global_text',
-      'Mesmo sem correspondência exata ou sem perfil próprio, rankDiscoveryCandidatesWithFallback deve sugerir primeiro país/próximo com foto e depois público disponível na plataforma'
+        fallbackQueue[1].uid === 'fallback_global_photo',
+      'Mesmo sem correspondência exata ou sem perfil próprio, rankDiscoveryCandidatesWithFallback deve sugerir apenas perfis elegíveis com foto aprovada ordenados por proximidade'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
@@ -6233,12 +6244,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       getDiscoveryRecycleTier('cand_fresh', recycleViewer, { allowRecycleEvaluated: true }) === 0 &&
         getDiscoveryRecycleTier('cand_pass_old_a', recycleViewer, { allowRecycleEvaluated: true }) === 1 &&
-        getDiscoveryRecycleTier('cand_pass_today', recycleViewer, { allowRecycleEvaluated: true }) === 2 &&
+        getDiscoveryRecycleTier('cand_pass_today', recycleViewer, { allowRecycleEvaluated: true }) === null &&
         getDiscoveryRecycleTier('cand_like_old', recycleViewer, { allowRecycleEvaluated: true }) === 3 &&
         getDiscoveryRecycleTier('cand_like_today', recycleViewer, { allowRecycleEvaluated: true }) === null &&
         getDiscoveryRecycleTier('cand_blocked_eval', recycleViewer, { allowRecycleEvaluated: true }) === null &&
         getDiscoveryRecycleTier('cand_matched_old', recycleViewer, { allowRecycleEvaluated: true }) === null,
-      'getDiscoveryRecycleTier deve classificar inéditos, pass/seen e like antigo e excluir bloqueados, matches e likes do dia'
+      'getDiscoveryRecycleTier deve classificar inéditos, pass/seen antigos e like antigo e excluir bloqueados, matches, passes de hoje e likes do dia'
     );
 
     const recycledQueue = rankDiscoveryCandidatesWithFallback({
@@ -6259,8 +6270,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     });
     assert(
       recycledQueue.map((c) => c.uid).join(',') ===
-        'cand_fresh,cand_pass_old_a,cand_pass_old_b,cand_pass_today,cand_like_old',
-      `Fila reciclada deve priorizar inédito, depois pass/seen antigos (mais antigo primeiro), pass de hoje e like antigo sem match (atual: ${recycledQueue.map((c) => c.uid).join(',')})`
+        'cand_fresh,cand_pass_old_a,cand_pass_old_b,cand_like_old',
+      `Fila reciclada deve priorizar inédito, depois pass/seen antigos e like antigo sem repetir passes de hoje (atual: ${recycledQueue.map((c) => c.uid).join(',')})`
     );
     assert(
       panelSrc.includes('if (this.inFlightLoadPromise && this.inFlightLoadUid === targetUid)'),
@@ -6479,6 +6490,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       discoverable: true,
       paused: false,
       suspended: false,
+      photoStatus: 'approved',
       createdAt: '2026-12-01T10:00:00.000Z',
       updatedAt: '2026-12-10T10:00:00.000Z',
       ...overrides,
@@ -6501,7 +6513,16 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       city: 'Luanda',
     };
 
-    const exactNoPhoto = makeProfile('exact_match_no_photo', {
+    const exactApprovedMatch = makeProfile('exact_match_photo', {
+      age: 25,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      photoUrl: 'https://cdn.talk2tm.test/exact.webp',
+    });
+    const ineligibleNoPhoto = makeProfile('excluded_no_photo', {
       age: 25,
       gender: 'woman',
       seeking: 'men',
@@ -6544,7 +6565,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       countryCode: 'BR',
       city: 'Recife',
       cityKey: 'recife',
-      photoUrl: null,
+      photoUrl: 'https://cdn.talk2tm.test/fb_far.webp',
     });
     const ineligiblePaused = makeProfile('excluded_paused', { paused: true });
     const ineligibleHidden = makeProfile('excluded_hidden', { discoverable: false });
@@ -6555,7 +6576,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     });
 
     assert(
-      doesCandidateMatchActiveFilters(exactNoPhoto, viewerProfile.gender, strictFilters) === true &&
+      doesCandidateMatchActiveFilters(exactApprovedMatch, viewerProfile.gender, strictFilters) === true &&
         doesCandidateMatchActiveFilters(fallbackCloseCityAge, viewerProfile.gender, strictFilters) === false &&
         doesCandidateMatchActiveFilters(fallbackSameCountry, viewerProfile.gender, strictFilters) === false &&
         doesCandidateMatchActiveFilters(fallbackGlobalGenderMatch, viewerProfile.gender, strictFilters) === false,
@@ -6570,11 +6591,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         ineligibleSuspended,
         ineligibleUnderage,
         ineligibleBlocked,
+        ineligibleNoPhoto,
         fallbackFarGlobal,
         fallbackGlobalGenderMatch,
         fallbackSameCountry,
         fallbackCloseCityAge,
-        exactNoPhoto,
+        exactApprovedMatch,
       ],
       viewer: {
         uid: viewerProfile.uid,
@@ -6589,12 +6611,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     });
     assert(
       mixedRanked.map((c) => c.uid).join(',') ===
-        'exact_match_no_photo,fb_close_city_age,fb_same_country,fb_global_gender,fb_far_global',
-      `Priority 1 exato deve vir sempre em 1.º (mesmo sem foto), seguido pelo fallback ordenado do mais próximo ao mais distante (recebido: ${mixedRanked.map((c) => c.uid).join(',')})`
+        'exact_match_photo,fb_close_city_age,fb_same_country,fb_global_gender,fb_far_global',
+      `Priority 1 exato com foto aprovada deve vir em 1.º (sem foto excluído), seguido pelo fallback ordenado do mais próximo ao mais distante (recebido: ${mixedRanked.map((c) => c.uid).join(',')})`
     );
 
     // Garante que mesmo em perfis reciclados (tier > 0), exatos vencem fallback
-    const recycledExact = makeProfile('recycled_exact', { photoUrl: null });
+    const recycledExact = makeProfile('recycled_exact', {
+      photoUrl: 'https://cdn.talk2tm.test/re.webp',
+    });
     const recycledFallback = makeProfile('recycled_fallback', {
       countryCode: 'BR',
       city: 'Rio',
@@ -7399,10 +7423,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !panelSrc.includes('getPublicPeopleSlot') &&
         panelSrc.includes('UnifiedDiscoveryItem') &&
         panelSrc.includes('rebuildUnifiedDiscovery') &&
-        panelSrc.includes('ttm-discover-status-dot') &&
-        panelSrc.includes('ttm-discover-card-initials') &&
+        !panelSrc.includes('ttm-discover-status-dot') &&
+        !panelSrc.includes('ttm-discover-card-initials') &&
+        panelSrc.includes('directorySectionEl') &&
+        panelSrc.includes('recentActivityLabel') &&
         pt['dating.quotaShort'] === '{used}/{limit} curtidas hoje',
-      'DatingPanel e locale pt devem manter apenas Descobrir com fonte única, contador exato X/5 curtidas hoje e cartões minimalistas (foto/iniciais, nome+idade, online)'
+      'DatingPanel e locale pt devem manter mosaico curado (sem bolinha online fabricada nem cartão de iniciais), separar directório público e exibir X/5 curtidas hoje'
     );
 
     assert(
@@ -7943,6 +7969,234 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       if (origFetch === undefined) delete (globalThis as Record<string, unknown>).fetch;
       else (globalThis as Record<string, unknown>).fetch = origFetch;
       await setAppLocale('pt');
+    }
+  });
+
+  // 128. Curadoria Discover: moderação pending/approved, filtro não-humano seguro, qualidade de imagem, dedup URL e timestamps reais
+  await checkAsync('Curadoria Discover: pending preview privado, >=160px sem punir foto escura/mono, dedup HTTPS, bio padrão e atividade real', async () => {
+    clearDatingMemoryFallbackForTests();
+    clearDatingRuntimeStateForTests();
+    clearPrivacyMemoryForTests();
+
+    const makeCurationProfile = (uid: string, overrides: Record<string, unknown> = {}): DatingProfile & Record<string, unknown> => ({
+      uid,
+      talk2tmId: `TM-${uid.slice(0, 4).toUpperCase().padEnd(4, 'X')}-1111`,
+      displayName: 'Sofia',
+      age: 26,
+      gender: 'woman',
+      seeking: 'all',
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      bio: 'Adoro fotografia urbana e jazz.',
+      intent: 'serious',
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-12-01T10:00:00.000Z',
+      termsVersion: '2026-11',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      photoUrl: `https://cdn.talk2tm.test/${uid}.webp`,
+      photoStatus: 'approved',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-20T10:00:00.000Z',
+      ...overrides,
+    });
+
+    // 1. Upload entra em pending: preview privado do dono funciona, Discover público & publicDirectory ficam protegidos
+    saveLocalDatingProfile(
+      makeCurationProfile('uid_owner_pending', {
+        photoUrl: 'https://cdn.talk2tm.test/pending_photo.webp',
+        photoStatus: 'pending',
+      })
+    );
+    assert(
+      getOwnCachedPhotoUrl('uid_owner_pending') === 'https://cdn.talk2tm.test/pending_photo.webp' &&
+        getOwnApprovedPhotoUrl('uid_owner_pending') === undefined,
+      'Dono deve manter pré-visualização privada da própria foto pending enquanto getOwnApprovedPhotoUrl permanece undefined'
+    );
+    const pendingPayload = buildPublicDirectoryEntryPayload({
+      uid: 'uid_owner_pending',
+      talk2tmId: 'TM-PEND-1111',
+      displayName: 'Beatriz',
+      username: 'beatriz_ao',
+      photoUrl: getOwnApprovedPhotoUrl('uid_owner_pending') || null,
+      privacy: {
+        uid: 'uid_owner_pending',
+        visibility: 'public',
+        showUsername: true,
+        showPhoto: true,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      },
+      nowIso: '2026-12-20T10:00:00.000Z',
+    });
+    assert(pendingPayload !== null && pendingPayload.photoUrl === null, 'buildPublicDirectoryEntryPayload deve omitir photoUrl enquanto não estiver approved');
+
+    // 2. Excluir contas técnicas/comerciais/teste por flags, nunca por substrings humanas ("test", "admin", "shop")
+    assert(
+      isConfirmedNonHumanAccount(makeCurationProfile('uid_svc', { isServiceAccount: true })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_tst', { isTestAccount: true })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_biz', { isCommercialAccount: true })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_bot', { isBot: true })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_brand', { accountType: 'brand' })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_role', { role: 'system' })) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_admin_legacy')) &&
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_truman_852456')),
+      'isConfirmedNonHumanAccount deve excluir contas técnicas/comerciais/bots/legadas por flags/tipo'
+    );
+    assert(
+      !isConfirmedNonHumanAccount(makeCurationProfile('uid_human_esteban', { displayName: 'Esteban', username: 'test_humano' })) &&
+        !isConfirmedNonHumanAccount(makeCurationProfile('uid_human_adriano', { displayName: 'Adriano', username: 'admin_silva' })) &&
+        !isConfirmedNonHumanAccount(makeCurationProfile('uid_human_sophia', { displayName: 'Shopia', username: 'shopia_mendes' })),
+      'Contas humanas reais com "test", "admin" ou "shop" no nome/username NUNCA devem ser banidas'
+    );
+
+    // 3. Deduplicação por URL HTTPS normalizada (query/hash ignorados), mantendo o melhor candidato
+    const viewerCur = {
+      uid: 'viewer_curation',
+      gender: 'man' as const,
+      age: 28,
+      countryCode: 'AO',
+      cityKey: 'luanda',
+      intent: 'serious' as const,
+    };
+    const sharedPhotoHigh = makeCurationProfile('cand_dup_best', {
+      photoUrl: 'https://cdn.talk2tm.test/photos/shared.webp?token=v1#top',
+      intent: 'serious',
+      age: 28,
+    });
+    const sharedPhotoLow = makeCurationProfile('cand_dup_worse', {
+      photoUrl: 'https://cdn.talk2tm.test/photos/shared.webp?token=v2',
+      intent: 'chat',
+      countryCode: 'PT',
+      city: 'Lisboa',
+      cityKey: 'lisboa',
+    });
+    const humanNamedAdmin = makeCurationProfile('cand_human_admin_name', {
+      displayName: 'Adriano',
+      photoUrl: 'https://cdn.talk2tm.test/photos/adriano.webp',
+    });
+    const botFlagged = makeCurationProfile('cand_flagged_bot', {
+      isBot: true,
+      photoUrl: 'https://cdn.talk2tm.test/photos/bot.webp',
+    });
+
+    assert(
+      normalizeCandidatePhotoUrl('https://cdn.talk2tm.test/photos/shared.webp?token=v1#top') ===
+        normalizeCandidatePhotoUrl('https://cdn.talk2tm.test/photos/shared.webp?token=v2'),
+      'normalizeCandidatePhotoUrl deve normalizar mesma URL HTTPS ignorando query e fragmento'
+    );
+    const curatedRanked = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [sharedPhotoLow, sharedPhotoHigh, humanNamedAdmin, botFlagged],
+      viewer: viewerCur,
+      filters: { minAge: 18, maxAge: 99, seeking: 'all', countryCode: 'AO', city: 'Luanda' },
+      remainingToday: RATE_LIMITS.DAILY_LIKES_MAX,
+    });
+    assert(
+      curatedRanked.map((c) => c.uid).includes('cand_dup_best') &&
+        !curatedRanked.map((c) => c.uid).includes('cand_dup_worse') &&
+        curatedRanked.map((c) => c.uid).includes('cand_human_admin_name') &&
+        !curatedRanked.map((c) => c.uid).includes('cand_flagged_bot'),
+      'rankDiscoveryCandidatesWithFallback deve deduplicar fotos idênticas, excluir bot por flag e preservar humano com substring admin'
+    );
+
+    // 4. Bio padrão placeholder não conta como bio escrita e atividade futura é rejeitada
+    assert(
+      isPlaceholderDatingBio(t('dating.defaultBio')) === true &&
+        sanitizeVisibleDatingBio(t('dating.defaultBio')) === '' &&
+        sanitizeVisibleDatingBio('Gosto de teatro e caminhadas.') === 'Gosto de teatro e caminhadas.',
+      'Placeholder dating.defaultBio não deve aparecer como bio pessoal escrita'
+    );
+    const nowRef = Date.now();
+    const futureActivity = computeDatingRecentActivity(
+      { updatedAt: new Date(nowRef + 10 * 60_000).toISOString(), createdAt: '' },
+      nowRef
+    );
+    const validRecentActivity = computeDatingRecentActivity(
+      { updatedAt: new Date(nowRef - 15 * 60_000).toISOString(), createdAt: '' },
+      nowRef
+    );
+    assert(
+      futureActivity.kind === 'unknown' &&
+        !futureActivity.isRecent &&
+        validRecentActivity.isRecent === true &&
+        validRecentActivity.kind === 'recent',
+      'computeDatingRecentActivity deve rejeitar timestamps futuros e aceitar atividade recente real'
+    );
+    assert(RATE_LIMITS.DAILY_LIKES_MAX === 5, 'Limite diário de 5 curtidas deve permanecer preservado');
+
+    // 5. Qualidade de imagem: rejeita < 160px, aceita retrato escuro, monocromático e proporção 16:9
+    const prevImgGlobals = {
+      createImageBitmap: (globalThis as any).createImageBitmap,
+      document: (globalThis as any).document,
+      FileReader: (globalThis as any).FileReader,
+    };
+    let simW = 120;
+    let simH = 120;
+    let simPixels = new Uint8ClampedArray([120, 80, 200, 255, 220, 180, 140, 255]);
+    try {
+      const makePngFile = (w: number, h: number): File => {
+        const bytes = new Uint8Array(32);
+        bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+        bytes[18] = (w >> 8) & 0xff; bytes[19] = w & 0xff;
+        bytes[22] = (h >> 8) & 0xff; bytes[23] = h & 0xff;
+        return {
+          type: 'image/png',
+          size: 8192,
+          slice: () => ({ arrayBuffer: async () => bytes.buffer }),
+        } as unknown as File;
+      };
+
+      (globalThis as any).FileReader = undefined;
+      (globalThis as any).createImageBitmap = async () => ({
+        width: simW,
+        height: simH,
+        close: () => {},
+      });
+      (globalThis as any).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            clearRect: () => {},
+            drawImage: () => {},
+            getImageData: () => ({ data: simPixels }),
+          }),
+          toDataURL: () => 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+          toBlob: (cb: (b: Blob | null) => void) => {
+            cb(new Blob([new Uint8Array(8192)], { type: 'image/webp' }));
+          },
+        }),
+      };
+
+      let tooSmallErr = false;
+      try {
+        await compressImageToDatingWebP(makePngFile(120, 120));
+      } catch (err) {
+        tooSmallErr = err instanceof DatingPhotoError && err.code === 'PHOTO_DIMENSIONS_TOO_SMALL';
+      }
+      assert(
+        DATING_PHOTO_MIN_INPUT_DIMENSION === 160 && tooSmallErr,
+        'Fotos abaixo de 160px devem ser rejeitadas com PHOTO_DIMENSIONS_TOO_SMALL'
+      );
+
+      // Retrato escuro (não preto absoluto) em 16:9 passa normalmente
+      simW = 960;
+      simH = 540;
+      simPixels = new Uint8ClampedArray([24, 18, 22, 255, 32, 26, 30, 255]);
+      const darkRes = await compressImageToDatingWebP(makePngFile(960, 540));
+      assert(darkRes.byteSize > 0, 'Retrato escuro em proporção 16:9 deve ser aceite sem penalização');
+
+      // Foto monocromática/preto-e-branco passa normalmente
+      simW = 640;
+      simH = 800;
+      simPixels = new Uint8ClampedArray([115, 115, 115, 255, 210, 210, 210, 255]);
+      const monoRes = await compressImageToDatingWebP(makePngFile(640, 800));
+      assert(monoRes.byteSize > 0, 'Fotografia monocromática/P&B deve ser aceite sem penalização');
+    } finally {
+      (globalThis as any).createImageBitmap = prevImgGlobals.createImageBitmap;
+      (globalThis as any).document = prevImgGlobals.document;
+      (globalThis as any).FileReader = prevImgGlobals.FileReader;
     }
   });
 

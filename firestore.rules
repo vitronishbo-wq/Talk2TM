@@ -657,16 +657,50 @@ service cloud.firestore {
                      isCallerActive() &&
                      resource.data.active == true &&
                      resource.data.visibility == 'public';
-      allow create, update: if isUser(uid) &&
-                               isValidId(uid) &&
-                               !isProtectedLegacyUid(uid) &&
-                               isCallerActive() &&
-                               isValidPublicDirectoryData(request.resource.data, uid) &&
-                               isValidActiveProfileForUser(
-                                 request.resource.data.talk2tmId,
-                                 uid,
-                                 request.resource.data.displayName
-                               );
+      allow create: if isUser(uid) &&
+                       isValidId(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       isCallerActive() &&
+                       isValidPublicDirectoryData(request.resource.data, uid) &&
+                       isValidActiveProfileForUser(
+                         request.resource.data.talk2tmId,
+                         uid,
+                         request.resource.data.displayName
+                       );
+      allow update: if (
+                       isUser(uid) &&
+                       isValidId(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       isCallerActive() &&
+                       isValidPublicDirectoryData(request.resource.data, uid) &&
+                       isValidActiveProfileForUser(
+                         request.resource.data.talk2tmId,
+                         uid,
+                         request.resource.data.displayName
+                       )
+                     ) ||
+                     (
+                       isAdmin() &&
+                       isValidId(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       resource != null &&
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.talk2tmId == resource.data.talk2tmId &&
+                       request.resource.data.updatedAt is string &&
+                       request.resource.data.updatedAt.size() >= 1 &&
+                       request.resource.data.updatedAt.size() <= 64 &&
+                       (
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'photoUrl', 'updatedAt']) &&
+                           request.resource.data.active == false &&
+                           request.resource.data.photoUrl == null
+                         ) ||
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoUrl', 'updatedAt']) &&
+                           request.resource.data.photoUrl == null
+                         )
+                       )
+                     );
       allow delete: if isUser(uid) &&
                        isValidId(uid) &&
                        !isProtectedLegacyUid(uid);

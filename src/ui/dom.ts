@@ -49,6 +49,7 @@ import {
   getDatingMatchPartner,
   getOwnCachedPhotoUrl,
   getUnseenDatingMatches,
+  sanitizeVisibleDatingBio,
 } from '../dating';
 import {
   buildWhatsAppReferralShareUrl,
@@ -2990,7 +2991,7 @@ export class ChatUI {
           intent: item.intent,
           bio: item.bio,
           publicNote: item.publicNote,
-          isOnline: item.isOnline,
+          recentActivityLabel: item.recentActivityLabel || null,
           source: item.source,
           datingLoaded: Boolean(item.datingCandidate),
           publicLoaded: Boolean(item.directoryEntry),
@@ -4903,7 +4904,7 @@ export class ChatUI {
           acc.displayName,
           acc.uid,
           'sm',
-          this.resolveAccountAvatarPhoto(acc.uid)
+          this.resolveAccountAvatarPhoto(acc.uid, true)
         )
       );
 
@@ -5084,13 +5085,17 @@ export class ChatUI {
     return this.resolveAccountAvatarPhoto(uid);
   }
 
-  private resolveAccountAvatarPhoto(uid: string): string | undefined {
+  private resolveAccountAvatarPhoto(uid: string, allowDeviceAccountPreview = false): string | undefined {
     const cleanUid = (uid || '').trim();
     if (!cleanUid) return undefined;
-    if (this.selfPhotoOverrideByUid.has(cleanUid)) {
+    const isSelf = Boolean(this.currentSession?.userId && cleanUid === this.currentSession.userId);
+    if (isSelf && this.selfPhotoOverrideByUid.has(cleanUid)) {
       return this.selfPhotoOverrideByUid.get(cleanUid) || undefined;
     }
-    return getOwnCachedPhotoUrl(cleanUid) || getCachedCandidatePhotoUrl(cleanUid);
+    if (isSelf || allowDeviceAccountPreview) {
+      return getOwnCachedPhotoUrl(cleanUid) || getCachedCandidatePhotoUrl(cleanUid);
+    }
+    return getCachedCandidatePhotoUrl(cleanUid);
   }
 
   public refreshAccountAvatars(uid?: string, photoUrl?: string | null): void {
@@ -6639,16 +6644,12 @@ export class ChatUI {
         ? `${target.displayName}, ${target.age}`
         : target.displayName;
 
-    if (typeof target.isOnline === 'boolean') {
+    if (target.recentActivityLabel) {
       this.publicProfileStatusEl.innerHTML = '';
-      const dot = document.createElement('span');
-      dot.className = `ttm-discover-status-dot ${target.isOnline ? 'is-online' : 'is-offline'}`;
-      dot.setAttribute('aria-hidden', 'true');
       const txt = document.createElement('span');
-      txt.textContent = target.isOnline ? t('chat.netState.online') : t('chat.netState.offline');
-      this.publicProfileStatusEl.appendChild(dot);
+      txt.textContent = target.recentActivityLabel;
       this.publicProfileStatusEl.appendChild(txt);
-      this.publicProfileStatusEl.classList.toggle('is-online', target.isOnline);
+      this.publicProfileStatusEl.classList.remove('is-online');
       this.publicProfileStatusEl.style.display = 'inline-flex';
     } else {
       this.publicProfileStatusEl.innerHTML = '';
@@ -6699,16 +6700,17 @@ export class ChatUI {
       this.publicProfileMetaEl.style.display = 'none';
     }
 
-    if (target.bio) {
+    const cleanBio = sanitizeVisibleDatingBio(target.bio);
+    if (cleanBio) {
       this.publicProfileBioLabelEl.textContent = t('explore.bioLabel');
-      this.publicProfileBioEl.textContent = target.bio;
+      this.publicProfileBioEl.textContent = cleanBio;
       this.publicProfileBioWrapEl.style.display = 'flex';
     } else {
       this.publicProfileBioEl.textContent = '';
       this.publicProfileBioWrapEl.style.display = 'none';
     }
 
-    if (target.publicNote && target.publicNote !== target.bio) {
+    if (target.publicNote && target.publicNote !== cleanBio) {
       this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
       this.publicProfileNoteEl.textContent = target.publicNote;
       this.publicProfileNoteWrapEl.style.display = 'flex';

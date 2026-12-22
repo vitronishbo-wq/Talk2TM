@@ -52,6 +52,7 @@ import {
   OperationType,
 } from './firebase/firestore';
 import { buildUidConversationId } from './conversation';
+import { isProtectedLegacyUid } from './identity';
 import { sanitizeName } from './utils/sanitize';
 import { normalizeSearchText, PHONE_COUNTRIES } from './utils/phone';
 import { t } from './i18n';
@@ -177,6 +178,20 @@ export function getCachedCandidatePhotoUrl(uid?: string | null): string | undefi
   return url && url.startsWith('https://') ? url : undefined;
 }
 
+export function normalizeCandidatePhotoUrl(url?: string | null): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.host) return null;
+    if (!parsed.pathname || parsed.pathname === '/') return null;
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
 export function getOwnCachedPhotoUrl(uid?: string | null): string | undefined {
   const cleanUid = (uid || '').trim();
   if (!cleanUid) return undefined;
@@ -194,6 +209,90 @@ export function getOwnCachedPhotoUrl(uid?: string | null): string | undefined {
     return profile.photoBlurDataUrl;
   }
   return undefined;
+}
+
+export function getOwnApprovedPhotoUrl(uid?: string | null): string | undefined {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return undefined;
+  const profile = loadSavedDatingProfile(cleanUid);
+  if (!profile || profile.photoStatus !== 'approved') {
+    return undefined;
+  }
+  if (typeof profile.photoUrl === 'string' && normalizeCandidatePhotoUrl(profile.photoUrl)) {
+    return profile.photoUrl.trim();
+  }
+  return undefined;
+}
+
+const NON_HUMAN_ACCOUNT_TYPES = new Set([
+  'service',
+  'system',
+  'admin',
+  'bot',
+  'test',
+  'commercial',
+  'business',
+  'brand',
+  'official',
+  'event',
+]);
+
+const NON_HUMAN_ROLES = new Set(['admin', 'superadmin', 'system', 'bot', 'service']);
+
+export function isConfirmedNonHumanAccount(
+  candidate?: (Partial<DatingProfile> & Record<string, unknown>) | null
+): boolean {
+  if (!candidate || typeof candidate !== 'object') return true;
+  const uid = typeof candidate.uid === 'string' ? candidate.uid.trim() : '';
+  if (!uid || isProtectedLegacyUid(uid) || uid === 'uid_admin_legacy') {
+    return true;
+  }
+  const talk2tmId = typeof candidate.talk2tmId === 'string' ? candidate.talk2tmId.trim() : '';
+  const displayName = typeof candidate.displayName === 'string' ? candidate.displayName.trim() : '';
+  if (!talk2tmId || !displayName) {
+    return true;
+  }
+  if (candidate.suspended === true) return true;
+  if (candidate.active === false) return true;
+  if (candidate.accountStatus === 'deleting') return true;
+  if (candidate.requiresGoogleLink === true || candidate.isLegacyAccount === true) return true;
+  if (
+    candidate.isServiceAccount === true ||
+    candidate.isTestAccount === true ||
+    candidate.isCommercialAccount === true ||
+    candidate.isBot === true
+  ) {
+    return true;
+  }
+  const accountType =
+    typeof candidate.accountType === 'string' ? candidate.accountType.trim().toLowerCase() : '';
+  if (accountType && NON_HUMAN_ACCOUNT_TYPES.has(accountType)) {
+    return true;
+  }
+  const role = typeof candidate.role === 'string' ? candidate.role.trim().toLowerCase() : '';
+  if (role && NON_HUMAN_ROLES.has(role)) {
+    return true;
+  }
+  return false;
+}
+
+const DEFAULT_DATING_PLACEHOLDER_BIOS = new Set([
+  'disponivel para conversar.',
+  'open to connect.',
+  'disponible para conversar.',
+  'disponible pour echanger.',
+]);
+
+export function isPlaceholderDatingBio(bio?: string | null): boolean {
+  const clean = sanitizeDatingBio(bio || '');
+  if (!clean) return true;
+  return DEFAULT_DATING_PLACEHOLDER_BIOS.has(normalizeSearchText(clean));
+}
+
+export function sanitizeVisibleDatingBio(bio?: string | null): string {
+  const clean = sanitizeDatingBio(bio || '');
+  if (!clean || isPlaceholderDatingBio(clean)) return '';
+  return clean;
 }
 
 export function getLocalDayKey(date: Date = new Date()): string {
@@ -405,10 +504,19 @@ export function doesProfileMatchFilters(
   filters: DatingDiscoveryFilters
 ): boolean {
   if (!candidate || !candidate.uid || candidate.uid === viewer.uid) return false;
-  if (!candidate.discoverable || candidate.paused || candidate.suspended) return false;
-  if (!candidate.adultConfirmed || !Number.isInteger(candidate.age) || candidate.age < DATING_MIN_AGE) {
+  if (isConfirmedNonHumanAccount(candidate as unknown as DatingProfile & Record<string, unknown>)) {
     return false;
   }
+  if (!candidate.discoverable || candidate.paused || candidate.suspended) return false;
+  if (
+    !candidate.adultConfirmed ||
+    !Number.isInteger(candidate.age) ||
+    candidate.age < DATING_MIN_AGE ||
+    candidate.age > DATING_MAX_AGE
+  ) {
+    return false;
+  }
+  if (!shouldDisplayCandidatePhoto(candidate)) return false;
   if (viewer.blockedUids?.has(candidate.uid)) return false;
   if (viewer.evaluatedUids?.has(candidate.uid)) return false;
 
@@ -459,7 +567,7 @@ export function getDiscoveryRecycleTier(
   if (rec) {
     const today = viewer.dayKey || getLocalDayKey();
     if (rec.decision === 'pass' || rec.decision === 'seen') {
-      return rec.dayKey !== today ? 1 : 2;
+      return rec.dayKey !== today ? 1 : null;
     }
     if (rec.decision === 'like') {
       return rec.dayKey !== today ? 3 : null;
@@ -483,10 +591,19 @@ export function isDiscoveryCandidateCollectible(
   options?: { allowRecycleEvaluated?: boolean }
 ): boolean {
   if (!candidate || !candidate.uid || candidate.uid === viewer.uid) return false;
-  if (!candidate.discoverable || candidate.paused || candidate.suspended) return false;
-  if (!candidate.adultConfirmed || !Number.isInteger(candidate.age) || candidate.age < DATING_MIN_AGE) {
+  if (isConfirmedNonHumanAccount(candidate as unknown as DatingProfile & Record<string, unknown>)) {
     return false;
   }
+  if (!candidate.discoverable || candidate.paused || candidate.suspended) return false;
+  if (
+    !candidate.adultConfirmed ||
+    !Number.isInteger(candidate.age) ||
+    candidate.age < DATING_MIN_AGE ||
+    candidate.age > DATING_MAX_AGE
+  ) {
+    return false;
+  }
+  if (!shouldDisplayCandidatePhoto(candidate)) return false;
   return getDiscoveryRecycleTier(candidate.uid, viewer, options) !== null;
 }
 
@@ -596,7 +713,7 @@ export function scoreDiscoveryCandidate(
   const ageDiff = Math.abs((candidate.age || targetAge) - targetAge);
   score += Math.max(0, 100 - ageDiff * 2);
 
-  if ((candidate.bio || '').trim().length >= 20) {
+  if (sanitizeVisibleDatingBio(candidate.bio).length >= 20) {
     score += 30;
   }
 
@@ -696,7 +813,21 @@ export function filterAndLimitDiscoveryCandidates(params: {
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 
-  return eligible.slice(0, limitCount);
+  const deduped: DatingProfile[] = [];
+  const seenPhotoUrls = new Set<string>();
+  for (const candidate of eligible) {
+    const normalizedPhotoUrl = normalizeCandidatePhotoUrl(candidate.photoUrl);
+    if (normalizedPhotoUrl && seenPhotoUrls.has(normalizedPhotoUrl)) {
+      continue;
+    }
+    if (normalizedPhotoUrl) {
+      seenPhotoUrls.add(normalizedPhotoUrl);
+    }
+    deduped.push(candidate);
+    if (deduped.length >= limitCount) break;
+  }
+
+  return deduped;
 }
 
 export function rankDiscoveryCandidatesWithFallback(params: {
@@ -771,7 +902,23 @@ export function rankDiscoveryCandidatesWithFallback(params: {
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 
-  return eligible.slice(0, limitCount);
+  const deduplicated: DatingProfile[] = [];
+  const seenPhotoKeys = new Set<string>();
+  for (const candidate of eligible) {
+    const normPhotoKey = normalizeCandidatePhotoUrl(candidate.photoUrl);
+    if (normPhotoKey && seenPhotoKeys.has(normPhotoKey)) {
+      continue;
+    }
+    if (normPhotoKey) {
+      seenPhotoKeys.add(normPhotoKey);
+    }
+    deduplicated.push(candidate);
+    if (deduplicated.length >= limitCount) {
+      break;
+    }
+  }
+
+  return deduplicated;
 }
 
 export function isActiveDatingProfile(profile: DatingProfile | null | undefined): boolean {
@@ -1073,10 +1220,11 @@ export function computeDatingRecentActivity(
 ): DatingRecentActivityInfo {
   const candidates = [profile.updatedAt, profile.photoUpdatedAt, profile.createdAt];
   let bestMs = Number.NaN;
+  const maxValidMs = nowMs + 60_000;
   for (const rawTs of candidates) {
     if (!rawTs || typeof rawTs !== 'string') continue;
     const parsed = Date.parse(rawTs);
-    if (Number.isFinite(parsed) && (Number.isNaN(bestMs) || parsed > bestMs)) {
+    if (Number.isFinite(parsed) && parsed <= maxValidMs && (Number.isNaN(bestMs) || parsed > bestMs)) {
       bestMs = parsed;
     }
   }
@@ -1166,8 +1314,8 @@ export function computeCandidateCompatibilityReason(params: {
     };
   }
 
-  const viewerInterests = extractBioInterestKeywords(viewerProfile?.bio);
-  const candidateInterests = extractBioInterestKeywords(candidate.bio);
+  const viewerInterests = extractBioInterestKeywords(sanitizeVisibleDatingBio(viewerProfile?.bio));
+  const candidateInterests = extractBioInterestKeywords(sanitizeVisibleDatingBio(candidate.bio));
   for (const [normKey, displayWord] of candidateInterests.entries()) {
     if (viewerInterests.has(normKey)) {
       return {
@@ -1574,18 +1722,15 @@ export async function upsertOwnDatingProfile(
 }
 
 /**
- * Modelo Publish-First, Moderate-by-Exception:
- * exibe fotografias HTTPS válidas que não tenham sido rejeitadas nem removidas
- * (inclui 'approved' e registos legados ainda marcados como 'pending').
+ * Curadoria estrita do mosaico principal Descobrir:
+ * exibe apenas fotografias HTTPS válidas explicitamente aprovadas (photoStatus === 'approved').
  */
 export function shouldDisplayCandidatePhoto(
   profile?: Pick<DatingProfile, 'photoUrl' | 'photoStatus'> | null
 ): boolean {
   return Boolean(
-    typeof profile?.photoUrl === 'string' &&
-      profile.photoUrl.startsWith('https://') &&
-      profile.photoStatus !== 'rejected' &&
-      profile.photoStatus !== 'none'
+    profile?.photoStatus === 'approved' &&
+      normalizeCandidatePhotoUrl(profile.photoUrl) !== null
   );
 }
 
@@ -1667,7 +1812,7 @@ export async function updateOwnDatingPhoto(params: {
       photoUrl,
       photoPath,
       photoBlurDataUrl: cleanBlur,
-      photoStatus: 'approved',
+      photoStatus: 'pending',
       photoUpdatedAt: nowIso,
       photoModerationNote: null,
       updatedAt: nowIso,
@@ -1680,7 +1825,7 @@ export async function updateOwnDatingPhoto(params: {
         photoUrl,
         photoPath,
         photoBlurDataUrl: cleanBlur,
-        photoStatus: 'approved',
+        photoStatus: 'pending',
         photoUpdatedAt: nowIso,
         photoModerationNote: null,
         updatedAt: nowIso,

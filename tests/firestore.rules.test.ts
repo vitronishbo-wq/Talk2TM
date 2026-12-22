@@ -2955,6 +2955,60 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
+      // 3b. Moderação admin em publicDirectory: limpa photoUrl e desactiva entrada em suspensão, bloqueando mutações não autorizadas
+      await assertSucceeds(
+        updateDoc(doc(pDbA, 'publicDirectory', pUidA), {
+          photoUrl: 'https://cdn.example/joao.webp',
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(pDbB, 'publicDirectory', pUidA), {
+          photoUrl: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          displayName: 'HackAdmin',
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          photoUrl: 'https://evil.example/a.webp',
+          updatedAt: nowIso,
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          photoUrl: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          active: false,
+          photoUrl: null,
+          updatedAt: nowIso,
+        })
+      );
+      const activeAfterAdminSuspend = await assertSucceeds(
+        getDocs(
+          query(
+            collection(pDbB, 'publicDirectory'),
+            where('active', '==', true),
+            where('visibility', '==', 'public'),
+            orderBy('updatedAt', 'desc'),
+            limit(10)
+          )
+        )
+      );
+      assert(
+        !activeAfterAdminSuspend.docs.some((d) => d.id === pUidA),
+        'Utilizador suspenso por admin não deve permanecer listável em publicDirectory'
+      );
+
       // 4. Hard Delete remove publicDirectory e exige accountStatus=='deleting' para userPrivacy
       await assertSucceeds(deleteDoc(doc(pDbA, 'publicDirectory', pUidA)));
       await assertFails(deleteDoc(doc(pDbA, 'userPrivacy', pUidA)));

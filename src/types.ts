@@ -573,6 +573,7 @@ export interface ExplorableProfileTarget {
   datingLoaded?: boolean;
   publicLoaded?: boolean;
   isOnline?: boolean;
+  recentActivityLabel?: string | null;
 }
 
 /**

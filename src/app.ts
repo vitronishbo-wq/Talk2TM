@@ -80,6 +80,7 @@ import {
   discoverDatingProfiles,
   ensureConversationForDatingMatch,
   getDatingMatchPartner,
+  getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
   getOwnDatingProfile,
   getUnmatchedConversationIds,
@@ -4308,13 +4309,16 @@ export class Talk2TMApp {
     if (!talk2tmId || !this.currentSession) {
       throw new Error(t('err.identityNeededInvite'));
     }
+    const localDating = loadSavedDatingProfile(uid);
+    const approvedPhoto = getOwnApprovedPhotoUrl(uid);
     const saved = await saveAndSyncUserPrivacy({
       uid,
       talk2tmId,
       displayName: this.currentSession.displayName,
       username: this.currentSession.username,
       privacy,
-      approvedPhotoUrl: getOwnCachedPhotoUrl(uid) ?? undefined,
+      approvedPhotoUrl: approvedPhoto ?? (localDating ? null : undefined),
+      approvedPhotoStatus: localDating?.photoStatus ?? (approvedPhoto ? 'approved' : undefined),
     });
     this.currentPrivacySettings = saved;
     this.ui.updateAccountPrivacyState(saved);
@@ -4494,12 +4498,15 @@ export class Talk2TMApp {
       }
       this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? updated.photoUrl ?? null);
       if (this.currentSession?.talk2tmId) {
+        const publicPhotoUrl =
+          updated.photoStatus === 'approved' ? (updated.photoUrl ?? null) : null;
         void syncPublicDirectoryPhotoIfEnabled({
           uid,
           talk2tmId: this.currentSession.talk2tmId,
           displayName: this.currentSession.displayName,
           username: this.currentSession.username,
-          photoUrl: updated.photoUrl ?? null,
+          photoUrl: publicPhotoUrl,
+          photoStatus: updated.photoStatus ?? 'pending',
         });
       }
       return updated;
@@ -4525,6 +4532,7 @@ export class Talk2TMApp {
         displayName: this.currentSession.displayName,
         username: this.currentSession.username,
         photoUrl: null,
+        photoStatus: 'none',
       });
     }
     return updated;

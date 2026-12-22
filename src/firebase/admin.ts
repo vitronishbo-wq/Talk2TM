@@ -347,10 +347,23 @@ export async function setAdminUserActiveState(params: {
     throw new Error('Contas protegidas do sistema não podem ser desactivadas.');
   }
 
+  const publicDirSnap =
+    params.active === false
+      ? await getDoc(doc(db, 'publicDirectory', params.uid)).catch(() => null)
+      : null;
+
+  const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
   batch.update(doc(db, 'userProfiles', params.talk2tmId), { active: params.active });
   if (params.phoneHash) {
     batch.update(doc(db, 'phoneLookup', params.phoneHash), { active: params.active });
+  }
+  if (params.active === false && publicDirSnap?.exists()) {
+    batch.update(doc(db, 'publicDirectory', params.uid), {
+      active: false,
+      photoUrl: null,
+      updatedAt: nowIso,
+    });
   }
   await batch.commit();
 }
@@ -436,9 +449,12 @@ export async function suspendReportedAccountAndResolve(params: {
     throw new Error('Contas protegidas do sistema não podem ser suspensas.');
   }
 
-  const userSnap = await getDoc(doc(db, 'users', params.targetUid));
+  const [userSnap, datingSnap, publicDirSnap] = await Promise.all([
+    getDoc(doc(db, 'users', params.targetUid)),
+    getDoc(doc(db, 'datingProfiles', params.targetUid)).catch(() => null),
+    getDoc(doc(db, 'publicDirectory', params.targetUid)).catch(() => null),
+  ]);
   const account = userSnap.exists() ? (userSnap.data() as UserAccount) : null;
-  const datingSnap = await getDoc(doc(db, 'datingProfiles', params.targetUid)).catch(() => null);
 
   const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
@@ -452,6 +468,13 @@ export async function suspendReportedAccountAndResolve(params: {
   if (datingSnap?.exists()) {
     batch.update(doc(db, 'datingProfiles', params.targetUid), {
       suspended: true,
+      updatedAt: nowIso,
+    });
+  }
+  if (publicDirSnap?.exists()) {
+    batch.update(doc(db, 'publicDirectory', params.targetUid), {
+      active: false,
+      photoUrl: null,
       updatedAt: nowIso,
     });
   }
@@ -606,6 +629,8 @@ export async function moderateAdminDatingPhoto(params: {
     return;
   }
 
+  const publicDirSnap = await getDoc(doc(db, 'publicDirectory', params.targetUid)).catch(() => null);
+
   batch.update(profileRef, {
     photoStatus: 'rejected',
     photoUrl: null,
@@ -615,6 +640,12 @@ export async function moderateAdminDatingPhoto(params: {
     photoUpdatedAt: nowIso,
     updatedAt: nowIso,
   });
+  if (publicDirSnap?.exists()) {
+    batch.update(doc(db, 'publicDirectory', params.targetUid), {
+      photoUrl: null,
+      updatedAt: nowIso,
+    });
+  }
   await batch.commit();
   const adminToken = await auth.currentUser.getIdToken().catch(() => null);
   await deleteDatingPhotoFromStorage(params.targetUid, adminApp, adminToken);

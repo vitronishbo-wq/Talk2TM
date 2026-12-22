@@ -5,6 +5,7 @@ import type { DatingProfile, PendingPhotoUploadRecord } from '../types';
 
 export const DATING_PHOTO_MAX_DIMENSION = 720;
 export const DATING_PHOTO_MIN_DIMENSION = 300;
+export const DATING_PHOTO_MIN_INPUT_DIMENSION = 160;
 export const DATING_PHOTO_MAX_BYTES = 180 * 1024;
 export const DATING_PHOTO_MAX_RAW_BYTES = 25 * 1024 * 1024;
 export const DATING_PHOTO_BLUR_MAX_LEN = 700;
@@ -17,6 +18,7 @@ export type DatingPhotoErrorCode =
   | 'PHOTO_UNSUPPORTED_TYPE'
   | 'PHOTO_FILE_TOO_LARGE'
   | 'PHOTO_EMPTY'
+  | 'PHOTO_DIMENSIONS_TOO_SMALL'
   | 'PHOTO_WEBP_REQUIRED'
   | 'PHOTO_COMPRESSION_EXCEEDED_LIMIT'
   | 'IMAGE_DECODE_FAILED'
@@ -524,6 +526,17 @@ export async function compressImageToDatingWebP(file: File): Promise<CompressedD
   if (!decoded.width || !decoded.height) {
     decoded.cleanup();
     throw new DatingPhotoError('IMAGE_DECODE_FAILED');
+  }
+  // Rejeita apenas miniaturas/ícones ou recortes extremos (<160px); preserva fotos escuras, monocromáticas ou de proporções comuns.
+  if (
+    decoded.width < DATING_PHOTO_MIN_INPUT_DIMENSION ||
+    decoded.height < DATING_PHOTO_MIN_INPUT_DIMENSION
+  ) {
+    decoded.cleanup();
+    throw new DatingPhotoError(
+      'PHOTO_DIMENSIONS_TOO_SMALL',
+      `${decoded.width}x${decoded.height}`
+    );
   }
 
   let passesUsed = 0;

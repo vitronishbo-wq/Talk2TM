@@ -17,12 +17,18 @@ import { getCurrentAuthUser, getFirebaseDB, initFirebase, isAuthValidAndNonAnony
 import {
   AccountVisibilityLevel,
   DatingIntent,
+  DatingPhotoStatus,
   DatingProfile,
   ExplorableProfileTarget,
   PublicDirectoryEntry,
   UsernameDirectoryEntry,
   UserPrivacySettings,
 } from './types';
+import {
+  isConfirmedNonHumanAccount,
+  normalizeCandidatePhotoUrl,
+  sanitizeVisibleDatingBio,
+} from './dating';
 
 export const PUBLIC_NOTE_MAX_LENGTH = 100;
 export const EXPLORABLE_PROFILE_CACHE_TTL_MS = 120_000;
@@ -229,9 +235,19 @@ export async function loadUserPrivacySettings(uid: string): Promise<UserPrivacyS
   return localCached || getDefaultUserPrivacy(uid);
 }
 
-async function resolveApprovedOwnPhotoUrl(uid: string, explicitPhotoUrl?: string | null): Promise<string | null> {
-  if (typeof explicitPhotoUrl === 'string' && /^https:\/\//i.test(explicitPhotoUrl.trim())) {
-    return explicitPhotoUrl.trim();
+async function resolveApprovedOwnPhotoUrl(
+  uid: string,
+  explicitPhotoUrl?: string | null,
+  explicitPhotoStatus?: DatingPhotoStatus | null
+): Promise<string | null> {
+  if (explicitPhotoStatus && explicitPhotoStatus !== 'approved') {
+    return null;
+  }
+  if (
+    typeof explicitPhotoUrl === 'string' &&
+    normalizeCandidatePhotoUrl(explicitPhotoUrl) !== null
+  ) {
+    return explicitPhotoStatus === 'approved' ? explicitPhotoUrl.trim() : null;
   }
   if (explicitPhotoUrl === null) {
     return null;
@@ -248,8 +264,8 @@ async function resolveApprovedOwnPhotoUrl(uid: string, explicitPhotoUrl?: string
       if (
         prof.photoUrl &&
         typeof prof.photoUrl === 'string' &&
-        /^https:\/\//i.test(prof.photoUrl) &&
-        prof.photoStatus !== 'rejected'
+        normalizeCandidatePhotoUrl(prof.photoUrl) !== null &&
+        prof.photoStatus === 'approved'
       ) {
         return prof.photoUrl;
       }
@@ -267,6 +283,7 @@ export async function saveAndSyncUserPrivacy(params: {
   username?: string;
   privacy: Partial<UserPrivacySettings>;
   approvedPhotoUrl?: string | null;
+  approvedPhotoStatus?: DatingPhotoStatus | null;
 }): Promise<UserPrivacySettings> {
   const nowIso = new Date().toISOString();
   const cleanPrivacy = normalizeUserPrivacySettings(params.uid, {
@@ -307,7 +324,11 @@ export async function saveAndSyncUserPrivacy(params: {
   const dirRef = doc(db, 'publicDirectory', params.uid);
   if (cleanPrivacy.visibility === 'public' && params.talk2tmId) {
     const photoUrl = cleanPrivacy.showPhoto
-      ? await resolveApprovedOwnPhotoUrl(params.uid, params.approvedPhotoUrl)
+      ? await resolveApprovedOwnPhotoUrl(
+          params.uid,
+          params.approvedPhotoUrl,
+          params.approvedPhotoStatus
+        )
       : null;
     const dirPayload = buildPublicDirectoryEntryPayload({
       uid: params.uid,
@@ -409,6 +430,7 @@ export async function syncPublicDirectoryPhotoIfEnabled(params: {
   displayName: string;
   username?: string;
   photoUrl: string | null;
+  photoStatus?: DatingPhotoStatus | null;
 }): Promise<void> {
   if (!params.uid || !params.talk2tmId || isLegacyUid(params.uid)) return;
   try {
@@ -416,13 +438,15 @@ export async function syncPublicDirectoryPhotoIfEnabled(params: {
     if (currentPrivacy.visibility !== 'public' || !currentPrivacy.showPhoto) {
       return;
     }
+    const isApproved = params.photoStatus === 'approved' && Boolean(params.photoUrl);
     await saveAndSyncUserPrivacy({
       uid: params.uid,
       talk2tmId: params.talk2tmId,
       displayName: params.displayName,
       username: params.username,
       privacy: currentPrivacy,
-      approvedPhotoUrl: params.photoUrl,
+      approvedPhotoUrl: isApproved ? params.photoUrl : null,
+      approvedPhotoStatus: params.photoStatus ?? (isApproved ? 'approved' : 'none'),
     });
   } catch {
     // Nunca bloqueia upload/remoção de foto
@@ -440,6 +464,9 @@ export function filterDirectoryEntriesForViewer(
     if (!entry || !entry.uid || !entry.talk2tmId || !entry.displayName) continue;
     if (entry.uid === viewerUid) continue;
     if (isLegacyUid(entry.uid)) continue;
+    if (isConfirmedNonHumanAccount(entry as unknown as Partial<DatingProfile> & Record<string, unknown>)) {
+      continue;
+    }
     if (entry.active !== true || entry.visibility !== 'public') continue;
     if (blockedUids && blockedUids.has(entry.uid)) continue;
     if (seenUids.has(entry.uid)) continue;
@@ -652,19 +679,25 @@ export async function fetchExplorableProfileDetails(
     if (
       pub &&
       pub.active === true &&
-      (pub.visibility === 'public' || pub.visibility === 'username')
+      (pub.visibility === 'public' || pub.visibility === 'username') &&
+      !isConfirmedNonHumanAccount(pub as unknown as Partial<DatingProfile> & Record<string, unknown>)
     ) {
       result.publicLoaded = true;
       result.talk2tmId = pub.talk2tmId;
       result.displayName = pub.displayName;
       if (pub.username) result.username = pub.username;
       if (pub.publicNote) result.publicNote = pub.publicNote;
-      if (isSafeHttpsOrBase64Photo(pub.photoUrl)) {
+      if (normalizeCandidatePhotoUrl(pub.photoUrl)) {
         result.photoUrl = pub.photoUrl;
       }
     }
 
-    if (dp && isDiscoverableDatingProfilePublic(dp)) {
+    if (
+      dp &&
+      dp.suspended !== true &&
+      !isConfirmedNonHumanAccount(dp as unknown as Partial<DatingProfile> & Record<string, unknown>) &&
+      isDiscoverableDatingProfilePublic(dp)
+    ) {
       result.datingLoaded = true;
       result.talk2tmId = result.talk2tmId || dp.talk2tmId;
       result.displayName = dp.displayName || result.displayName;
@@ -673,16 +706,15 @@ export async function fetchExplorableProfileDetails(
       result.countryCode = dp.countryCode;
       result.city = dp.city;
       result.intent = dp.intent;
-      if (dp.bio) result.bio = dp.bio;
-      if (
-        !result.photoUrl &&
-        typeof dp.photoUrl === 'string' &&
-        dp.photoUrl.startsWith('https://') &&
-        dp.photoStatus !== 'rejected' &&
-        dp.photoStatus !== 'none'
-      ) {
+      const cleanBio = sanitizeVisibleDatingBio(dp.bio);
+      if (cleanBio) result.bio = cleanBio;
+      if (dp.photoStatus === 'approved' && normalizeCandidatePhotoUrl(dp.photoUrl)) {
         result.photoUrl = dp.photoUrl;
+      } else if (dp.photoStatus && dp.photoStatus !== 'approved') {
+        result.photoUrl = null;
       }
+    } else if (dp?.suspended === true) {
+      result.photoUrl = null;
     }
 
     const normalized =
