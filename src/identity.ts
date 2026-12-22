@@ -784,7 +784,8 @@ export function upsertLocalIdentity(
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 ): void {
   const store = readVaultStore(storage);
-  // Nunca persiste internalSecret se o cofre criptografado estiver presente
+  const { internalSecret: _discardedSecret, ...identityWithoutSecret } = identity;
+  // Nunca persiste internalSecret; preserva metadados de migração mesmo com cofre criptografado
   const sanitized: LocalIdentity = identity.vaultCiphertext
     ? {
         uid: identity.uid,
@@ -810,6 +811,18 @@ export function upsertLocalIdentity(
               vaultPhoneCiphertext: identity.vaultPhoneCiphertext,
             }
           : {}),
+        ...(identity.legacyOrigin ? { legacyOrigin: identity.legacyOrigin } : {}),
+        ...(typeof identity.registrationCompleted === 'boolean'
+          ? { registrationCompleted: identity.registrationCompleted }
+          : {}),
+        ...(typeof identity.requiresGoogleLink === 'boolean'
+          ? { requiresGoogleLink: identity.requiresGoogleLink }
+          : {}),
+        ...(typeof identity.googleLinked === 'boolean'
+          ? { googleLinked: identity.googleLinked }
+          : {}),
+        ...(identity.googleEmail ? { googleEmail: identity.googleEmail } : {}),
+        ...(identity.pendingEmail ? { pendingEmail: identity.pendingEmail } : {}),
         pinLength: identity.pinLength,
         pinSalt: identity.pinSalt,
         pinFastHash: identity.pinFastHash,
@@ -817,7 +830,7 @@ export function upsertLocalIdentity(
         vaultCiphertext: identity.vaultCiphertext,
         createdAt: identity.createdAt,
       }
-    : identity;
+    : identityWithoutSecret;
 
   const idx = store.accounts.findIndex((a) => a.uid === sanitized.uid);
   if (idx >= 0) {

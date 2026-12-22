@@ -17,9 +17,10 @@ import {
 } from '../identity';
 import { hashPhoneNumber } from '../utils/phone';
 import { isAdminRouteSequence } from '../utils/admin-route';
-import { getCurrentLocale, setAppLocaleSync, type SupportedLocale, t } from '../i18n';
+import { getCurrentLocale, setAppLocale, setAppLocaleSync, type SupportedLocale, t } from '../i18n';
 
 const LOCK_LOCALE_ORDER: SupportedLocale[] = ['en', 'pt', 'es', 'fr'];
+const EDITORIAL_LOCK_BG_URL = '/assets/lock-bg-editorial.webp';
 
 export function getTalk2TMIconSvg(size: number = 64, className: string = 'ttm-brand-mark-svg'): string {
   return `<svg class="${className}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}" aria-hidden="true"><circle cx="256" cy="256" r="244" fill="#2563EB"/><path fill="#FFFFFF" d="M168 134h120c28.7 0 52 23.3 52 52v50c0 28.7-23.3 52-52 52h-92l-46 30c-5.2 3.4-12-0.4-12-6.6v-25.2c-12.5-8.9-20-23.4-20-39.2v-61c0-28.7 23.3-52 50-52z"/><path fill="#FFFFFF" stroke="#2563EB" stroke-width="18" stroke-linejoin="round" d="M224 224h120c28.7 0 52 23.3 52 52v50c0 15.8-7.5 30.3-20 39.2v25.2c0 6.2-6.8 10-12 6.6l-46-30h-94c-28.7 0-52-23.3-52-52v-39c0-28.7 23.3-52 52-52z"/><path fill="#2563EB" d="M256 208c2.6 25.5 18.5 41.4 44 44-25.5 2.6-41.4 18.5-44 44-2.6-25.5-18.5-41.4-44-44 25.5-2.6 41.4-18.5 44-44z"/></svg>`;
@@ -51,7 +52,7 @@ export interface Talk2TMLockCallbacks {
   onOpenRecovery: () => void;
   onOpenLogin?: () => void;
   onOpenAdminRoute?: () => void;
-  onSelectLocale?: (locale: SupportedLocale) => void;
+  onSelectLocale?: (locale: SupportedLocale) => void | Promise<void>;
   resolveAccountPhoto?: (uid: string) => string | undefined;
   extractError?: (err: unknown) => string;
 }
@@ -65,6 +66,7 @@ export class Talk2TMLockScreen {
   private selectedUid: string | null = null;
   private selectedAutoIdentifier: string = '';
   private quickCheckSeq: number = 0;
+  private localeSwitchSeq: number = 0;
   private isSubmitting: boolean = false;
   private pointerRafId: number | null = null;
 
@@ -78,11 +80,13 @@ export class Talk2TMLockScreen {
   private unreadDotEl!: HTMLElement;
   private profilesBarEl!: HTMLElement;
   private accountModalBackdropEl!: HTMLElement;
+  private accountModalBoxEl!: HTMLElement;
   private accountModalTitleEl!: HTMLElement;
   private accountModalCloseBtn!: HTMLButtonElement;
   private accountModalListEl!: HTMLElement;
   private accountModalOtherBtn!: HTMLButtonElement;
   private accountModalOtherTextEl!: HTMLElement;
+  private accountModalLastFocusedEl: HTMLElement | null = null;
   private isAccountModalOpen: boolean = false;
   private formEl!: HTMLFormElement;
   private identifierFieldEl!: HTMLElement;
@@ -92,8 +96,8 @@ export class Talk2TMLockScreen {
   private identifierInput!: HTMLInputElement;
   private pinFieldEl!: HTMLElement;
   private pinLabelEl!: HTMLLabelElement;
-  private pinBoxesWrapEl!: HTMLElement;
-  private pinBoxes: HTMLInputElement[] = [];
+  private pinWrapEl!: HTMLElement;
+  private pinInput!: HTMLInputElement;
   private pinToggleBtn!: HTMLButtonElement;
   private isPinRevealed = false;
   private isManualIdentifierOpen = false;
@@ -105,9 +109,11 @@ export class Talk2TMLockScreen {
   private submitTextEl!: HTMLElement;
   private createBtnEl!: HTMLButtonElement;
   private recoverBtnEl!: HTMLButtonElement;
+  private pillarsFooterEl!: HTMLElement;
   private pillarPrivacyEl!: HTMLElement;
   private pillarPremiumEl!: HTMLElement;
   private pillarGlobalEl!: HTMLElement;
+  private scrollCueBtn!: HTMLButtonElement;
 
   constructor(container: HTMLElement, callbacks: Talk2TMLockCallbacks) {
     this.container = container;
@@ -151,10 +157,39 @@ export class Talk2TMLockScreen {
       </svg>
       <div class="ttm-lock-pearl ttm-lock-pearl--tr"></div>
       <div class="ttm-lock-pearl ttm-lock-pearl--bl"></div>
+      <img class="ttm-lock-bg-img" alt="" aria-hidden="true" decoding="async" />
       <div class="ttm-lock-vignette"></div>
     `;
 
+    const editorialBgImg = ambient.querySelector('.ttm-lock-bg-img') as HTMLImageElement | null;
+    if (editorialBgImg) {
+      this.attachEditorialBgImage(ambient, editorialBgImg);
+    }
+
     return ambient;
+  }
+
+  /**
+   * Liga o fundo editorial limpo (/assets/lock-bg-editorial.webp) diretamente ao slot .ttm-lock-bg-img,
+   * mantendo o fallback CSS + SVG Midnight Silk intacto antes do carregamento ou em caso de falha.
+   */
+  private attachEditorialBgImage(ambient: HTMLElement, imgEl: HTMLImageElement): void {
+    imgEl.addEventListener('load', () => {
+      if (imgEl.naturalWidth > 0) {
+        ambient.classList.add('has-editorial-bg');
+      }
+    });
+    imgEl.addEventListener('error', () => {
+      ambient.classList.remove('has-editorial-bg');
+      imgEl.removeAttribute('src');
+    });
+
+    imgEl.loading = 'eager';
+    imgEl.src = EDITORIAL_LOCK_BG_URL;
+
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      ambient.classList.add('has-editorial-bg');
+    }
   }
 
   private buildDOM(): void {
@@ -215,7 +250,7 @@ export class Talk2TMLockScreen {
     this.langBtnEl.appendChild(this.langCodeEl);
     this.langBtnEl.appendChild(chevronIcon);
     this.langBtnEl.addEventListener('click', () => {
-      this.cycleLocale();
+      void this.cycleLocale();
     });
 
     topBarEl.appendChild(editorialEl);
@@ -320,101 +355,73 @@ export class Talk2TMLockScreen {
 
     this.pinLabelEl = document.createElement('label');
     this.pinLabelEl.className = 'sr-only';
-    this.pinLabelEl.htmlFor = 'ttm-login-pin-0';
+    this.pinLabelEl.htmlFor = 'ttm-login-pin';
     this.pinLabelEl.textContent = t('lock.pinLabel');
 
-    const pinInputRow = document.createElement('div');
-    pinInputRow.className = 'ttm-pin-row';
+    this.pinWrapEl = document.createElement('div');
+    this.pinWrapEl.className = 'ttm-lock-pin-wrap';
 
-    this.pinBoxesWrapEl = document.createElement('div');
-    this.pinBoxesWrapEl.className = 'ttm-pin-boxes';
-    this.pinBoxesWrapEl.setAttribute('role', 'group');
-    this.pinBoxesWrapEl.setAttribute('aria-label', t('lock.pinLabel'));
+    this.pinInput = document.createElement('input');
+    this.pinInput.type = 'password';
+    this.pinInput.id = 'ttm-login-pin';
+    this.pinInput.className = 'ttm-input ttm-input-left ttm-lock-input ttm-lock-pin-input';
+    this.pinInput.inputMode = 'numeric';
+    this.pinInput.pattern = '[0-9]*';
+    this.pinInput.maxLength = 128;
+    this.pinInput.autocomplete = 'current-password';
+    this.pinInput.placeholder = t('login.pinPlaceholder');
+    this.pinInput.setAttribute('aria-label', t('lock.pinLabel'));
 
-    this.pinBoxes = [];
-    for (let idx = 0; idx < 6; idx++) {
-      const box = document.createElement('input');
-      box.type = 'password';
-      box.id = idx === 0 ? 'ttm-login-pin-0' : `ttm-login-pin-${idx}`;
-      box.className = 'ttm-pin-box';
-      box.inputMode = 'numeric';
-      box.pattern = '[0-9]*';
-      box.maxLength = 1;
-      box.autocomplete = idx === 0 ? 'one-time-code' : 'off';
-      box.setAttribute('aria-label', `${t('lock.pinLabel')} ${idx + 1}`);
+    this.pinInput.addEventListener('input', () => {
+      const raw = this.pinInput.value;
+      if (isAdminRouteSequence(raw)) {
+        this.clear();
+        this.callbacks.onOpenAdminRoute?.();
+        return;
+      }
+      const digitsOnly = raw.replace(/\D/g, '');
+      if (raw !== digitsOnly) {
+        this.pinInput.value = digitsOnly;
+      }
+      this.handlePinInput();
+    });
 
-      box.addEventListener('input', () => {
-        const digitsOnly = box.value.replace(/\D/g, '');
-        if (digitsOnly.length > 1) {
-          this.fillPinBoxesFrom(idx, digitsOnly);
-          return;
-        }
-        const single = digitsOnly.slice(-1);
-        box.value = single;
-        if (single && idx < 5) {
-          this.pinBoxes[idx + 1]?.focus();
-        }
-        this.handlePinInput();
-      });
-
-      box.addEventListener('keydown', (e) => {
-        if (e.key === 'Backspace') {
-          if (box.value) {
-            box.value = '';
-            this.handlePinInput();
-            e.preventDefault();
-          } else if (idx > 0) {
-            const prev = this.pinBoxes[idx - 1];
-            if (prev) {
-              prev.value = '';
-              prev.focus();
-            }
-            this.handlePinInput();
-            e.preventDefault();
-          }
-          return;
-        }
-        if (e.key === 'ArrowLeft' && idx > 0) {
-          e.preventDefault();
-          this.pinBoxes[idx - 1]?.focus();
-          return;
-        }
-        if (e.key === 'ArrowRight' && idx < 5) {
-          e.preventDefault();
-          this.pinBoxes[idx + 1]?.focus();
-          return;
-        }
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          void this.handleSubmit();
-        }
-      });
-
-      box.addEventListener('paste', (e) => {
+    this.pinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
         e.preventDefault();
-        const pasted = e.clipboardData?.getData('text') || '';
-        if (isAdminRouteSequence(pasted)) {
-          this.clear();
-          this.callbacks.onOpenAdminRoute?.();
-          return;
-        }
-        const digits = pasted.replace(/\D/g, '');
-        if (!digits) return;
-        const startIdx = digits.length >= 6 ? 0 : idx;
-        this.fillPinBoxesFrom(startIdx, digits);
-      });
+        void this.handleSubmit();
+      }
+    });
 
-      box.addEventListener('focus', () => {
-        box.select();
-      });
-
-      this.pinBoxes.push(box);
-      this.pinBoxesWrapEl.appendChild(box);
-    }
+    this.pinInput.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (isAdminRouteSequence(pasted)) {
+        this.clear();
+        this.callbacks.onOpenAdminRoute?.();
+        return;
+      }
+      const digits = pasted.replace(/\D/g, '');
+      if (!digits) return;
+      const start = this.pinInput.selectionStart ?? this.pinInput.value.length;
+      const end = this.pinInput.selectionEnd ?? start;
+      const before = this.pinInput.value.slice(0, start);
+      const after = this.pinInput.value.slice(end);
+      const maxLen = this.pinInput.maxLength > 0 ? this.pinInput.maxLength : 128;
+      const nextVal = (before + digits + after).slice(0, maxLen);
+      this.pinInput.value = nextVal;
+      const nextCursor = Math.min(nextVal.length, start + digits.length);
+      try {
+        this.pinInput.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // Ignora caso type não permita seleção num ambiente headless
+      }
+      this.handlePinInput();
+    });
 
     this.pinToggleBtn = document.createElement('button');
     this.pinToggleBtn.type = 'button';
-    this.pinToggleBtn.className = 'ttm-lock-pin-eye-btn';
+    this.pinToggleBtn.className = 'ttm-lock-pin-eye-btn ttm-lock-pin-show-btn';
     this.pinToggleBtn.setAttribute('aria-pressed', 'false');
     this.pinToggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
     this.syncPinVisibilityUI();
@@ -423,11 +430,11 @@ export class Talk2TMLockScreen {
       this.syncPinVisibilityUI();
     });
 
-    pinInputRow.appendChild(this.pinBoxesWrapEl);
-    pinInputRow.appendChild(this.pinToggleBtn);
+    this.pinWrapEl.appendChild(this.pinInput);
+    this.pinWrapEl.appendChild(this.pinToggleBtn);
 
     this.pinFieldEl.appendChild(this.pinLabelEl);
-    this.pinFieldEl.appendChild(pinInputRow);
+    this.pinFieldEl.appendChild(this.pinWrapEl);
 
     this.feedbackEl = document.createElement('div');
     this.feedbackEl.id = 'ttm-lock-feedback';
@@ -497,8 +504,8 @@ export class Talk2TMLockScreen {
     stageEl.appendChild(this.cardEl);
 
     // 3. Rodapé discreto com 3 pilares internacionais
-    const pillarsFooter = document.createElement('footer');
-    pillarsFooter.className = 'ttm-lock-pillars';
+    this.pillarsFooterEl = document.createElement('footer');
+    this.pillarsFooterEl.className = 'ttm-lock-pillars';
 
     const pillarsGrid = document.createElement('div');
     pillarsGrid.className = 'ttm-lock-pillars-grid';
@@ -530,27 +537,39 @@ export class Talk2TMLockScreen {
     pillarsGrid.appendChild(pillar1);
     pillarsGrid.appendChild(pillar2);
     pillarsGrid.appendChild(pillar3);
-    pillarsFooter.appendChild(pillarsGrid);
+    this.pillarsFooterEl.appendChild(pillarsGrid);
+
+    this.scrollCueBtn = document.createElement('button');
+    this.scrollCueBtn.type = 'button';
+    this.scrollCueBtn.className = 'ttm-lock-scroll-btn';
+    this.scrollCueBtn.setAttribute('aria-label', t('lock.scrollIndicatorsAria'));
+    this.scrollCueBtn.innerHTML =
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+    this.scrollCueBtn.addEventListener('click', () => {
+      this.handleScrollCueClick();
+    });
 
     // 4. Modal único para escolher entre contas guardadas ou entrar noutra conta
     this.accountModalBackdropEl = document.createElement('div');
     this.accountModalBackdropEl.className = 'ttm-modal-backdrop ttm-lock-modal-backdrop';
     this.accountModalBackdropEl.setAttribute('role', 'dialog');
     this.accountModalBackdropEl.setAttribute('aria-modal', 'true');
+    this.accountModalBackdropEl.setAttribute('aria-labelledby', 'ttm-lock-modal-title');
     this.accountModalBackdropEl.style.display = 'none';
     this.accountModalBackdropEl.addEventListener('click', (e) => {
       if (e.target === this.accountModalBackdropEl) {
-        this.closeAccountModal();
+        this.closeAccountModal(true);
       }
     });
 
-    const modalBox = document.createElement('div');
-    modalBox.className = 'ttm-modal-box ttm-lock-modal-box';
+    this.accountModalBoxEl = document.createElement('div');
+    this.accountModalBoxEl.className = 'ttm-modal-box ttm-lock-modal-box';
 
     const modalHeader = document.createElement('div');
     modalHeader.className = 'ttm-lock-modal-header';
 
     this.accountModalTitleEl = document.createElement('h2');
+    this.accountModalTitleEl.id = 'ttm-lock-modal-title';
     this.accountModalTitleEl.className = 'ttm-lock-modal-title';
     this.accountModalTitleEl.textContent = t('lock.chooseAccountTitle');
 
@@ -560,7 +579,7 @@ export class Talk2TMLockScreen {
     this.accountModalCloseBtn.setAttribute('aria-label', t('common.close'));
     this.accountModalCloseBtn.textContent = '×';
     this.accountModalCloseBtn.addEventListener('click', () => {
-      this.closeAccountModal();
+      this.closeAccountModal(true);
     });
 
     modalHeader.appendChild(this.accountModalTitleEl);
@@ -585,21 +604,28 @@ export class Talk2TMLockScreen {
     this.accountModalOtherBtn.appendChild(otherIcon);
     this.accountModalOtherBtn.appendChild(this.accountModalOtherTextEl);
     this.accountModalOtherBtn.addEventListener('click', () => {
-      this.closeAccountModal();
+      this.closeAccountModal(false);
       this.clearToOtherAccount(true);
     });
 
-    modalBox.appendChild(modalHeader);
-    modalBox.appendChild(this.accountModalListEl);
-    modalBox.appendChild(this.accountModalOtherBtn);
+    this.accountModalBoxEl.appendChild(modalHeader);
+    this.accountModalBoxEl.appendChild(this.accountModalListEl);
+    this.accountModalBoxEl.appendChild(this.accountModalOtherBtn);
 
-    this.accountModalBackdropEl.appendChild(modalBox);
+    this.accountModalBackdropEl.appendChild(this.accountModalBoxEl);
 
     this.rootEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.isAccountModalOpen) {
-        e.stopPropagation();
-        this.closeAccountModal();
-        return;
+      if (this.isAccountModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeAccountModal(true);
+          return;
+        }
+        if (e.key === 'Tab') {
+          this.trapAccountModalFocus(e);
+          return;
+        }
       }
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         this.adminKeyBuffer = (this.adminKeyBuffer + e.key).slice(-24);
@@ -614,6 +640,14 @@ export class Talk2TMLockScreen {
         }
       }
     });
+
+    this.rootEl.addEventListener(
+      'scroll',
+      () => {
+        this.syncScrollCueState();
+      },
+      { passive: true }
+    );
 
     this.rootEl.addEventListener(
       'pointermove',
@@ -645,25 +679,68 @@ export class Talk2TMLockScreen {
 
     this.rootEl.appendChild(topBarEl);
     this.rootEl.appendChild(stageEl);
-    this.rootEl.appendChild(pillarsFooter);
+    this.rootEl.appendChild(this.pillarsFooterEl);
+    this.rootEl.appendChild(this.scrollCueBtn);
     this.rootEl.appendChild(this.accountModalBackdropEl);
     this.container.appendChild(this.rootEl);
 
     this.refreshLocale();
   }
 
-  private cycleLocale(): void {
+  private getPreferredScrollBehavior(): ScrollBehavior {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return 'auto';
+    }
+    return 'smooth';
+  }
+
+  private isScrolledNearBottom(): boolean {
+    if (!this.rootEl) return false;
+    const maxScroll = Math.max(0, this.rootEl.scrollHeight - this.rootEl.clientHeight);
+    return maxScroll > 20 && this.rootEl.scrollTop >= maxScroll - 24;
+  }
+
+  private syncScrollCueState(): void {
+    if (!this.scrollCueBtn) return;
+    this.scrollCueBtn.classList.toggle('is-at-bottom', this.isScrolledNearBottom());
+  }
+
+  private handleScrollCueClick(): void {
+    const behavior = this.getPreferredScrollBehavior();
+    if (this.isScrolledNearBottom()) {
+      this.rootEl?.scrollTo?.({ top: 0, behavior });
+      return;
+    }
+    if (typeof this.pillarsFooterEl?.scrollIntoView === 'function') {
+      this.pillarsFooterEl.scrollIntoView({ behavior, block: 'end' });
+    }
+    if (typeof this.rootEl?.scrollTo === 'function') {
+      this.rootEl.scrollTo({ top: this.rootEl.scrollHeight, behavior });
+    }
+  }
+
+  private async cycleLocale(): Promise<void> {
+    const seq = ++this.localeSwitchSeq;
     const current = getCurrentLocale();
     const idx = LOCK_LOCALE_ORDER.indexOf(current);
     const nextLocale = LOCK_LOCALE_ORDER[(idx + 1) % LOCK_LOCALE_ORDER.length];
     this.clearFeedback();
     if (this.callbacks.onSelectLocale) {
-      this.callbacks.onSelectLocale(nextLocale);
-      this.refreshLocale();
-      return;
+      await Promise.resolve(this.callbacks.onSelectLocale(nextLocale));
+    } else {
+      try {
+        await setAppLocale(nextLocale);
+      } catch {
+        setAppLocaleSync(nextLocale);
+      }
     }
-    setAppLocaleSync(nextLocale);
-    this.refreshLocale();
+    if (seq === this.localeSwitchSeq) {
+      this.refreshLocale();
+    }
   }
 
   private renderPillarLines(el: HTMLElement, line1: string, line2: string): void {
@@ -782,11 +859,7 @@ export class Talk2TMLockScreen {
     }
 
     triggerBtn.addEventListener('click', () => {
-      if (selectedAcc && accounts.length === 1) {
-        this.clearToOtherAccount(true);
-        return;
-      }
-      this.openAccountModal();
+      this.openAccountModal(triggerBtn);
     });
 
     this.profilesBarEl.appendChild(triggerBtn);
@@ -797,32 +870,13 @@ export class Talk2TMLockScreen {
     }
   }
 
-  private getEyeIconSvg(revealed: boolean): string {
-    if (revealed) {
-      return (
-        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>' +
-        '<path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>' +
-        '<path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>' +
-        '<line x1="1" y1="1" x2="23" y2="23"/>' +
-        '</svg>'
-      );
-    }
-    return (
-      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>' +
-      '<circle cx="12" cy="12" r="3"/>' +
-      '</svg>'
-    );
-  }
-
   private syncPinVisibilityUI(): void {
     const nextType = this.isPinRevealed ? 'text' : 'password';
-    for (const box of this.pinBoxes) {
-      box.type = nextType;
+    if (this.pinInput) {
+      this.pinInput.type = nextType;
     }
     if (this.pinToggleBtn) {
-      this.pinToggleBtn.innerHTML = this.getEyeIconSvg(this.isPinRevealed);
+      this.pinToggleBtn.textContent = this.isPinRevealed ? t('common.hide') : t('common.show');
       this.pinToggleBtn.setAttribute('aria-pressed', String(this.isPinRevealed));
       this.pinToggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
     }
@@ -830,48 +884,27 @@ export class Talk2TMLockScreen {
 
   private syncIdentifierFieldVisibility(): void {
     if (!this.identifierFieldEl) return;
-    const shouldHide = Boolean(this.selectedUid) && !this.isManualIdentifierOpen;
-    this.identifierFieldEl.style.display = shouldHide ? 'none' : 'block';
+    // Campo @username sempre visível e editável abaixo do seletor de conta
+    this.identifierFieldEl.style.display = 'block';
     if (this.identifierHeaderEl) {
       const hasSaved = getAllLocalIdentities().length > 0;
       this.identifierHeaderEl.style.display =
-        !shouldHide && this.isManualIdentifierOpen && hasSaved ? 'flex' : 'none';
+        this.isManualIdentifierOpen && hasSaved ? 'flex' : 'none';
     }
   }
 
   private getPinValue(): string {
-    return this.pinBoxes.map((b) => b.value).join('');
+    return this.pinInput ? this.pinInput.value : '';
   }
 
-  private clearPinBoxes(): void {
-    for (const box of this.pinBoxes) {
-      box.value = '';
+  private clearPinInput(): void {
+    if (this.pinInput) {
+      this.pinInput.value = '';
     }
   }
 
-  private focusPinBox(index = 0): void {
-    const clamped = Math.max(0, Math.min(5, index));
-    this.pinBoxes[clamped]?.focus();
-  }
-
-  private focusFirstEmptyPinBox(): void {
-    const emptyIdx = this.pinBoxes.findIndex((b) => !b.value);
-    this.focusPinBox(emptyIdx >= 0 ? emptyIdx : 5);
-  }
-
-  private fillPinBoxesFrom(startIdx: number, digits: string): void {
-    const clean = digits.replace(/\D/g, '');
-    if (!clean) return;
-    let cursor = startIdx;
-    for (let i = 0; i < clean.length && cursor < 6; i++) {
-      const box = this.pinBoxes[cursor];
-      if (box) {
-        box.value = clean[i];
-      }
-      cursor++;
-    }
-    this.focusPinBox(Math.min(5, cursor < 6 ? cursor : 5));
-    this.handlePinInput();
+  private focusPinInput(): void {
+    this.pinInput?.focus();
   }
 
   private renderAccountModalList(accounts: LocalIdentity[]): void {
@@ -913,7 +946,7 @@ export class Talk2TMLockScreen {
       }
 
       itemBtn.addEventListener('click', () => {
-        this.closeAccountModal();
+        this.closeAccountModal(false);
         this.selectLocalProfile(acc.uid, true);
       });
 
@@ -921,23 +954,75 @@ export class Talk2TMLockScreen {
     }
   }
 
-  private openAccountModal(): void {
+  private getAccountModalFocusableEls(): HTMLElement[] {
+    if (!this.accountModalBoxEl) return [];
+    const selector = 'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.from(this.accountModalBoxEl.querySelectorAll<HTMLElement>(selector)).filter(
+      (el) => el.style.display !== 'none'
+    );
+  }
+
+  private trapAccountModalFocus(e: KeyboardEvent): void {
+    const focusables = this.getAccountModalFocusableEls();
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+
+    if (e.shiftKey) {
+      if (!active || active === first || !this.accountModalBoxEl.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+      return;
+    }
+
+    if (!active || active === last || !this.accountModalBoxEl.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  private openAccountModal(triggerEl?: HTMLElement | null): void {
     const accounts = getAllLocalIdentities();
     if (accounts.length === 0) return;
+    this.accountModalLastFocusedEl =
+      triggerEl ||
+      (this.profilesBarEl.querySelector('.ttm-lock-account-trigger') as HTMLElement | null) ||
+      (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null);
     this.isAccountModalOpen = true;
     this.renderAccountModalList(accounts);
     this.accountModalBackdropEl.style.display = 'flex';
     const trigger = this.profilesBarEl.querySelector('.ttm-lock-account-trigger');
     trigger?.setAttribute('aria-expanded', 'true');
+
+    const activeItem = this.accountModalListEl.querySelector('.ttm-lock-modal-item.is-active') as HTMLElement | null;
+    const firstItem = this.accountModalListEl.querySelector('.ttm-lock-modal-item') as HTMLElement | null;
+    const initialTarget = activeItem || firstItem || this.accountModalCloseBtn;
+    setTimeout(() => {
+      if (this.isAccountModalOpen) {
+        initialTarget?.focus();
+      }
+    }, 0);
   }
 
-  private closeAccountModal(): void {
+  private closeAccountModal(restoreFocus: boolean = false): void {
+    const wasOpen = this.isAccountModalOpen;
     this.isAccountModalOpen = false;
     if (this.accountModalBackdropEl) {
       this.accountModalBackdropEl.style.display = 'none';
     }
-    const trigger = this.profilesBarEl?.querySelector('.ttm-lock-account-trigger');
+    const trigger = this.profilesBarEl?.querySelector('.ttm-lock-account-trigger') as HTMLElement | null;
     trigger?.setAttribute('aria-expanded', 'false');
+
+    if (wasOpen && restoreFocus) {
+      const target =
+        this.accountModalLastFocusedEl && this.rootEl?.contains(this.accountModalLastFocusedEl)
+          ? this.accountModalLastFocusedEl
+          : trigger;
+      target?.focus();
+    }
+    this.accountModalLastFocusedEl = null;
   }
 
   private selectLocalProfile(uid: string, focusPin: boolean): void {
@@ -948,13 +1033,13 @@ export class Talk2TMLockScreen {
     this.isManualIdentifierOpen = false;
     this.selectedAutoIdentifier = resolveLocalProfileIdentifier(acc);
     this.identifierInput.value = this.selectedAutoIdentifier;
-    this.clearPinBoxes();
+    this.clearPinInput();
     this.clearFeedback();
     this.renderLocalProfiles();
     this.syncIdentifierFieldVisibility();
 
     if (focusPin && this.isVisible) {
-      setTimeout(() => this.focusPinBox(0), 40);
+      setTimeout(() => this.focusPinInput(), 40);
     }
   }
 
@@ -963,7 +1048,7 @@ export class Talk2TMLockScreen {
     this.isManualIdentifierOpen = true;
     this.selectedAutoIdentifier = '';
     this.identifierInput.value = '';
-    this.clearPinBoxes();
+    this.clearPinInput();
     this.clearFeedback();
     this.renderLocalProfiles();
     this.syncIdentifierFieldVisibility();
@@ -1016,7 +1101,7 @@ export class Talk2TMLockScreen {
       return;
     }
 
-    if (this.selectedUid && /^\d{6}$/.test(cleanPin)) {
+    if (this.selectedUid && /^\d{6,}$/.test(cleanPin)) {
       const acc = getAllLocalIdentities().find((a) => a.uid === this.selectedUid);
       const targetLen = typeof acc?.pinLength === 'number' && acc.pinLength >= 6 ? acc.pinLength : 6;
       if (cleanPin.length === targetLen) {
@@ -1106,10 +1191,10 @@ export class Talk2TMLockScreen {
   private showErrorMessage(message: string, invalidTarget?: 'identifier' | 'pin'): void {
     this.feedbackEl.textContent = message;
     this.identifierInput.setAttribute('aria-invalid', String(invalidTarget === 'identifier'));
-    for (const box of this.pinBoxes) {
-      box.setAttribute('aria-invalid', String(invalidTarget === 'pin'));
+    if (this.pinInput) {
+      this.pinInput.setAttribute('aria-invalid', String(invalidTarget === 'pin'));
       if (message) {
-        box.setAttribute('aria-describedby', 'ttm-lock-feedback');
+        this.pinInput.setAttribute('aria-describedby', 'ttm-lock-feedback');
       }
     }
     if (message) {
@@ -1130,9 +1215,9 @@ export class Talk2TMLockScreen {
       this.identifierInput.removeAttribute('aria-invalid');
       this.identifierInput.removeAttribute('aria-describedby');
     }
-    for (const box of this.pinBoxes) {
-      box.removeAttribute('aria-invalid');
-      box.removeAttribute('aria-describedby');
+    if (this.pinInput) {
+      this.pinInput.removeAttribute('aria-invalid');
+      this.pinInput.removeAttribute('aria-describedby');
     }
   }
 
@@ -1165,7 +1250,7 @@ export class Talk2TMLockScreen {
     if (localMatch) {
       if (pin.length < 6) {
         this.showErrorMessage(t('lock.enterPinPrompt'), 'pin');
-        this.focusFirstEmptyPinBox();
+        this.focusPinInput();
         return;
       }
 
@@ -1187,7 +1272,7 @@ export class Talk2TMLockScreen {
             } else {
               this.showErrorMessage(t('lock.wrongPin'), 'pin');
             }
-            this.focusFirstEmptyPinBox();
+            this.focusPinInput();
             return;
           }
 
@@ -1205,7 +1290,7 @@ export class Talk2TMLockScreen {
               (err instanceof Error ? err.message : t('login.errInvalidCredentials')),
             'pin'
           );
-          this.focusFirstEmptyPinBox();
+          this.focusPinInput();
           return;
         } finally {
           this.setSubmittingState(false);
@@ -1235,7 +1320,7 @@ export class Talk2TMLockScreen {
 
     if (!/^\d{6,}$/.test(pin)) {
       this.showErrorMessage(t('login.errPinRequired'), 'pin');
-      this.focusFirstEmptyPinBox();
+      this.focusPinInput();
       return;
     }
 
@@ -1254,7 +1339,7 @@ export class Talk2TMLockScreen {
           (err instanceof Error ? err.message : t('login.errInvalidCredentials')),
         'pin'
       );
-      this.focusFirstEmptyPinBox();
+      this.focusPinInput();
     } finally {
       this.setSubmittingState(false);
     }
@@ -1266,9 +1351,9 @@ export class Talk2TMLockScreen {
     this.isManualIdentifierOpen = false;
     this.selectedAutoIdentifier = '';
     this.adminKeyBuffer = '';
-    this.closeAccountModal();
+    this.closeAccountModal(false);
     if (this.identifierInput) this.identifierInput.value = '';
-    this.clearPinBoxes();
+    this.clearPinInput();
     this.isPinRevealed = false;
     this.syncPinVisibilityUI();
     this.syncIdentifierFieldVisibility();
@@ -1329,6 +1414,9 @@ export class Talk2TMLockScreen {
         t('lock.pillarGlobalLine2')
       );
     }
+    if (this.scrollCueBtn) {
+      this.scrollCueBtn.setAttribute('aria-label', t('lock.scrollIndicatorsAria'));
+    }
     if (this.accountModalTitleEl) {
       this.accountModalTitleEl.textContent = t('lock.chooseAccountTitle');
     }
@@ -1346,12 +1434,10 @@ export class Talk2TMLockScreen {
       this.identifierBackBtn.setAttribute('aria-label', t('common.back'));
     }
     this.identifierInput.placeholder = t('login.identifierPlaceholder');
-    if (this.pinBoxesWrapEl) {
-      this.pinBoxesWrapEl.setAttribute('aria-label', t('lock.pinLabel'));
+    if (this.pinInput) {
+      this.pinInput.placeholder = t('login.pinPlaceholder');
+      this.pinInput.setAttribute('aria-label', t('lock.pinLabel'));
     }
-    this.pinBoxes.forEach((box, idx) => {
-      box.setAttribute('aria-label', `${t('lock.pinLabel')} ${idx + 1}`);
-    });
     this.syncPinVisibilityUI();
     if (!this.isSubmitting) {
       this.submitTextEl.textContent = t('login.submitBtn');
@@ -1362,9 +1448,9 @@ export class Talk2TMLockScreen {
 
   public show(options?: { focusAddAccount?: boolean }): void {
     this.isVisible = true;
-    this.closeAccountModal();
+    this.closeAccountModal(false);
     this.clearFeedback();
-    this.clearPinBoxes();
+    this.clearPinInput();
     this.isPinRevealed = false;
     this.syncPinVisibilityUI();
     this.setSubmittingState(false);
@@ -1401,11 +1487,12 @@ export class Talk2TMLockScreen {
     this.syncIdentifierFieldVisibility();
     this.rootEl.parentElement?.classList.add('is-lock-active');
     this.rootEl.style.display = 'flex';
+    this.syncScrollCueState();
 
     setTimeout(() => {
       if (!this.isVisible) return;
       if (this.selectedUid || (this.identifierInput.value.trim() && !this.isManualIdentifierOpen)) {
-        this.focusPinBox(0);
+        this.focusPinInput();
       } else {
         this.identifierInput.focus();
       }
@@ -1414,7 +1501,7 @@ export class Talk2TMLockScreen {
 
   public hide(): void {
     this.isVisible = false;
-    this.closeAccountModal();
+    this.closeAccountModal(false);
     if (this.pointerRafId !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(this.pointerRafId);
       this.pointerRafId = null;

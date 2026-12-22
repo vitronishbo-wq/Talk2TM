@@ -132,7 +132,7 @@ export interface UIEvents {
   onSendMessage: (text: string) => void;
   onLoadOlder: () => void;
   onUpdateSettings: (settings: AppSettings) => void;
-  onSelectLocale?: (locale: SupportedLocale) => void;
+  onSelectLocale?: (locale: SupportedLocale) => void | Promise<void>;
   onDeleteMessagesLocally?: (messageIds: string[]) => void;
   onCreateIdentity?: (params: {
     username: string;
@@ -812,7 +812,7 @@ export class ChatUI {
       },
       onSelectLocale: (locale) => {
         this.settings = { ...this.settings, language: locale };
-        this.events.onSelectLocale?.(locale);
+        return this.events.onSelectLocale?.(locale);
       },
       resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
       extractError: (err) => this.extractReadableError(err),

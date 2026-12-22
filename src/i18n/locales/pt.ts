@@ -649,6 +649,7 @@ export const pt: TranslationDictionary = {
   'lock.pillarPremiumLine2': 'premium',
   'lock.pillarGlobalLine1': 'Comunidade',
   'lock.pillarGlobalLine2': 'global',
+  'lock.scrollIndicatorsAria': 'Deslocar para os detalhes da plataforma',
 
   'login.title': 'Entrar no Talk2TM',
   'login.subtitle': 'Aceda com o seu telefone, utilizador ou e-mail e o PIN da conta.',

@@ -1690,7 +1690,7 @@ export class Talk2TMApp {
     });
   }
 
-  public setDeviceLocale(locale: SupportedLocale): void {
+  public async setDeviceLocale(locale: SupportedLocale): Promise<void> {
     const normalizedLanguage = normalizeSettingsLanguage(locale);
     const nextSettings: AppSettings = {
       ...this.appSettings,
@@ -1699,11 +1699,10 @@ export class Talk2TMApp {
     this.appSettings = nextSettings;
     saveSettings(nextSettings);
 
-    void setAppLocale(normalizedLanguage).then(() => {
-      this.ui.syncSettingsValue(nextSettings);
-      this.ui.refreshLocale();
-      this.syncUnifiedAppBadge();
-    });
+    await setAppLocale(normalizedLanguage);
+    this.ui.syncSettingsValue(nextSettings);
+    this.ui.refreshLocale();
+    this.syncUnifiedAppBadge();
   }
 
   private scheduleOutboxRetry(): void {

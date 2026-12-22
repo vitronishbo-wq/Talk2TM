@@ -647,6 +647,7 @@ export const en = {
   'lock.pillarPremiumLine2': 'experience',
   'lock.pillarGlobalLine1': 'Global',
   'lock.pillarGlobalLine2': 'community',
+  'lock.scrollIndicatorsAria': 'Scroll to platform details',
 
   'login.title': 'Sign in to Talk2TM',
   'login.subtitle': 'Sign in with your phone, username, or email and account PIN.',

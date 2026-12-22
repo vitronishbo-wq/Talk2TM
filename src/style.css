@@ -202,6 +202,10 @@ html, body {
     right: 22px;
     bottom: 22px;
   }
+
+  .talk2tm-shell.is-lock-active .ttm-pwa-bar {
+    bottom: 76px;
+  }
 }
 
 .ttm-pwa-bar.ttm-pwa-bar-hiding {
@@ -2521,6 +2525,7 @@ html, body {
   color: #f8fafc;
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-behavior: smooth;
   isolation: isolate;
 }
 
@@ -2639,6 +2644,46 @@ html, body {
   }
 }
 
+.ttm-lock-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 34% top;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+
+@media (max-width: 1279px) and (min-aspect-ratio: 1 / 1) {
+  .ttm-lock-bg-img {
+    object-position: 24% top;
+  }
+}
+
+@media (max-aspect-ratio: 1 / 1) {
+  .ttm-lock-bg-img {
+    object-position: 19% top;
+  }
+}
+
+@media (min-width: 600px) and (max-aspect-ratio: 1 / 1) {
+  .ttm-lock-bg-img {
+    object-position: 16% top;
+  }
+}
+
+.ttm-lock-ambient.has-editorial-bg .ttm-lock-bg-img {
+  opacity: 1;
+}
+
+.ttm-lock-ambient.has-editorial-bg .ttm-lock-silk-svg,
+.ttm-lock-ambient.has-editorial-bg .ttm-lock-orb,
+.ttm-lock-ambient.has-editorial-bg .ttm-lock-pearl {
+  opacity: 0.14;
+}
+
 .ttm-lock-vignette {
   position: absolute;
   inset: 0;
@@ -2647,6 +2692,15 @@ html, body {
     rgba(6, 8, 17, 0.18) 0%,
     rgba(6, 8, 17, 0.66) 68%,
     rgba(4, 5, 11, 0.9) 100%
+  );
+}
+
+.ttm-lock-ambient.has-editorial-bg .ttm-lock-vignette {
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgba(6, 8, 17, 0.08) 0%,
+    rgba(6, 8, 17, 0.44) 68%,
+    rgba(4, 5, 11, 0.78) 100%
   );
 }
 
@@ -2792,19 +2846,19 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
   background: linear-gradient(
     165deg,
     rgba(28, 35, 64, 0.9) 0%,
     rgba(13, 17, 34, 0.94) 55%,
     rgba(22, 29, 56, 0.92) 100%
   );
-  border: 1px solid rgba(186, 204, 255, 0.22);
+  border: 1px solid rgba(147, 197, 253, 0.36);
   box-shadow:
     0 28px 68px -12px rgba(0, 0, 0, 0.78),
-    0 0 54px -12px rgba(99, 132, 255, 0.24),
-    inset 0 1px 1px 0 rgba(255, 255, 255, 0.38),
-    inset 0 -1px 1px 0 rgba(147, 174, 255, 0.18);
+    0 0 38px -8px rgba(59, 130, 246, 0.36),
+    inset 0 1px 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 1px 0 rgba(96, 165, 250, 0.28);
   overflow: hidden;
 }
 
@@ -2812,15 +2866,15 @@ html, body {
   .ttm-lock-card {
     background: linear-gradient(
       165deg,
-      rgba(30, 38, 70, 0.56) 0%,
-      rgba(13, 17, 34, 0.72) 55%,
-      rgba(22, 29, 56, 0.62) 100%
+      rgba(30, 38, 70, 0.54) 0%,
+      rgba(13, 17, 34, 0.68) 55%,
+      rgba(22, 29, 56, 0.58) 100%
     );
     backdrop-filter: blur(26px) saturate(145%);
     -webkit-backdrop-filter: blur(26px) saturate(145%);
   }
 
-  @media (max-width: 899px) {
+  @media (max-width: 639px) {
     .ttm-lock-card {
       background: linear-gradient(
         165deg,
@@ -3081,98 +3135,67 @@ html, body {
   border-color: rgba(251, 113, 133, 0.65);
 }
 
-.ttm-pin-row {
+.ttm-lock-pin-wrap {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
   width: 100%;
 }
 
-.ttm-pin-boxes {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 7px;
-  flex: 1;
-  min-width: 0;
-}
-
-.ttm-pin-box {
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  min-height: 42px;
-  max-height: 48px;
-  padding: 0;
-  text-align: center;
+.ttm-lock-shell .ttm-lock-pin-input {
+  padding-right: 78px;
   font-family: var(--font-mono);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(10, 14, 28, 0.72);
-  color: #ffffff;
-  caret-color: #93c5fd;
-  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  letter-spacing: 0.04em;
 }
 
-.ttm-pin-box:focus {
-  outline: none;
-  border-color: rgba(147, 197, 253, 0.75);
-  background: rgba(13, 18, 36, 0.94);
-  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.18);
+.ttm-lock-shell .ttm-lock-pin-input::placeholder {
+  font-family: inherit;
+  letter-spacing: normal;
 }
 
-.ttm-pin-box[aria-invalid='true'] {
-  border-color: rgba(251, 113, 133, 0.7);
-}
-
-.ttm-lock-pin-eye-btn {
-  width: 42px;
-  height: 44px;
-  flex-shrink: 0;
+.ttm-lock-pin-eye-btn,
+.ttm-lock-pin-show-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 48px;
+  min-height: 32px;
+  padding: 0 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(248, 250, 252, 0.74);
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(248, 250, 252, 0.86);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
   cursor: pointer;
   transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.ttm-lock-pin-eye-btn:hover {
+.ttm-lock-pin-eye-btn:hover,
+.ttm-lock-pin-show-btn:hover {
   color: #ffffff;
   border-color: rgba(147, 197, 253, 0.55);
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
 }
 
-.ttm-lock-pin-eye-btn[aria-pressed='true'] {
+.ttm-lock-pin-eye-btn[aria-pressed='true'],
+.ttm-lock-pin-show-btn[aria-pressed='true'] {
   color: #93c5fd;
-  border-color: rgba(147, 197, 253, 0.48);
-  background: rgba(96, 165, 250, 0.12);
+  border-color: rgba(147, 197, 253, 0.52);
+  background: rgba(96, 165, 250, 0.16);
 }
 
-.ttm-lock-pin-eye-btn:focus-visible {
+.ttm-lock-pin-eye-btn:focus-visible,
+.ttm-lock-pin-show-btn:focus-visible {
   outline: 2px solid rgba(147, 197, 253, 0.85);
   outline-offset: 2px;
-}
-
-@media (max-width: 360px) {
-  .ttm-pin-boxes {
-    gap: 5px;
-  }
-
-  .ttm-pin-box {
-    min-height: 38px;
-    font-size: 16px;
-    border-radius: 10px;
-  }
-
-  .ttm-lock-pin-eye-btn {
-    width: 36px;
-    height: 38px;
-  }
 }
 
 .ttm-lock-feedback {
@@ -3322,20 +3345,108 @@ html, body {
   color: rgba(235, 240, 255, 0.6);
 }
 
+.ttm-lock-scroll-btn {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 25;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(14, 18, 34, 0.72);
+  color: rgba(248, 250, 252, 0.86);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+}
+
+.ttm-lock-scroll-btn:hover {
+  border-color: rgba(147, 197, 253, 0.55);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.ttm-lock-scroll-btn:focus-visible {
+  outline: 2px solid rgba(147, 197, 253, 0.85);
+  outline-offset: 2px;
+}
+
+.ttm-lock-scroll-btn svg {
+  transition: transform 0.2s ease;
+}
+
+.ttm-lock-scroll-btn.is-at-bottom svg {
+  transform: rotate(180deg);
+}
+
+@media (max-width: 639px) {
+  .ttm-lock-pillars {
+    padding-left: 52px;
+    padding-right: 52px;
+  }
+}
+
 @media (max-width: 480px) {
   .ttm-lock-card {
     padding: 26px 20px 20px;
     border-radius: 24px;
-    gap: 15px;
+    gap: 14px;
   }
 
   .ttm-lock-pillar {
-    padding: 2px 6px;
+    padding: 2px 4px;
     gap: 5px;
   }
 
   .ttm-lock-pillar-text {
     font-size: 10px;
+  }
+}
+
+@media (max-height: 620px) {
+  .ttm-lock-shell {
+    padding-top: max(12px, env(safe-area-inset-top));
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .ttm-lock-stage {
+    padding: 8px 0;
+  }
+
+  .ttm-lock-card {
+    padding: 20px 20px 16px;
+    gap: 11px;
+    border-radius: 22px;
+  }
+
+  .ttm-lock-hero {
+    gap: 6px;
+    margin-bottom: 0;
+  }
+
+  .ttm-lock-title {
+    font-size: 22px;
+  }
+
+  .ttm-lock-shell .ttm-lock-input {
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+
+  .ttm-lock-shell .ttm-lock-pin-input {
+    padding-right: 76px;
+  }
+
+  .ttm-lock-shell .ttm-lock-submit-btn {
+    min-height: 44px;
+  }
+
+  .ttm-lock-link {
+    min-height: 36px;
   }
 }
 
@@ -3452,17 +3563,24 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ttm-lock-shell {
+    scroll-behavior: auto;
+  }
+
   .ttm-lock-orb--silk,
   .ttm-lock-submit-spinner {
     animation: none;
     will-change: auto;
   }
 
+  .ttm-lock-bg-img,
   .ttm-lock-lang-btn,
   .ttm-lock-account-trigger,
   .ttm-lock-shell .ttm-lock-input,
-  .ttm-pin-box,
   .ttm-lock-pin-eye-btn,
+  .ttm-lock-pin-show-btn,
+  .ttm-lock-scroll-btn,
+  .ttm-lock-scroll-btn svg,
   .ttm-lock-shell .ttm-lock-submit-btn,
   .ttm-lock-link,
   .ttm-lock-modal-item,

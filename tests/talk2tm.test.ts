@@ -21,7 +21,7 @@ import {
   getLegacyOriginForEmail,
 } from '../src/config';
 import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../src/utils/color';
-import { getTalk2TMIconSvg, resolveLocalProfileIdentifier } from '../src/ui/lockscreen';
+import { getTalk2TMIconSvg, resolveLocalProfileIdentifier, Talk2TMLockScreen } from '../src/ui/lockscreen';
 import {
   sanitizeMessageText,
   sanitizeName,
@@ -4721,13 +4721,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       lockSrc.includes('ttm-lock-account-trigger') &&
       lockSrc.includes('ttm-lock-modal-backdrop') &&
       lockSrc.includes('ttm-lock-pin-eye-btn') &&
-      lockSrc.includes('ttm-pin-box') &&
+      lockSrc.includes('ttm-lock-pin-wrap') &&
+      !lockSrc.includes('ttm-pin-box') &&
       !lockSrc.includes('ttm-input-toggle') &&
       lockSrc.includes('ttm-login-identifier') &&
       lockSrc.includes('ttm-login-pin') &&
       lockSrc.includes('onLoginWithIdentifier') &&
       !lockSrc.includes('ttm-pin-keypad'),
-      'lockscreen.ts deve apresentar selector único + modal vertical de contas locais, identificador + 6 caixas de PIN com ícone de olho e zero teclado numérico'
+      'lockscreen.ts deve apresentar selector único + modal vertical de contas locais, identificador sempre visível + campo único de PIN com show/hide e zero teclado numérico'
     );
     assert(appSrc.includes('this.isEphemeralSession') && appSrc.includes('syncPortableAuthInBackground') && appSrc.includes('handleForgetDeviceAccount'), 'app.ts deve isolar sessão efémera, sincronizar credenciais portáveis e gerir contas do aparelho');
 
@@ -7371,15 +7372,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       lockSrc.includes('syncIdentifierFieldVisibility') &&
         lockSrc.includes('isManualIdentifierOpen') &&
-        lockSrc.includes('this.pinBoxes') &&
-        lockSrc.includes('ttm-pin-box') &&
-        lockSrc.includes('box.maxLength = 1') &&
-        lockSrc.includes("box.inputMode = 'numeric'") &&
+        !lockSrc.includes('this.pinBoxes') &&
+        lockSrc.includes("id = 'ttm-login-pin'") &&
+        lockSrc.includes('maxLength = 128') &&
+        lockSrc.includes("inputMode = 'numeric'") &&
         lockSrc.includes('ttm-lock-pin-eye-btn') &&
-        lockSrc.includes('getEyeIconSvg') &&
-        lockSrc.includes('fillPinBoxesFrom') &&
-        !lockSrc.includes("t('common.show')"),
-      'LockScreen deve ocultar campo de conta quando há conta guardada até clicar em Trocar, usar 6 caixas de PIN com colagem/retrocesso e ícone SVG de olho'
+        lockSrc.includes("t('common.show')") &&
+        lockSrc.includes("t('common.hide')"),
+      'LockScreen deve manter @username editável abaixo do selector, usar 1 campo único de PIN (>=6 dígitos com colagem) e toggle textual show/hide'
     );
 
     assert(
@@ -7406,11 +7406,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     assert(
-      styleSrc.includes('.ttm-pin-boxes') &&
+      styleSrc.includes('.ttm-lock-pin-wrap') &&
+        styleSrc.includes('.ttm-lock-pin-input') &&
         styleSrc.includes('.ttm-lock-pin-eye-btn') &&
         styleSrc.includes('.ttm-discover-grid') &&
         styleSrc.includes('.ttm-profile-drawer-backdrop'),
-      'style.css deve incluir estilização completa para 6 caixas de PIN, olho SVG, grelha mosaico 2->3->4 colunas e gaveta universal'
+      'style.css deve incluir estilização completa para campo único de PIN com show/hide, grelha mosaico 2->3->4 colunas e gaveta universal'
     );
   });
 
@@ -7601,6 +7602,348 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !styleSrc.includes('drop-shadow(0 0 24px rgba(59, 130, 246, 0.55))'),
       'style.css deve preservar proporções 1:1 (~72px) com object-fit: contain e zero halo/sombra/moldura em .ttm-lock-logo-wrap/.ttm-lock-logo'
     );
+  });
+
+  // 124. Fase 1 Login: PIN longo (>=6), @username sempre visível, Switch com 1 conta + focus trap, sync i18n, botão scroll ⌄ e metadados em upsertLocalIdentity
+  await checkAsync('Fase 1 Login: PIN longo, @username visível, Switch (1 conta + focus trap), i18n async, ⌄ scroll e upsertLocalIdentity', async () => {
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const { setAppLocale, getCurrentLocale } = await import('../src/i18n');
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+
+    for (const bundle of [pt, en, es, fr]) {
+      assert(Boolean(bundle['lock.scrollIndicatorsAria']), 'Todos os idiomas devem traduzir lock.scrollIndicatorsAria');
+    }
+
+    assert(
+      lockSrc.includes("'/assets/lock-bg-editorial.webp'") &&
+        fs.existsSync(path.resolve(process.cwd(), 'public/assets/lock-bg-editorial.webp')) &&
+        styleSrc.includes('.ttm-lock-scroll-btn') &&
+        styleSrc.includes('@media (max-height: 620px)'),
+      'Asset limpo /assets/lock-bg-editorial.webp, botão .ttm-lock-scroll-btn e regras de baixa altura devem estar integrados'
+    );
+
+    // a) upsertLocalIdentity preserva metadados de migração mesmo com vaultCiphertext e nunca grava internalSecret
+    const memStore: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => memStore[k] ?? null,
+      setItem: (k: string, v: string) => { memStore[k] = v; },
+      removeItem: (k: string) => { delete memStore[k]; },
+    };
+    const origLs = globalThis.localStorage;
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const origFetch = (globalThis as Record<string, unknown>).fetch;
+
+    try {
+      upsertLocalIdentity(
+        {
+          uid: 'uid_truman_vault_meta',
+          talk2tmId: 'TM-TRMN-8524',
+          username: 'truman',
+          displayName: 'Truman',
+          internalEmail: 'truman@talk2tm.internal',
+          internalSecret: 'SECRET_MUST_NOT_PERSIST',
+          phoneHash: 'ph_1',
+          phoneMasked: '+244***001',
+          pinLength: 10,
+          pinSalt: 'salt1',
+          pinFastHash: 'hash1',
+          vaultIv: 'iv1',
+          vaultCiphertext: 'cipher1',
+          legacyOrigin: 'Truman',
+          registrationCompleted: false,
+          requiresGoogleLink: true,
+          googleLinked: true,
+          googleEmail: 'truman.gmail@example.com',
+          pendingEmail: 'pending@example.com',
+          createdAt: '2026-12-01T00:00:00.000Z',
+        },
+        true,
+        mockStorage
+      );
+      const savedMetaAcc = getAllLocalIdentities(mockStorage).find((a) => a.uid === 'uid_truman_vault_meta');
+      assert(
+        savedMetaAcc !== undefined &&
+          savedMetaAcc.legacyOrigin === 'Truman' &&
+          savedMetaAcc.registrationCompleted === false &&
+          savedMetaAcc.requiresGoogleLink === true &&
+          savedMetaAcc.googleLinked === true &&
+          savedMetaAcc.googleEmail === 'truman.gmail@example.com' &&
+          savedMetaAcc.pendingEmail === 'pending@example.com' &&
+          savedMetaAcc.internalSecret === undefined,
+        'upsertLocalIdentity com vaultCiphertext deve preservar todos os metadados de migração e omitir internalSecret'
+      );
+
+      upsertLocalIdentity(
+        {
+          uid: 'uid_plain_secret_strip',
+          talk2tmId: 'TM-TEST-0001',
+          username: 'tester',
+          displayName: 'Tester',
+          internalEmail: 'tester@example.com',
+          internalSecret: 'PLAIN_SECRET_STRIPPED',
+          createdAt: '2026-12-01T00:00:00.000Z',
+        },
+        false,
+        mockStorage
+      );
+      const savedNoVault = getAllLocalIdentities(mockStorage).find((a) => a.uid === 'uid_plain_secret_strip');
+      assert(savedNoVault?.internalSecret === undefined, 'upsertLocalIdentity nunca deve persistir internalSecret mesmo sem vaultCiphertext');
+
+      // b) DOM runtime mínimo para LockScreen: PIN longo, @username visível, Switch 1 conta, Tab/Esc, i18n async e ⌄ scroll
+      const savedAccountForDom: LocalIdentity = {
+        uid: 'uid_dom_1',
+        talk2tmId: 'TM-MARC-0001',
+        username: 'Marcelo',
+        displayName: 'Marcelo',
+        internalEmail: 'marcelo@example.com',
+        phoneHash: 'ph_m',
+        phoneMasked: '+244***999',
+        pinLength: 12,
+        pinSalt: 's',
+        pinFastHash: 'h',
+        vaultIv: 'iv',
+        vaultCiphertext: 'ct',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      };
+      const domLsStore: Record<string, string> = {};
+      const domMockStorage = {
+        getItem: (k: string) => domLsStore[k] ?? null,
+        setItem: (k: string, v: string) => { domLsStore[k] = v; },
+        removeItem: (k: string) => { delete domLsStore[k]; },
+        clear: () => { for (const k of Object.keys(domLsStore)) delete domLsStore[k]; },
+        key: (i: number) => Object.keys(domLsStore)[i] ?? null,
+        get length() { return Object.keys(domLsStore).length; },
+      };
+      upsertLocalIdentity(savedAccountForDom, true, domMockStorage);
+      globalThis.localStorage = domMockStorage as Storage;
+
+      let activeElementRef: unknown = null;
+      let scrollIntoViewCalls = 0;
+      let scrollToCalls = 0;
+
+      const createFakeEl = (tag: string): any => {
+        const attrs = new Map<string, string>();
+        const listeners = new Map<string, Array<(e: any) => void>>();
+        const classSet = new Set<string>();
+        let _className = '';
+        let _innerHTML = '';
+        const el: any = {
+          tagName: tag.toUpperCase(),
+          id: '',
+          type: 'text',
+          value: '',
+          textContent: '',
+          placeholder: '',
+          autocomplete: '',
+          autocapitalize: '',
+          spellcheck: true,
+          inputMode: '',
+          pattern: '',
+          maxLength: -1,
+          width: 0,
+          height: 0,
+          alt: '',
+          src: '',
+          decoding: '',
+          title: '',
+          noValidate: false,
+          disabled: false,
+          selectionStart: 0,
+          selectionEnd: 0,
+          scrollTop: 0,
+          scrollHeight: 920,
+          clientHeight: 620,
+          style: {},
+          children: [] as any[],
+          parentElement: null as any,
+          get firstChild() { return this.children[0] || null; },
+          get className() { return _className; },
+          set className(v: string) {
+            _className = v;
+            classSet.clear();
+            v.split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+          },
+          classList: {
+            add: (...cls: string[]) => cls.forEach((c) => classSet.add(c)),
+            remove: (...cls: string[]) => cls.forEach((c) => classSet.delete(c)),
+            toggle: (c: string, force?: boolean) => {
+              const next = force !== undefined ? force : !classSet.has(c);
+              if (next) classSet.add(c); else classSet.delete(c);
+              return next;
+            },
+            contains: (c: string) => classSet.has(c),
+          },
+          get innerHTML() { return _innerHTML; },
+          set innerHTML(v: string) {
+            _innerHTML = v;
+            if (v === '') this.children = [];
+            else if (v.includes('ttm-lock-bg-img')) {
+              const bgImg = createFakeEl('img');
+              bgImg.className = 'ttm-lock-bg-img';
+              this.children.push(bgImg);
+            }
+          },
+          setAttribute: (k: string, v: string) => attrs.set(k, String(v)),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+          removeAttribute: (k: string) => attrs.delete(k),
+          appendChild: (child: any) => {
+            child.parentElement = el;
+            el.children.push(child);
+            return child;
+          },
+          removeChild: (child: any) => {
+            el.children = el.children.filter((c: any) => c !== child);
+            return child;
+          },
+          contains: (target: any): boolean => {
+            if (target === el) return true;
+            return el.children.some((c: any) => c.contains(target));
+          },
+          querySelectorAll: (selector: string): any[] => {
+            const parts = selector.split(',').map((s) => s.trim());
+            const out: any[] = [];
+            const visit = (node: any) => {
+              for (const c of node.children) {
+                const matched = parts.some((p) => {
+                  if (p.startsWith('button')) return c.tagName === 'BUTTON' && !c.disabled;
+                  if (p.startsWith('.')) {
+                    const clsList = p.slice(1).split('.');
+                    return clsList.every((cl) => c.classList.contains(cl));
+                  }
+                  if (p.startsWith('#')) return c.id === p.slice(1);
+                  return c.tagName === p.toUpperCase();
+                });
+                if (matched) out.push(c);
+                visit(c);
+              }
+            };
+            visit(el);
+            return out;
+          },
+          querySelector: (selector: string) => el.querySelectorAll(selector)[0] || null,
+          addEventListener: (ev: string, fn: (e: any) => void) => {
+            const list = listeners.get(ev) || [];
+            list.push(fn);
+            listeners.set(ev, list);
+          },
+          dispatchEvent: (ev: any) => {
+            const list = listeners.get(ev.type) || [];
+            for (const fn of list) fn(ev);
+          },
+          focus: () => { activeElementRef = el; },
+          select: () => {},
+          setSelectionRange: () => {},
+          scrollIntoView: () => { scrollIntoViewCalls++; },
+          scrollTo: () => { scrollToCalls++; },
+        };
+        return el;
+      };
+
+      const fakeDocument: any = {
+        documentElement: { lang: 'en' },
+        createElement: (tag: string) => createFakeEl(tag),
+        createTextNode: (text: string) => ({
+          tagName: '#TEXT',
+          textContent: text,
+          children: [],
+          classList: { contains: () => false },
+          contains: () => false,
+        }),
+        get activeElement() { return activeElementRef; },
+      };
+
+      (globalThis as Record<string, unknown>).document = fakeDocument;
+      (globalThis as Record<string, unknown>).fetch = async () => ({
+        ok: true,
+        headers: { get: () => 'text/html' },
+      });
+
+      await setAppLocale('en');
+      const host = createFakeEl('div');
+      let unlockedPin = '';
+      const lock = new Talk2TMLockScreen(host, {
+        onUnlock: () => {},
+        onCheckCustomPin: async (_d, pin) => {
+          unlockedPin = pin;
+          return true;
+        },
+        onOpenOnboarding: () => {},
+        onOpenRecovery: () => {},
+        onSelectLocale: async (loc) => {
+          await setAppLocale(loc);
+        },
+      });
+      lock.show();
+
+      const idInput = host.querySelector('#ttm-login-identifier');
+      const pinInput = host.querySelector('#ttm-login-pin');
+      const showBtn = host.querySelector('.ttm-lock-pin-show-btn');
+      const switchTrigger = host.querySelector('.ttm-lock-account-trigger');
+      const modalBackdrop = host.querySelector('.ttm-lock-modal-backdrop');
+      const scrollBtn = host.querySelector('.ttm-lock-scroll-btn');
+      const langBtn = host.querySelector('.ttm-lock-lang-btn');
+      const form = host.querySelector('.ttm-lock-form');
+
+      // @username sempre visível e editável mesmo com conta guardada
+      assert(idInput?.parentElement?.style?.display !== 'none' && idInput?.value === '@Marcelo', '@username deve estar sempre visível e editável abaixo do seletor');
+
+      // PIN > 6 dígitos + paste + show/hide
+      pinInput.dispatchEvent({
+        type: 'paste',
+        preventDefault: () => {},
+        clipboardData: { getData: () => '12-34-56-78-90' },
+      });
+      assert(pinInput.value === '1234567890' && pinInput.maxLength >= 64, 'Campo único de PIN deve aceitar colagem limpa e PIN longo (>6 dígitos)');
+      assert(pinInput.type === 'password' && showBtn.textContent === 'show', 'Toggle inicial do PIN deve mostrar "show"');
+      showBtn.dispatchEvent({ type: 'click' });
+      assert(pinInput.type === 'text' && showBtn.textContent === 'hide', 'Clique em show deve revelar PIN e alternar texto para "hide"');
+
+      // Switch abre modal mesmo com 1 conta + focus trap + Escape devolve foco ao gatilho
+      switchTrigger.focus();
+      switchTrigger.dispatchEvent({ type: 'click' });
+      await new Promise((r) => setTimeout(r, 10));
+      assert(modalBackdrop.style.display === 'flex' && modalBackdrop.getAttribute('aria-labelledby') === 'ttm-lock-modal-title', 'Switch com 1 conta deve abrir modal de seleção de contas');
+      assert(modalBackdrop.querySelector('.ttm-lock-modal-other') !== null, 'Modal aberto deve conter opção de usar outra conta');
+      assert(modalBackdrop.contains(activeElementRef), 'Abrir modal deve mover foco inicial para dentro do diálogo');
+
+      const lockRoot = host.querySelector('#ttm-lock-screen');
+      const modalOther = modalBackdrop.querySelector('.ttm-lock-modal-other');
+      const modalClose = modalBackdrop.querySelector('.ttm-lock-modal-close');
+      modalOther.focus();
+      lockRoot.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault: () => {} });
+      assert(activeElementRef === modalClose, 'Tab no último botão do modal deve ciclar foco para o primeiro botão');
+      lockRoot.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} });
+      assert(modalBackdrop.style.display === 'none' && activeElementRef === switchTrigger, 'Escape deve fechar o modal e devolver foco ao botão Switch');
+
+      // Scroll chevron ⌄ com ARIA e scroll suave
+      assert(Boolean(scrollBtn.getAttribute('aria-label')), 'Botão inferior ⌄ deve possuir aria-label localizado');
+      scrollBtn.dispatchEvent({ type: 'click' });
+      assert(scrollIntoViewCalls > 0 || scrollToCalls > 0, 'Clique no botão ⌄ deve acionar deslocação suave aos indicadores');
+
+      // Async i18n EN -> PT após carregamento real de dicionário
+      langBtn.dispatchEvent({ type: 'click' });
+      await new Promise((r) => setTimeout(r, 15));
+      assert(
+        getCurrentLocale() === 'pt' &&
+          host.querySelector('.ttm-lock-tagline-top')?.textContent === 'Mais Que Encontros' &&
+          showBtn.textContent === 'ocultar',
+        'Alternância de idioma na entrada deve aguardar dicionário assíncrono e atualizar os textos para PT'
+      );
+
+      // Submissão com PIN longo
+      form.dispatchEvent({ type: 'submit', preventDefault: () => {} });
+      await new Promise((r) => setTimeout(r, 10));
+      assert(unlockedPin === '1234567890', 'Submissão com PIN de 10 dígitos deve validar sem truncar aos 6 dígitos');
+    } finally {
+      globalThis.localStorage = origLs;
+      if (origDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = origDoc;
+      if (origFetch === undefined) delete (globalThis as Record<string, unknown>).fetch;
+      else (globalThis as Record<string, unknown>).fetch = origFetch;
+      await setAppLocale('pt');
+    }
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
