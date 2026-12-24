@@ -2404,8 +2404,8 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // Dono publica foto válida com caminho versionado (Opção 1) e micro blurDataUrl
-      await assertSucceeds(
+      // Dono NÃO pode auto-aprovar foto na atualização nem na criação
+      await assertFails(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           photoUrl: versionedPhotoUrl,
           photoPath: versionedPhotoPath,
@@ -2413,6 +2413,29 @@ async function runEmulatorRulesTests(): Promise<void> {
           photoStatus: 'approved',
           photoUpdatedAt: nowIso,
           photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+
+      // Dono publica foto válida com estado obrigatório 'pending' e micro blurDataUrl
+      await assertSucceeds(
+        updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
+          photoUrl: versionedPhotoUrl,
+          photoPath: versionedPhotoPath,
+          photoBlurDataUrl: validBlurDataUrl,
+          photoStatus: 'pending',
+          photoUpdatedAt: nowIso,
+          photoModerationNote: null,
+          updatedAt: nowIso,
+        })
+      );
+
+      // Admin verificado aprova a foto antes da edição textual seguinte
+      await assertSucceeds(
+        updateDoc(doc(dbAdmin, 'datingProfiles', f4UidA), {
+          photoStatus: 'approved',
+          photoModerationNote: null,
+          photoUpdatedAt: nowIso,
           updatedAt: nowIso,
         })
       );
@@ -2431,7 +2454,15 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // Dono ainda consegue atualizar sua biografia após foto publicada sem perder validação
+      // Admin não pode moderar perfil com UID legado protegido
+      await assertFails(
+        updateDoc(doc(dbAdmin, 'datingProfiles', 'uid_truman_852456'), {
+          suspended: true,
+          updatedAt: nowIso,
+        })
+      );
+
+      // Dono ainda consegue atualizar sua biografia após foto aprovada sem perder validação
       await assertSucceeds(
         updateDoc(doc(f4DbA, 'datingProfiles', f4UidA), {
           bio: 'Biografia atualizada com foto já publicada.',
@@ -2977,6 +3008,20 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(
         updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
           photoUrl: 'https://evil.example/a.webp',
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          active: true,
+          photoUrl: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', 'uid_truman_852456'), {
+          active: false,
+          photoUrl: null,
           updatedAt: nowIso,
         })
       );

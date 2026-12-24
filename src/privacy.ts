@@ -571,13 +571,16 @@ export function mergeExplorableProfileTarget(
   }
   const safeBasePhoto = isSafeHttpsOrBase64Photo(base.photoUrl) ? base.photoUrl : null;
   const safeEnrichedPhoto = isSafeHttpsOrBase64Photo(enriched.photoUrl) ? enriched.photoUrl : null;
+  const hasExplicitEnrichedPhoto = Object.prototype.hasOwnProperty.call(enriched, 'photoUrl');
 
   return {
     ...base,
     talk2tmId: base.talk2tmId || enriched.talk2tmId,
     displayName: enriched.displayName || base.displayName,
     username: base.username || enriched.username,
-    photoUrl: safeBasePhoto || safeEnrichedPhoto || null,
+    photoUrl: hasExplicitEnrichedPhoto
+      ? safeEnrichedPhoto
+      : safeBasePhoto || safeEnrichedPhoto || null,
     age: base.age ?? enriched.age,
     gender: base.gender ?? enriched.gender,
     countryCode: base.countryCode || enriched.countryCode,
@@ -689,6 +692,8 @@ export async function fetchExplorableProfileDetails(
       if (pub.publicNote) result.publicNote = pub.publicNote;
       if (normalizeCandidatePhotoUrl(pub.photoUrl)) {
         result.photoUrl = pub.photoUrl;
+      } else {
+        result.photoUrl = null;
       }
     }
 
@@ -710,10 +715,10 @@ export async function fetchExplorableProfileDetails(
       if (cleanBio) result.bio = cleanBio;
       if (dp.photoStatus === 'approved' && normalizeCandidatePhotoUrl(dp.photoUrl)) {
         result.photoUrl = dp.photoUrl;
-      } else if (dp.photoStatus && dp.photoStatus !== 'approved') {
+      } else {
         result.photoUrl = null;
       }
-    } else if (dp?.suspended === true) {
+    } else if (dp && (dp.suspended === true || dp.photoStatus !== 'approved')) {
       result.photoUrl = null;
     }
 

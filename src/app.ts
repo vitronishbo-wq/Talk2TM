@@ -83,6 +83,7 @@ import {
   getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
   getOwnDatingProfile,
+  invalidateCandidatePhotoUrl,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   loadLocalDatingMatches,
@@ -228,6 +229,7 @@ import {
   getActiveVaultPinLengths,
   getAllLocalIdentities,
   getLocalIdentity,
+  getLocalOnboardingProgress,
   getPinAttemptStatus,
   isProtectedLegacyUid,
   loginWithIdentifierAndPin,
@@ -237,6 +239,7 @@ import {
   resetPinAttemptGuard,
   restoreLocalIdentity,
   sendRecoveryEmailLink,
+  signInWithGooglePopupAccount,
   syncPortableAuthInBackground,
   unsealAuthSecretWithPin,
   updateLocalPinForAccount,
@@ -419,6 +422,12 @@ export class Talk2TMApp {
       },
       onOpenAdminRoute: () => {
         void this.openAdminOverlay();
+      },
+      onGoogleAuth: async () => {
+        await this.handleGoogleOneClickAuth();
+      },
+      onPwaInstalled: () => {
+        this.handlePwaInstalledTrigger();
       },
       onLockToCalculator: () => this.lockToCalculator(),
       onSendMessage: (text: string) => this.sendMessage(text),
@@ -2715,7 +2724,7 @@ export class Talk2TMApp {
   private async unlockWithLocalIdentity(
     identity: LocalIdentity,
     pin?: string,
-    options?: { ephemeral?: boolean }
+    options?: { ephemeral?: boolean; skipPinCheckIfAuthed?: boolean }
   ): Promise<boolean> {
     const wasEphemeralBefore = this.isEphemeralSession;
     const prevEphemeralUid = this.currentSession?.userId;
@@ -2763,8 +2772,11 @@ export class Talk2TMApp {
     const legacyOrigin =
       identity.legacyOrigin || getLegacyOriginForEmail(identity.internalEmail) || undefined;
     const isInternalLegacyEmail = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    const isSameAuthedUser = Boolean(
+      options?.skipPinCheckIfAuthed && getCurrentAuthUser()?.uid === identity.uid
+    );
     // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
-    if (!isInternalLegacyEmail) {
+    if (!isInternalLegacyEmail && !isSameAuthedUser) {
       if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
         try {
           await unsealAuthSecretWithPin(identity, pin);
@@ -3001,11 +3013,52 @@ export class Talk2TMApp {
             this.maybePresentRegistrationPill(session);
           }
           void this.ensureAndSurfaceLegacyPairConversation(session);
+        } else if (identity.googleLinked) {
+          const wizardProg = getLocalOnboardingProgress(identity.uid);
+          if (wizardProg && !wizardProg.completed) {
+            this.ui.openGoogleOnboardingResume(identity, pin, {
+              onCompleted: async (updatedIdentity) => {
+                if (this.currentSession && this.currentSession.userId === updatedIdentity.uid) {
+                  this.currentSession.username = updatedIdentity.username;
+                  this.currentSession.displayName = updatedIdentity.displayName;
+                  this.currentSession.phoneMasked = updatedIdentity.phoneMasked;
+                  saveSession(this.currentSession);
+                  this.ui.applyConnectSessionMeta(this.currentSession);
+                }
+              },
+            });
+          }
         }
       }
     }
 
     return true;
+  }
+
+  public handlePwaInstalledTrigger(): void {
+    if (this.currentSession || getAllLocalIdentities().length > 0) return;
+    void this.handleGoogleOneClickAuth().catch(() => {
+      // Alguns navegadores bloqueiam popup fora de clique direto; CTA Google segue visível no ecrã de entrada
+    });
+  }
+
+  public async handleGoogleOneClickAuth(): Promise<void> {
+    const authRes = await signInWithGooglePopupAccount();
+    const prog = getLocalOnboardingProgress(authRes.uid);
+    if (!authRes.needsPinSetup && authRes.existingLocalIdentity && prog?.completed) {
+      await this.unlockWithLocalIdentity(authRes.existingLocalIdentity, undefined, {
+        skipPinCheckIfAuthed: true,
+      });
+      return;
+    }
+
+    this.ui.openGoogleOnboardingAfterAuth(authRes, {
+      onCompleted: async (identity, pin) => {
+        await this.unlockWithLocalIdentity(identity, pin, {
+          skipPinCheckIfAuthed: true,
+        });
+      },
+    });
   }
 
   /**
@@ -4011,6 +4064,11 @@ export class Talk2TMApp {
     if (details?.photoUrl && /^https:\/\//i.test(details.photoUrl)) {
       cacheCandidatePhotoUrl(uid, details.photoUrl);
       this.ui.refreshAccountAvatars(uid, details.photoUrl);
+    } else if (details && Object.prototype.hasOwnProperty.call(details, 'photoUrl') && !details.photoUrl) {
+      invalidateCandidatePhotoUrl(uid);
+      if (this.currentSession?.userId !== uid) {
+        this.ui.refreshAccountAvatars(uid, null);
+      }
     }
     return details;
   }
@@ -4585,7 +4643,7 @@ export class Talk2TMApp {
           this.hubConversations = [res.conversation, ...this.hubConversations];
         }
       }
-      this.ui.updateDatingMatches(nextMatches, uid);
+      this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(nextMatches, uid), uid);
       this.renderConnectHubData();
     } else {
       this.maybePromptJitNotifications();
@@ -4600,7 +4658,7 @@ export class Talk2TMApp {
       this.hubDatingMatches = this.hubDatingMatches.map((m) =>
         m.matchId === updatedMatch.matchId ? updatedMatch : m
       );
-      this.ui.updateDatingMatches(this.hubDatingMatches, uid);
+      this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(this.hubDatingMatches, uid), uid);
     }
     const conv = await ensureConversationForDatingMatch(match);
     await saveLocalConversation(conv).catch(() => {});
@@ -4616,7 +4674,7 @@ export class Talk2TMApp {
       : [updated, ...this.hubDatingMatches];
     this.hubDatingMatches = nextMatches;
     saveLocalDatingMatches(uid, nextMatches);
-    this.ui.updateDatingMatches(nextMatches, uid);
+    this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(nextMatches, uid), uid);
     this.renderConnectHubData();
     this.ui.showTemporaryNotice(t('dating.unmatchDoneNotice'));
   }

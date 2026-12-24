@@ -47,6 +47,7 @@ import type { StorageAvailabilityResult } from '../media/photo';
 import {
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
+  getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
   getUnseenDatingMatches,
   sanitizeVisibleDatingBio,
@@ -75,11 +76,16 @@ import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
 import { getLocalConversationsForUser } from '../storage/indexeddb';
 import { PWAPromptBar } from './pwa-prompt';
+import {
+  GoogleOnboardingWizard,
+  type GoogleOnboardingWizardCallbacks,
+} from './google-onboarding-wizard';
 import { getCountryByIso, getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '../utils/phone';
 import { createPhoneInputField, PhoneInputField } from './phone-input';
 import { clearReloadDraft, getActiveBuildVersion, loadReloadDraft, saveReloadDraft } from '../utils/build-info';
 import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, type SupportedLocale, t, TranslationKey } from '../i18n';
 import {
+  GooglePopupAuthResult,
   LocalIdentity,
   buildPickerAccountSummary,
   getAllLocalIdentities,
@@ -129,6 +135,8 @@ export interface UIEvents {
   onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenAdminRoute?: () => void;
+  onGoogleAuth?: () => Promise<void> | void;
+  onPwaInstalled?: () => void;
   onLockToCalculator: () => void;
   onSendMessage: (text: string) => void;
   onLoadOlder: () => void;
@@ -297,6 +305,7 @@ export class ChatUI {
 
   private lockScreen!: Talk2TMLockScreen;
   private pwaPromptBar!: PWAPromptBar;
+  private googleOnboardingWizard?: GoogleOnboardingWizard;
   private lastConnectionState: ConnectionState = 'conectando';
   private isEphemeralActive = false;
 
@@ -791,7 +800,11 @@ export class ChatUI {
     this.appWrapper.className = 'talk2tm-shell';
 
     // Notificação Fina de Instalação PWA
-    this.pwaPromptBar = new PWAPromptBar(this.appWrapper);
+    this.pwaPromptBar = new PWAPromptBar(this.appWrapper, {
+      onInstalled: () => {
+        this.events.onPwaInstalled?.();
+      },
+    });
 
     // 1. Tela de entrada direta Talk2TM
     this.lockScreen = new Talk2TMLockScreen(this.appWrapper, {
@@ -811,6 +824,7 @@ export class ChatUI {
       onOpenAdminRoute: () => {
         this.events.onOpenAdminRoute?.();
       },
+      onGoogleAuth: this.events.onGoogleAuth,
       onSelectLocale: (locale) => {
         this.settings = { ...this.settings, language: locale };
         return this.events.onSelectLocale?.(locale);
@@ -4904,7 +4918,7 @@ export class ChatUI {
           acc.displayName,
           acc.uid,
           'sm',
-          this.resolveAccountAvatarPhoto(acc.uid, true)
+          this.resolveAccountAvatarPhoto(acc.uid, isCurrent)
         )
       );
 
@@ -5092,8 +5106,11 @@ export class ChatUI {
     if (isSelf && this.selfPhotoOverrideByUid.has(cleanUid)) {
       return this.selfPhotoOverrideByUid.get(cleanUid) || undefined;
     }
-    if (isSelf || allowDeviceAccountPreview) {
+    if (isSelf) {
       return getOwnCachedPhotoUrl(cleanUid) || getCachedCandidatePhotoUrl(cleanUid);
+    }
+    if (allowDeviceAccountPreview) {
+      return getOwnApprovedPhotoUrl(cleanUid) || getCachedCandidatePhotoUrl(cleanUid);
     }
     return getCachedCandidatePhotoUrl(cleanUid);
   }
@@ -5388,6 +5405,7 @@ export class ChatUI {
     this.resetDeleteAccountConfirmState();
     this.resetRemoveDeviceConfirmState();
     this.lockScreen.hide();
+    this.googleOnboardingWizard?.close();
     this.headerEl.style.display = 'none';
     this.passViewEl.style.display = 'none';
     if (this.landingViewEl) this.landingViewEl.style.display = 'none';
@@ -5400,6 +5418,37 @@ export class ChatUI {
     this.activeHubDest = 'discover';
     this.unseenDatingMatchCount = 0;
     this.syncDatingTabLabel();
+  }
+
+  public openGoogleOnboardingAfterAuth(
+    authRes: GooglePopupAuthResult,
+    callbacks: Omit<GoogleOnboardingWizardCallbacks, 'extractError'>
+  ): void {
+    if (!this.googleOnboardingWizard) {
+      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, {
+        ...callbacks,
+        extractError: (err) => this.extractReadableError(err),
+      });
+    }
+    this.googleOnboardingWizard.openAfterGoogleAuth(authRes);
+  }
+
+  public openGoogleOnboardingResume(
+    identity: LocalIdentity,
+    pin: string | undefined,
+    callbacks: Omit<GoogleOnboardingWizardCallbacks, 'extractError'>
+  ): void {
+    if (!this.googleOnboardingWizard) {
+      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, {
+        ...callbacks,
+        extractError: (err) => this.extractReadableError(err),
+      });
+    }
+    this.googleOnboardingWizard.openResumeForIdentity(identity, pin);
+  }
+
+  public closeGoogleOnboardingWizard(): void {
+    this.googleOnboardingWizard?.close();
   }
 
   public showLockView(): void {
@@ -6617,7 +6666,11 @@ export class ChatUI {
     const myUid = this.currentSession?.userId || '';
     const isSelf = Boolean(myUid && target.uid === myUid);
     const isLegacyTarget = isProtectedLegacyUid(target.uid);
-    const resolvedPhoto = target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null;
+    const hasExplicitNoPhoto =
+      target.photoUrl === null && Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
+    const resolvedPhoto = hasExplicitNoPhoto
+      ? null
+      : target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null;
 
     if (resolvedPhoto) {
       this.publicProfileHeroWrapEl.style.display = 'block';
@@ -6980,9 +7033,13 @@ export class ChatUI {
     if (!this.publicProfileModalEl || !target?.uid) return;
     const fetchNonce = ++this.activeProfileFetchNonce;
     this.isProfilePhotoExpanded = false;
+    const hasExplicitNoPhoto =
+      target.photoUrl === null && Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
     this.activeProfileTarget = {
       ...target,
-      photoUrl: target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null,
+      photoUrl: hasExplicitNoPhoto
+        ? null
+        : target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null,
     };
 
     const needsBackgroundFetch = Boolean(

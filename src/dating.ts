@@ -178,6 +178,18 @@ export function getCachedCandidatePhotoUrl(uid?: string | null): string | undefi
   return url && url.startsWith('https://') ? url : undefined;
 }
 
+export function invalidateCandidatePhotoUrl(uid?: string | null): void {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return;
+  hydratePartnerPhotoCacheFromStorage();
+  if (partnerPhotoMemoryCache.delete(cleanUid)) {
+    writeStorageItem(
+      DATING_PARTNER_PHOTOS_CACHE_KEY,
+      JSON.stringify(Array.from(partnerPhotoMemoryCache.entries()))
+    );
+  }
+}
+
 export function normalizeCandidatePhotoUrl(url?: string | null): string | null {
   if (typeof url !== 'string') return null;
   const trimmed = url.trim();
@@ -848,6 +860,7 @@ export function rankDiscoveryCandidatesWithFallback(params: {
   filters: DatingDiscoveryFilters;
   remainingToday: number;
   allowRecycleEvaluated?: boolean;
+  allowBroadFallback?: boolean;
 }): DatingProfile[] {
   const limitCount = Math.max(0, Math.min(DATING_DAILY_DISCOVERY_LIMIT, params.remainingToday));
   if (limitCount === 0) return [];
@@ -855,6 +868,7 @@ export function rankDiscoveryCandidatesWithFallback(params: {
   const recycleOpts = {
     allowRecycleEvaluated: params.allowRecycleEvaluated ?? Boolean(params.viewer.evaluationsByUid),
   };
+  const allowBroadFallback = params.allowBroadFallback === true;
 
   const eligible: DatingProfile[] = [];
   const seenUids = new Set<string>();
@@ -862,7 +876,11 @@ export function rankDiscoveryCandidatesWithFallback(params: {
   for (const candidate of params.rawCandidates) {
     if (!candidate?.uid || seenUids.has(candidate.uid)) continue;
     seenUids.add(candidate.uid);
-    if (isDiscoveryCandidateCollectible(candidate, params.viewer, recycleOpts)) {
+    const passesEligibility = allowBroadFallback
+      ? isDiscoveryCandidateCollectible(candidate, params.viewer, recycleOpts) &&
+        (!params.viewer.gender || seekingMatchesGender(candidate.seeking, params.viewer.gender))
+      : isExactDiscoveryMatch(candidate, params.viewer, params.filters, recycleOpts);
+    if (passesEligibility) {
       eligible.push(candidate);
     }
   }
@@ -2029,6 +2047,7 @@ export async function discoverDatingProfiles(params: {
   filters: DatingDiscoveryFilters;
   cursorUpdatedAt?: string;
   matchedPartnerUids?: ReadonlySet<string>;
+  allowExplicitWidening?: boolean;
   deps?: DiscoverDatingDeps;
 }): Promise<DatingDiscoveryResult> {
   const { viewerProfile, filters, deps } = params;
@@ -2217,7 +2236,7 @@ export async function discoverDatingProfiles(params: {
     lastCursor = stageCursor;
   };
 
-  // 1. Tenta primeiro o escopo exato dos filtros (país + cidade)
+  // 1. Consulta estritamente o escopo pedido pelos filtros ativos (sem alargamento silencioso)
   if (filters.countryCode) {
     await scanScope({
       countryCode: filters.countryCode,
@@ -2226,30 +2245,36 @@ export async function discoverDatingProfiles(params: {
       stopWhenExactWithPhoto: true,
       maxPages: DATING_MAX_PAGES_PER_DISCOVERY,
     });
-  }
-
-  // 2. Se filtrava cidade específica e ainda faltam inéditos na fila, alarga para o país inteiro (máx. 2 páginas)
-  const freshAfterStage1Count = pool.filter(
-    (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
-  ).length;
-  if (filters.countryCode && filterCityKey && freshAfterStage1Count < refreshedQuota.remainingToday) {
+  } else {
     await scanScope({
-      countryCode: filters.countryCode,
-      stopWhenExactWithPhoto: false,
-      maxPages: 2,
+      initialCursor: params.cursorUpdatedAt,
+      stopWhenExactWithPhoto: true,
+      maxPages: DATING_MAX_PAGES_PER_DISCOVERY,
     });
   }
 
-  // 3. Se ainda faltam sugestões inéditas, alarga para toda a plataforma mantendo orçamento mínimo de leituras
-  const freshPoolCount = pool.filter(
-    (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
-  ).length;
-  if (freshPoolCount < refreshedQuota.remainingToday) {
-    await scanScope({
-      initialCursor: !filters.countryCode ? params.cursorUpdatedAt : undefined,
-      stopWhenExactWithPhoto: false,
-      maxPages: !filters.countryCode ? DATING_MAX_PAGES_PER_DISCOVERY : 2,
-    });
+  // 2. Alargamento país/plataforma ocorre apenas quando solicitado explicitamente pelo utilizador
+  if (params.allowExplicitWidening === true) {
+    const freshAfterStage1Count = pool.filter(
+      (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
+    ).length;
+    if (filters.countryCode && filterCityKey && freshAfterStage1Count < refreshedQuota.remainingToday) {
+      await scanScope({
+        countryCode: filters.countryCode,
+        stopWhenExactWithPhoto: false,
+        maxPages: 2,
+      });
+    }
+
+    const freshPoolCount = pool.filter(
+      (item) => getDiscoveryRecycleTier(item.uid, viewerScope, recycleOpts) === 0
+    ).length;
+    if (filters.countryCode && freshPoolCount < refreshedQuota.remainingToday) {
+      await scanScope({
+        stopWhenExactWithPhoto: false,
+        maxPages: 2,
+      });
+    }
   }
 
   const collected = rankDiscoveryCandidatesWithFallback({
@@ -2258,6 +2283,7 @@ export async function discoverDatingProfiles(params: {
     filters,
     remainingToday: refreshedQuota.remainingToday,
     allowRecycleEvaluated: true,
+    allowBroadFallback: params.allowExplicitWidening === true,
   });
 
   for (const item of collected) {
@@ -2795,3 +2821,62 @@ export async function markDatingMatchChatStarted(params: {
   }
 }
 
+export function buildWizardDatingProfileInput(params: {
+  displayName: string;
+  age?: number;
+  adultConfirmed?: boolean;
+  gender?: DatingGender;
+  seeking?: DatingSeeking;
+  countryCode?: string;
+  city?: string;
+  bio?: string;
+  intent?: DatingIntent;
+}): DatingProfileInput | null {
+  const ageNum = Number(params.age);
+  if (!Number.isInteger(ageNum) || ageNum < DATING_MIN_AGE || ageNum > DATING_MAX_AGE) {
+    return null;
+  }
+  if (params.adultConfirmed !== true) {
+    return null;
+  }
+  if (!isValidGender(params.gender) || !isValidSeeking(params.seeking)) {
+    return null;
+  }
+  const countryCode = normalizeDatingCountryCode(params.countryCode || '');
+  const city = normalizeCityName(params.city || '');
+  if (!countryCode || !city || !normalizeCityKey(city)) {
+    return null;
+  }
+  const cleanName = sanitizeName(params.displayName || '') || 'Talk2TM';
+  const cleanBio =
+    sanitizeDatingBio(params.bio || '') || t('dating.defaultBio');
+  const intent: DatingIntent = isValidIntent(params.intent) ? params.intent : 'meet_people';
+  return {
+    displayName: cleanName,
+    age: ageNum,
+    gender: params.gender,
+    seeking: params.seeking,
+    countryCode,
+    city,
+    bio: cleanBio,
+    intent,
+    adultConfirmed: true,
+    termsAccepted: true,
+    discoverable: true,
+    paused: false,
+  };
+}
+
+export function canCreateRemoteDatingProfileFromWizardState(params: {
+  displayName: string;
+  age?: number;
+  adultConfirmed?: boolean;
+  gender?: DatingGender;
+  seeking?: DatingSeeking;
+  countryCode?: string;
+  city?: string;
+}): boolean {
+  const candidate = buildWizardDatingProfileInput(params);
+  if (!candidate) return false;
+  return validateDatingProfileInput(candidate).valid;
+}

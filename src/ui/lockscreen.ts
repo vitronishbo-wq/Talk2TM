@@ -52,6 +52,7 @@ export interface Talk2TMLockCallbacks {
   onOpenRecovery: () => void;
   onOpenLogin?: () => void;
   onOpenAdminRoute?: () => void;
+  onGoogleAuth?: () => Promise<void> | void;
   onSelectLocale?: (locale: SupportedLocale) => void | Promise<void>;
   resolveAccountPhoto?: (uid: string) => string | undefined;
   extractError?: (err: unknown) => string;
@@ -96,6 +97,9 @@ export class Talk2TMLockScreen {
   private identifierInput!: HTMLInputElement;
   private pinFieldEl!: HTMLElement;
   private pinLabelEl!: HTMLLabelElement;
+  private pin6WrapEl!: HTMLElement;
+  private pin6Boxes: HTMLInputElement[] = [];
+  private pin6ShakeTimerId: ReturnType<typeof setTimeout> | null = null;
   private pinWrapEl!: HTMLElement;
   private pinInput!: HTMLInputElement;
   private pinToggleBtn!: HTMLButtonElement;
@@ -107,6 +111,10 @@ export class Talk2TMLockScreen {
   private submitBtn!: HTMLButtonElement;
   private submitSpinnerEl!: HTMLElement;
   private submitTextEl!: HTMLElement;
+  private contingencyBtnEl!: HTMLButtonElement;
+  private googleBtnEl!: HTMLButtonElement;
+  private googleBtnTextEl!: HTMLElement;
+  private isGoogleAuthRunning = false;
   private createBtnEl!: HTMLButtonElement;
   private recoverBtnEl!: HTMLButtonElement;
   private pillarsFooterEl!: HTMLElement;
@@ -433,7 +441,91 @@ export class Talk2TMLockScreen {
     this.pinWrapEl.appendChild(this.pinInput);
     this.pinWrapEl.appendChild(this.pinToggleBtn);
 
+    // PinPad6 estrito para modo returning-device (6 quadradinhos separados [0..5])
+    this.pin6WrapEl = document.createElement('div');
+    this.pin6WrapEl.className = 'ttm-lock-pin6';
+    this.pin6WrapEl.setAttribute('role', 'group');
+    this.pin6WrapEl.setAttribute('aria-label', t('lock.pinLabel'));
+    this.pin6Boxes = [];
+    for (let i = 0; i < 6; i++) {
+      const box = document.createElement('input');
+      box.type = 'password';
+      box.className = 'ttm-lock-pin6-box';
+      box.inputMode = 'numeric';
+      box.pattern = '[0-9]*';
+      box.maxLength = 1;
+      box.autocomplete = i === 0 ? 'one-time-code' : 'off';
+      box.setAttribute('data-pin-index', String(i));
+      box.setAttribute('aria-label', t('lock.pinDigitAria', { index: i + 1 }));
+
+      box.addEventListener('input', () => {
+        this.clearFeedback();
+        const raw = box.value || '';
+        if (isAdminRouteSequence(raw)) {
+          this.clear();
+          this.callbacks.onOpenAdminRoute?.();
+          return;
+        }
+        const digits = raw.replace(/\D/g, '');
+        if (!digits) {
+          box.value = '';
+          return;
+        }
+        if (digits.length > 1) {
+          this.fillPin6FromIndex(digits.length >= 6 ? 0 : i, digits);
+          return;
+        }
+        box.value = digits;
+        if (i < 5) {
+          this.pin6Boxes[i + 1]?.focus();
+        }
+        if (this.getPin6Value().length === 6) {
+          void this.submitPin6Auto();
+        }
+      });
+
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace') {
+          if (box.value) {
+            box.value = '';
+          } else if (i > 0) {
+            e.preventDefault();
+            this.pin6Boxes[i - 1].value = '';
+            this.pin6Boxes[i - 1].focus();
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft' && i > 0) {
+          e.preventDefault();
+          this.pin6Boxes[i - 1].focus();
+          return;
+        }
+        if (e.key === 'ArrowRight' && i < 5) {
+          e.preventDefault();
+          this.pin6Boxes[i + 1].focus();
+        }
+      });
+
+      box.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const pasted = e.clipboardData?.getData('text') || '';
+        if (isAdminRouteSequence(pasted)) {
+          this.clear();
+          this.callbacks.onOpenAdminRoute?.();
+          return;
+        }
+        const digits = pasted.replace(/\D/g, '');
+        if (!digits) return;
+        const startAt = digits.length >= 6 ? 0 : i;
+        this.fillPin6FromIndex(startAt, digits);
+      });
+
+      this.pin6Boxes.push(box);
+      this.pin6WrapEl.appendChild(box);
+    }
+
     this.pinFieldEl.appendChild(this.pinLabelEl);
+    this.pinFieldEl.appendChild(this.pin6WrapEl);
     this.pinFieldEl.appendChild(this.pinWrapEl);
 
     this.feedbackEl = document.createElement('div');
@@ -458,6 +550,38 @@ export class Talk2TMLockScreen {
     this.submitBtn.appendChild(this.submitSpinnerEl);
     this.submitBtn.appendChild(this.submitTextEl);
 
+    this.contingencyBtnEl = document.createElement('button');
+    this.contingencyBtnEl.type = 'button';
+    this.contingencyBtnEl.className = 'ttm-lock-link ttm-lock-contingency-btn';
+    this.contingencyBtnEl.textContent = t('lock.contingencyBtn');
+    this.contingencyBtnEl.addEventListener('click', () => {
+      this.isManualIdentifierOpen = true;
+      this.clearPinInput();
+      this.clearFeedback();
+      this.syncIdentifierFieldVisibility();
+      setTimeout(() => {
+        if (this.isVisible) {
+          this.pinInput?.focus();
+        }
+      }, 20);
+    });
+
+    this.googleBtnEl = document.createElement('button');
+    this.googleBtnEl.type = 'button';
+    this.googleBtnEl.className = 'ttm-lock-google-btn';
+    const googleIcon = document.createElement('span');
+    googleIcon.className = 'ttm-lock-google-icon';
+    googleIcon.setAttribute('aria-hidden', 'true');
+    googleIcon.innerHTML =
+      '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.05 3.02l3.31 2.57c1.93-1.78 3.04-4.4 3.04-7.5 0-.72-.06-1.41-.19-2.08H12z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.31-2.57c-.92.62-2.1.99-3.31.99-2.55 0-4.71-1.72-5.48-4.04H3.1v2.64A9.99 9.99 0 0 0 12 22z"/><path fill="#4A90E2" d="M6.52 13.95A5.99 5.99 0 0 1 6.2 12c0-.68.12-1.33.32-1.95V7.41H3.1A9.99 9.99 0 0 0 2 12c0 1.61.39 3.13 1.1 4.59l3.42-2.64z"/><path fill="#FBBC05" d="M12 6.01c1.47 0 2.79.5 3.83 1.5l2.87-2.87C16.95 2.98 14.7 2 12 2a9.99 9.99 0 0 0-8.9 5.41l3.42 2.64C7.29 7.73 9.45 6.01 12 6.01z"/></svg>';
+    this.googleBtnTextEl = document.createElement('span');
+    this.googleBtnTextEl.textContent = t('lock.googleContinueBtn');
+    this.googleBtnEl.appendChild(googleIcon);
+    this.googleBtnEl.appendChild(this.googleBtnTextEl);
+    this.googleBtnEl.addEventListener('click', () => {
+      void this.handleGoogleClick();
+    });
+
     this.formEl.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.handleSubmit();
@@ -467,6 +591,8 @@ export class Talk2TMLockScreen {
     this.formEl.appendChild(this.pinFieldEl);
     this.formEl.appendChild(this.feedbackEl);
     this.formEl.appendChild(this.submitBtn);
+    this.formEl.appendChild(this.contingencyBtnEl);
+    this.formEl.appendChild(this.googleBtnEl);
 
     // 2d. Ligações secundárias no cartão
     const footerActions = document.createElement('div');
@@ -882,10 +1008,30 @@ export class Talk2TMLockScreen {
     }
   }
 
+  private isReturningDeviceMode(): boolean {
+    return Boolean(this.selectedUid && !this.isManualIdentifierOpen);
+  }
+
   private syncIdentifierFieldVisibility(): void {
-    if (!this.identifierFieldEl) return;
-    // Campo @username sempre visível e editável abaixo do seletor de conta
-    this.identifierFieldEl.style.display = 'block';
+    const returningMode = this.isReturningDeviceMode();
+    if (this.identifierFieldEl) {
+      this.identifierFieldEl.style.display = returningMode ? 'none' : 'block';
+    }
+    if (this.pin6WrapEl) {
+      this.pin6WrapEl.style.display = returningMode ? 'grid' : 'none';
+    }
+    if (this.pinWrapEl) {
+      this.pinWrapEl.style.display = returningMode ? 'none' : 'flex';
+    }
+    if (this.submitBtn) {
+      this.submitBtn.style.display = returningMode ? 'none' : 'inline-flex';
+    }
+    if (this.contingencyBtnEl) {
+      this.contingencyBtnEl.style.display = returningMode ? 'inline-flex' : 'none';
+    }
+    if (this.googleBtnEl) {
+      this.googleBtnEl.style.display = this.callbacks.onGoogleAuth ? 'inline-flex' : 'none';
+    }
     if (this.identifierHeaderEl) {
       const hasSaved = getAllLocalIdentities().length > 0;
       this.identifierHeaderEl.style.display =
@@ -893,7 +1039,123 @@ export class Talk2TMLockScreen {
     }
   }
 
+  private getPin6Value(): string {
+    return this.pin6Boxes.map((b) => b.value || '').join('');
+  }
+
+  private fillPin6FromIndex(startIdx: number, digits: string): void {
+    const clean = digits.replace(/\D/g, '');
+    if (!clean) return;
+    let cursor = Math.max(0, Math.min(5, startIdx));
+    for (let k = 0; k < clean.length && cursor < 6; k++, cursor++) {
+      this.pin6Boxes[cursor].value = clean[k];
+    }
+    const focusIdx = Math.min(5, cursor);
+    this.pin6Boxes[focusIdx]?.focus();
+    if (this.getPin6Value().length === 6) {
+      void this.submitPin6Auto();
+    }
+  }
+
+  private clearAndShakePin6(): void {
+    this.clearPinInput();
+    if (this.pin6WrapEl) {
+      this.pin6WrapEl.classList.remove('is-shake');
+      this.pin6WrapEl.classList.add('is-shake');
+      if (this.pin6ShakeTimerId) {
+        clearTimeout(this.pin6ShakeTimerId);
+      }
+      this.pin6ShakeTimerId = setTimeout(() => {
+        this.pin6WrapEl?.classList.remove('is-shake');
+      }, 420);
+    }
+    this.pin6Boxes[0]?.focus();
+  }
+
+  private async submitPin6Auto(): Promise<void> {
+    if (!this.isVisible || this.isSubmitting || !this.isReturningDeviceMode()) return;
+    const pin6 = this.getPin6Value();
+    if (!/^\d{6}$/.test(pin6)) return;
+
+    this.clearFeedback();
+    if (
+      (!this.identifierInput.value.trim() || this.isSelectedMigratedOriginForPin(pin6)) &&
+      this.tryLegacyPinUnlock(pin6)
+    ) {
+      return;
+    }
+
+    const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
+    if (blockState?.blocked) {
+      this.showBlockedFeedback(blockState.remainingMs);
+      this.clearAndShakePin6();
+      return;
+    }
+
+    if (!this.callbacks.onCheckCustomPin) return;
+    const seqId = ++this.quickCheckSeq;
+    this.isSubmitting = true;
+    try {
+      const ok = await this.callbacks.onCheckCustomPin(pin6, pin6, this.selectedUid);
+      if (ok && seqId === this.quickCheckSeq) {
+        this.clear();
+        return;
+      }
+      if (seqId === this.quickCheckSeq) {
+        const failState = this.callbacks.onRecordFailedPinAttempt?.();
+        if (failState?.blocked) {
+          this.showBlockedFeedback(failState.remainingMs);
+        } else {
+          this.showErrorMessage(t('lock.wrongPin'), 'pin');
+        }
+        this.clearAndShakePin6();
+      }
+    } catch (err) {
+      if (seqId === this.quickCheckSeq) {
+        this.showErrorMessage(
+          this.callbacks.extractError?.(err) ||
+            (err instanceof Error ? err.message : t('lock.wrongPin')),
+          'pin'
+        );
+        this.clearAndShakePin6();
+      }
+    } finally {
+      this.isSubmitting = false;
+    }
+  }
+
+  private async handleGoogleClick(): Promise<void> {
+    if (!this.callbacks.onGoogleAuth || this.isGoogleAuthRunning || this.isSubmitting) return;
+    this.clearFeedback();
+    this.isGoogleAuthRunning = true;
+    if (this.googleBtnEl) {
+      this.googleBtnEl.disabled = true;
+    }
+    if (this.googleBtnTextEl) {
+      this.googleBtnTextEl.textContent = t('lock.googleSigningIn');
+    }
+    try {
+      await this.callbacks.onGoogleAuth();
+    } catch (err) {
+      this.showErrorMessage(
+        this.callbacks.extractError?.(err) ||
+          (err instanceof Error ? err.message : t('app.unexpectedError'))
+      );
+    } finally {
+      this.isGoogleAuthRunning = false;
+      if (this.googleBtnEl) {
+        this.googleBtnEl.disabled = false;
+      }
+      if (this.googleBtnTextEl) {
+        this.googleBtnTextEl.textContent = t('lock.googleContinueBtn');
+      }
+    }
+  }
+
   private getPinValue(): string {
+    if (this.isReturningDeviceMode()) {
+      return this.getPin6Value();
+    }
     return this.pinInput ? this.pinInput.value : '';
   }
 
@@ -901,9 +1163,17 @@ export class Talk2TMLockScreen {
     if (this.pinInput) {
       this.pinInput.value = '';
     }
+    for (const box of this.pin6Boxes) {
+      box.value = '';
+    }
   }
 
   private focusPinInput(): void {
+    if (this.isReturningDeviceMode()) {
+      const firstEmpty = this.pin6Boxes.find((b) => !b.value) || this.pin6Boxes[0];
+      firstEmpty?.focus();
+      return;
+    }
     this.pinInput?.focus();
   }
 
@@ -1197,6 +1467,9 @@ export class Talk2TMLockScreen {
         this.pinInput.setAttribute('aria-describedby', 'ttm-lock-feedback');
       }
     }
+    for (const box of this.pin6Boxes) {
+      box.setAttribute('aria-invalid', String(invalidTarget === 'pin'));
+    }
     if (message) {
       this.identifierInput.setAttribute('aria-describedby', 'ttm-lock-feedback');
     }
@@ -1218,6 +1491,9 @@ export class Talk2TMLockScreen {
     if (this.pinInput) {
       this.pinInput.removeAttribute('aria-invalid');
       this.pinInput.removeAttribute('aria-describedby');
+    }
+    for (const box of this.pin6Boxes) {
+      box.removeAttribute('aria-invalid');
     }
   }
 
@@ -1250,7 +1526,11 @@ export class Talk2TMLockScreen {
     if (localMatch) {
       if (pin.length < 6) {
         this.showErrorMessage(t('lock.enterPinPrompt'), 'pin');
-        this.focusPinInput();
+        if (this.isReturningDeviceMode()) {
+          this.clearAndShakePin6();
+        } else {
+          this.focusPinInput();
+        }
         return;
       }
 
@@ -1272,7 +1552,11 @@ export class Talk2TMLockScreen {
             } else {
               this.showErrorMessage(t('lock.wrongPin'), 'pin');
             }
-            this.focusPinInput();
+            if (this.isReturningDeviceMode()) {
+              this.clearAndShakePin6();
+            } else {
+              this.focusPinInput();
+            }
             return;
           }
 
@@ -1437,6 +1721,18 @@ export class Talk2TMLockScreen {
     if (this.pinInput) {
       this.pinInput.placeholder = t('login.pinPlaceholder');
       this.pinInput.setAttribute('aria-label', t('lock.pinLabel'));
+    }
+    if (this.pin6WrapEl) {
+      this.pin6WrapEl.setAttribute('aria-label', t('lock.pinLabel'));
+    }
+    for (let i = 0; i < this.pin6Boxes.length; i++) {
+      this.pin6Boxes[i].setAttribute('aria-label', t('lock.pinDigitAria', { index: i + 1 }));
+    }
+    if (this.contingencyBtnEl) {
+      this.contingencyBtnEl.textContent = t('lock.contingencyBtn');
+    }
+    if (this.googleBtnTextEl && !this.isGoogleAuthRunning) {
+      this.googleBtnTextEl.textContent = t('lock.googleContinueBtn');
     }
     this.syncPinVisibilityUI();
     if (!this.isSubmitting) {

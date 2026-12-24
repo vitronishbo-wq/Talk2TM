@@ -136,6 +136,9 @@ import {
   sealPhoneForVault,
   unsealPhoneFromVault,
   isMigratedAccountIncomplete,
+  getLocalOnboardingProgress,
+  saveLocalOnboardingProgress,
+  clearLocalOnboardingProgress,
   LocalIdentity,
 } from '../src/identity';
 import {
@@ -252,7 +255,10 @@ import {
   upsertOwnDatingProfileWithSyncMeta,
   validateDatingFilters,
   validateDatingProfileInput,
+  buildWizardDatingProfileInput,
+  canCreateRemoteDatingProfileFromWizardState,
 } from '../src/dating';
+import { canSkipOnboardingStep, ONBOARDING_WIZARD_STEPS } from '../src/ui/google-onboarding-wizard';
 import {
   ACTIVITY_CHECKIN_CODE_LENGTH,
   checkActivityCheckInRateLimit,
@@ -4967,7 +4973,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
 
-    assert(rulesSrc.includes("data.photoStatus in ['approved', 'pending']") && rulesSrc.includes('photoBlurDataUrl'), 'firestore.rules deve suportar publish-first e photoBlurDataUrl validado');
+    assert(
+      !rulesSrc.includes("data.photoStatus in ['approved', 'pending']") &&
+        rulesSrc.includes("data.photoStatus == 'pending'") &&
+        rulesSrc.includes('photoBlurDataUrl'),
+      'firestore.rules deve restringir escrita do dono a photoStatus == pending e validar photoBlurDataUrl'
+    );
     assert(
       ciSrc.includes('--only firestore:rules,firestore:indexes') &&
         ciSrc.includes('VITE_PHOTO_STORAGE_ENDPOINT') &&
@@ -6157,7 +6168,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       photoUrl: 'https://cdn.talk2tm.test/hidden.webp',
     });
 
-    const fallbackQueue = rankDiscoveryCandidatesWithFallback({
+    const strictGuestQueue = rankDiscoveryCandidatesWithFallback({
       rawCandidates: [hiddenBlockedOrUnderage, noExactGlobalTextOnly, noExactOtherCountryPhoto, noExactSameCountry],
       viewer: {
         uid: 'viewer_guest',
@@ -6175,10 +6186,33 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
     });
     assert(
+      strictGuestQueue.length === 0,
+      'Sem allowBroadFallback explícito, rankDiscoveryCandidatesWithFallback deve respeitar estritamente filtros ativos'
+    );
+
+    const fallbackQueue = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [hiddenBlockedOrUnderage, noExactGlobalTextOnly, noExactOtherCountryPhoto, noExactSameCountry],
+      viewer: {
+        uid: 'viewer_guest',
+        gender: undefined,
+        countryCode: 'AO',
+        cityKey: 'luanda',
+      },
+      filters: {
+        seeking: 'women',
+        minAge: 20,
+        maxAge: 30,
+        countryCode: 'AO',
+        city: 'Luanda',
+      },
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+      allowBroadFallback: true,
+    });
+    assert(
       fallbackQueue.length === 2 &&
         fallbackQueue[0].uid === 'fallback_country_photo' &&
         fallbackQueue[1].uid === 'fallback_global_photo',
-      'Mesmo sem correspondência exata ou sem perfil próprio, rankDiscoveryCandidatesWithFallback deve sugerir apenas perfis elegíveis com foto aprovada ordenados por proximidade'
+      'Com allowBroadFallback explícito, rankDiscoveryCandidatesWithFallback deve sugerir apenas perfis elegíveis com foto aprovada ordenados por proximidade'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
@@ -6583,7 +6617,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'doesCandidateMatchActiveFilters deve distinguir exatamente perfis dentro vs fora dos filtros ativos'
     );
 
-    const mixedRanked = rankDiscoveryCandidatesWithFallback({
+    const strictMixedRanked = rankDiscoveryCandidatesWithFallback({
       rawCandidates: [
         viewerProfile,
         ineligiblePaused,
@@ -6610,12 +6644,44 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
     });
     assert(
-      mixedRanked.map((c) => c.uid).join(',') ===
-        'exact_match_photo,fb_close_city_age,fb_same_country,fb_global_gender,fb_far_global',
-      `Priority 1 exato com foto aprovada deve vir em 1.º (sem foto excluído), seguido pelo fallback ordenado do mais próximo ao mais distante (recebido: ${mixedRanked.map((c) => c.uid).join(',')})`
+      strictMixedRanked.map((c) => c.uid).join(',') === 'exact_match_photo',
+      `Modo estrito padrão deve manter apenas correspondências exatas e bilateralmente compatíveis (recebido: ${strictMixedRanked.map((c) => c.uid).join(',')})`
     );
 
-    // Garante que mesmo em perfis reciclados (tier > 0), exatos vencem fallback
+    const mixedRanked = rankDiscoveryCandidatesWithFallback({
+      rawCandidates: [
+        viewerProfile,
+        ineligiblePaused,
+        ineligibleHidden,
+        ineligibleSuspended,
+        ineligibleUnderage,
+        ineligibleBlocked,
+        ineligibleNoPhoto,
+        fallbackFarGlobal,
+        fallbackGlobalGenderMatch,
+        fallbackSameCountry,
+        fallbackCloseCityAge,
+        exactApprovedMatch,
+      ],
+      viewer: {
+        uid: viewerProfile.uid,
+        gender: viewerProfile.gender,
+        age: viewerProfile.age,
+        countryCode: viewerProfile.countryCode,
+        cityKey: viewerProfile.cityKey,
+        blockedUids: new Set(['excluded_blocked']),
+      },
+      filters: strictFilters,
+      remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
+      allowBroadFallback: true,
+    });
+    assert(
+      mixedRanked.map((c) => c.uid).join(',') ===
+        'exact_match_photo,fb_close_city_age,fb_same_country,fb_global_gender',
+      `Com alargamento explícito, exato vem em 1.º e incompatível bilateral (fb_far_global) continua excluído (recebido: ${mixedRanked.map((c) => c.uid).join(',')})`
+    );
+
+    // Garante que mesmo em perfis reciclados (tier > 0), exatos vencem fallback e compatibilidade bilateral é preservada
     const recycledExact = makeProfile('recycled_exact', {
       photoUrl: 'https://cdn.talk2tm.test/re.webp',
     });
@@ -6624,6 +6690,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       city: 'Rio',
       cityKey: 'rio',
       gender: 'man',
+      seeking: 'all',
       age: 49,
       photoUrl: 'https://cdn.talk2tm.test/rf.webp',
     });
@@ -6643,13 +6710,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       filters: strictFilters,
       remainingToday: DATING_DAILY_DISCOVERY_LIMIT,
       allowRecycleEvaluated: true,
+      allowBroadFallback: true,
     });
     assert(
       recycledMixed.map((c) => c.uid).join(',') === 'recycled_exact,recycled_fallback',
       'Mesmo entre perfis reciclados, compatíveis exatos têm prioridade absoluta sobre fallback'
     );
 
-    // Simula discoverDatingProfiles via fetchScopePage: 0 exatos -> preenche com fallback global sem vazio
+    // Simula discoverDatingProfiles via fetchScopePage: carregamento automático NÃO alarga silenciosamente; alargamento ocorre só com ação explícita
     const remoteDataset = [
       viewerProfile,
       ineligiblePaused,
@@ -6660,7 +6728,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     ];
     addBlockedUidLocally(viewerProfile.uid, 'excluded_blocked');
 
-    let queryCalls = 0;
+    let strictAutoQueries = 0;
     const filterMatchesScope = (
       p: import('../src/types').DatingProfile,
       scope: { countryCode?: string; cityKey?: string }
@@ -6671,10 +6739,31 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       return true;
     };
 
+    const strictAutoDiscovery = await discoverDatingProfiles({
+      viewerProfile,
+      viewerUid: viewerProfile.uid,
+      filters: strictFilters,
+      deps: {
+        skipEvaluationSync: true,
+        fetchScopePage: async (scope) => {
+          strictAutoQueries++;
+          return remoteDataset.filter((p) => filterMatchesScope(p, scope));
+        },
+      },
+    });
+    assert(
+      strictAutoDiscovery.candidates.length === 0 &&
+        strictAutoDiscovery.exhaustedReason === 'no_matches' &&
+        strictAutoQueries === 1,
+      `Carregamento automático sem exatos na cidade NÃO deve alargar filtros silenciosamente (queries=${strictAutoQueries}, candidates=${strictAutoDiscovery.candidates.length})`
+    );
+
+    let queryCalls = 0;
     const zeroExactDiscovery = await discoverDatingProfiles({
       viewerProfile,
       viewerUid: viewerProfile.uid,
       filters: strictFilters,
+      allowExplicitWidening: true,
       deps: {
         skipEvaluationSync: true,
         fetchScopePage: async (scope) => {
@@ -6684,21 +6773,21 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       },
     });
     assert(
-      zeroExactDiscovery.candidates.length === 3 &&
+      zeroExactDiscovery.candidates.length === 2 &&
         zeroExactDiscovery.exhaustedReason === undefined &&
         zeroExactDiscovery.candidates.map((c) => c.uid).join(',') ===
-          'fb_same_country,fb_global_gender,fb_far_global' &&
+          'fb_same_country,fb_global_gender' &&
         queryCalls === 3,
-      `Com 0 exatos na cidade, Discover nunca deve ficar vazio e deve alargar país->plataforma com orçamento finito (3 queries pequenas; obtido=${zeroExactDiscovery.candidates.map((c) => c.uid).join(',')}, queries=${queryCalls})`
+      `Com alargamento explícito do utilizador e 0 exatos na cidade, deve alargar país->plataforma preservando bilateralidade e orçamento finito (queries=${queryCalls}, obtido=${zeroExactDiscovery.candidates.map((c) => c.uid).join(',')})`
     );
 
-    // Economia de leituras: se a cidade já fornece >= 5 candidatos frescos, NÃO dispara Stage 2 nem Stage 3
+    // Economia de leituras: se a cidade já fornece >= 5 candidatos estritos, faz apenas 1 query
     const luandaPool = Array.from({ length: 5 }, (_, idx) =>
       makeProfile(`luanda_${idx}`, {
         countryCode: 'AO',
         city: 'Luanda',
         cityKey: 'luanda',
-        age: 32 + idx, // fora do filtro 23..30, mas na mesma cidade!
+        age: 24 + idx,
         photoUrl: `https://cdn.talk2tm.test/l_${idx}.webp`,
       })
     );
@@ -6717,10 +6806,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     });
     assert(
       citySaturatedRes.candidates.length === DATING_DAILY_DISCOVERY_LIMIT && budgetQueryCalls === 1,
-      `Quando o escopo exato da cidade já preenche os ${DATING_DAILY_DISCOVERY_LIMIT} lugares da fila, não deve gastar leituras extras em país/plataforma (queries=${budgetQueryCalls})`
+      `Quando o escopo exato da cidade já preenche os ${DATING_DAILY_DISCOVERY_LIMIT} lugares da fila, não deve gastar leituras extras (queries=${budgetQueryCalls})`
     );
 
-    // Quando literalmente não existe nenhum outro utilizador elegível na plataforma -> estado vazio verdadeiro
+    // Quando literalmente não existe nenhum outro utilizador elegível -> estado vazio com apenas 1 query exata
     let emptyQueryCalls = 0;
     const trulyEmptyRes = await discoverDatingProfiles({
       viewerProfile,
@@ -6739,8 +6828,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       trulyEmptyRes.candidates.length === 0 &&
         trulyEmptyRes.exhaustedReason === 'no_matches' &&
-        emptyQueryCalls === 3,
-      'Só deve devolver fila vazia com no_matches quando literalmente zero perfis elegíveis existem na plataforma'
+        emptyQueryCalls === 1,
+      'Sem alargamento explícito, estado vazio deve respeitar filtro ativo com apenas 1 query de escopo exato'
     );
 
     // UI + Locales: grelha mosaico unificada, texto de estado vazio e fallback server-first
@@ -7889,14 +7978,17 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       await setAppLocale('en');
       const host = createFakeEl('div');
       let unlockedPin = '';
+      let failAttempt = true;
       const lock = new Talk2TMLockScreen(host, {
         onUnlock: () => {},
         onCheckCustomPin: async (_d, pin) => {
+          if (failAttempt && pin === '998877') return false;
           unlockedPin = pin;
           return true;
         },
         onOpenOnboarding: () => {},
         onOpenRecovery: () => {},
+        onGoogleAuth: async () => {},
         onSelectLocale: async (loc) => {
           await setAppLocale(loc);
         },
@@ -7905,6 +7997,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
       const idInput = host.querySelector('#ttm-login-identifier');
       const pinInput = host.querySelector('#ttm-login-pin');
+      const pin6Wrap = host.querySelector('.ttm-lock-pin6');
+      const pin6Boxes = host.querySelectorAll('.ttm-lock-pin6-box');
+      const contingencyBtn = host.querySelector('.ttm-lock-contingency-btn');
+      const googleBtn = host.querySelector('.ttm-lock-google-btn');
       const showBtn = host.querySelector('.ttm-lock-pin-show-btn');
       const switchTrigger = host.querySelector('.ttm-lock-account-trigger');
       const modalBackdrop = host.querySelector('.ttm-lock-modal-backdrop');
@@ -7912,8 +8008,47 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       const langBtn = host.querySelector('.ttm-lock-lang-btn');
       const form = host.querySelector('.ttm-lock-form');
 
-      // @username sempre visível e editável mesmo com conta guardada
-      assert(idInput?.parentElement?.style?.display !== 'none' && idInput?.value === '@Marcelo', '@username deve estar sempre visível e editável abaixo do seletor');
+      // Modo returning-device: apenas seletor + PinPad6 visível (@username oculto fora do fluxo primário)
+      assert(
+        idInput?.parentElement?.style?.display === 'none' &&
+          pin6Wrap?.style?.display === 'grid' &&
+          pin6Boxes.length === 6 &&
+          googleBtn?.style?.display === 'inline-flex',
+        'Modo returning-device deve ocultar @username e apresentar PinPad6 de 6 caixas + botão Google 1-click'
+      );
+
+      // Erro no PinPad6: limpa caixas e ativa shake
+      pin6Boxes[0].dispatchEvent({
+        type: 'paste',
+        preventDefault: () => {},
+        clipboardData: { getData: () => '99-88-77' },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert(
+        pin6Boxes.every((b: any) => b.value === '') && pin6Wrap.classList.contains('is-shake'),
+        'PIN incorreto no PinPad6 deve limpar todas as caixas e aplicar classe is-shake'
+      );
+
+      // Paste sanitizado no PinPad6: auto-submit no 6º dígito sem Enter
+      failAttempt = false;
+      pin6Boxes[0].dispatchEvent({
+        type: 'paste',
+        preventDefault: () => {},
+        clipboardData: { getData: () => '65-43-21' },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert(
+        unlockedPin === '654321',
+        'Paste sanitizado de 6 dígitos no PinPad6 deve disparar auto-submit sem Enter'
+      );
+
+      // Reexibir para testar rota de contingência (PIN > 6 dígitos + @username)
+      lock.show();
+      contingencyBtn.dispatchEvent({ type: 'click' });
+      assert(
+        idInput?.parentElement?.style?.display === 'block' && idInput?.value === '@Marcelo',
+        'Rota de contingência deve reexibir @username editável'
+      );
 
       // PIN > 6 dígitos + paste + show/hide
       pinInput.dispatchEvent({
@@ -7921,14 +8056,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         preventDefault: () => {},
         clipboardData: { getData: () => '12-34-56-78-90' },
       });
-      assert(pinInput.value === '1234567890' && pinInput.maxLength >= 64, 'Campo único de PIN deve aceitar colagem limpa e PIN longo (>6 dígitos)');
+      assert(pinInput.value === '1234567890' && pinInput.maxLength >= 64, 'Rota de contingência deve aceitar colagem limpa e PIN longo (>6 dígitos)');
       assert(pinInput.type === 'password' && showBtn.textContent === 'show', 'Toggle inicial do PIN deve mostrar "show"');
       showBtn.dispatchEvent({ type: 'click' });
       assert(pinInput.type === 'text' && showBtn.textContent === 'hide', 'Clique em show deve revelar PIN e alternar texto para "hide"');
 
       // Switch abre modal mesmo com 1 conta + focus trap + Escape devolve foco ao gatilho
-      switchTrigger.focus();
-      switchTrigger.dispatchEvent({ type: 'click' });
+      const currentSwitchTrigger = host.querySelector('.ttm-lock-account-trigger') || switchTrigger;
+      currentSwitchTrigger.focus();
+      currentSwitchTrigger.dispatchEvent({ type: 'click' });
       await new Promise((r) => setTimeout(r, 10));
       assert(modalBackdrop.style.display === 'flex' && modalBackdrop.getAttribute('aria-labelledby') === 'ttm-lock-modal-title', 'Switch com 1 conta deve abrir modal de seleção de contas');
       assert(modalBackdrop.querySelector('.ttm-lock-modal-other') !== null, 'Modal aberto deve conter opção de usar outra conta');
@@ -7941,7 +8077,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       lockRoot.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault: () => {} });
       assert(activeElementRef === modalClose, 'Tab no último botão do modal deve ciclar foco para o primeiro botão');
       lockRoot.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} });
-      assert(modalBackdrop.style.display === 'none' && activeElementRef === switchTrigger, 'Escape deve fechar o modal e devolver foco ao botão Switch');
+      assert(modalBackdrop.style.display === 'none' && activeElementRef === currentSwitchTrigger, 'Escape deve fechar o modal e devolver foco ao botão Switch');
 
       // Scroll chevron ⌄ com ARIA e scroll suave
       assert(Boolean(scrollBtn.getAttribute('aria-label')), 'Botão inferior ⌄ deve possuir aria-label localizado');
@@ -7958,10 +8094,11 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         'Alternância de idioma na entrada deve aguardar dicionário assíncrono e atualizar os textos para PT'
       );
 
-      // Submissão com PIN longo
+      // Submissão com PIN longo na rota de contingência
+      unlockedPin = '';
       form.dispatchEvent({ type: 'submit', preventDefault: () => {} });
       await new Promise((r) => setTimeout(r, 10));
-      assert(unlockedPin === '1234567890', 'Submissão com PIN de 10 dígitos deve validar sem truncar aos 6 dígitos');
+      assert(unlockedPin === '1234567890', 'Submissão com PIN de 10 dígitos na contingência deve validar sem truncar aos 6 dígitos');
     } finally {
       globalThis.localStorage = origLs;
       if (origDoc === undefined) delete (globalThis as Record<string, unknown>).document;
@@ -8198,6 +8335,168 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       (globalThis as any).document = prevImgGlobals.document;
       (globalThis as any).FileReader = prevImgGlobals.FileReader;
     }
+
+    // 6. Guarda para perfis legados sem photoStatus, respeito a photoUrl: null explícito e sincronia admin de suspensão
+    assert(
+      shouldDisplayCandidatePhoto({
+        photoUrl: 'https://cdn.talk2tm.test/legacy_no_status.webp',
+      }) === false,
+      'Perfil legado sem photoStatus nunca deve ser exibido no mosaico Discover'
+    );
+    const mergedCleared = mergeExplorableProfileTarget(
+      {
+        uid: 'uid_cleared_photo',
+        displayName: 'Clara',
+        photoUrl: 'https://cdn.talk2tm.test/old_cached.webp',
+        source: 'people',
+      },
+      {
+        uid: 'uid_cleared_photo',
+        photoUrl: null,
+        datingLoaded: true,
+      }
+    );
+    assert(
+      mergedCleared.photoUrl === null,
+      'mergeExplorableProfileTarget deve limpar photoUrl antigo quando o servidor devolve photoUrl: null explícito'
+    );
+    const adminModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/admin.ts'), 'utf8');
+    const privModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
+    const domModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    assert(
+      adminModSrc.includes("doc(db, 'datingProfiles', params.uid)") &&
+        adminModSrc.includes('suspended: true') &&
+        privModSrc.includes("dp.suspended === true || dp.photoStatus !== 'approved'") &&
+        domModSrc.includes('this.resolveAccountAvatarPhoto(acc.uid, isCurrent)') &&
+        domModSrc.includes('getOwnApprovedPhotoUrl(cleanUid)') &&
+        panelModSrc.includes("profilePhotoStatus !== 'rejected' && profilePhotoStatus !== 'none'"),
+      'Sincronia admin de suspensão, limpeza de photoUrl não aprovado, isolamento de avatares e guarda do editor devem estar integrados'
+    );
+  });
+
+  // 130. Onboarding Google Wizard: persistência local merge:true (skippedSteps, currentStep, address sem internalSecret) e guardas Dating (+18 / pending)
+  await checkAsync('Onboarding Wizard: persistência local merge:true por UID (sem internalSecret), Skip 3..8 e guarda +18 antes de escrita Dating', async () => {
+    const store = new Map<string, string>();
+    const fakeStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: (k) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      },
+    };
+
+    assert(
+      ONBOARDING_WIZARD_STEPS.length === 8 &&
+        !canSkipOnboardingStep(1) &&
+        !canSkipOnboardingStep(2) &&
+        canSkipOnboardingStep(3) &&
+        canSkipOnboardingStep(5) &&
+        canSkipOnboardingStep(8),
+      'Wizard deve possuir 8 passos e permitir Skip apenas nos passos 3..8'
+    );
+
+    const p1 = saveLocalOnboardingProgress(
+      'uid_wiz_1',
+      {
+        currentStep: 3,
+        completedSteps: ['handle', 'phone'],
+        address: 'Rua da Missão 42',
+        internalSecret: 'must_never_be_saved',
+      } as any,
+      { merge: true, storage: fakeStorage }
+    );
+    const p2 = saveLocalOnboardingProgress(
+      'uid_wiz_1',
+      {
+        currentStep: 6,
+        skippedSteps: ['nationality', 'city'],
+      },
+      { merge: true, storage: fakeStorage }
+    );
+    const loaded = getLocalOnboardingProgress('uid_wiz_1', fakeStorage);
+    assert(
+      loaded !== null &&
+        loaded.currentStep === 6 &&
+        loaded.address === 'Rua da Missão 42' &&
+        loaded.completedSteps.includes('handle') &&
+        loaded.skippedSteps.includes('nationality') &&
+        loaded.skippedSteps.includes('city') &&
+        !(loaded as unknown as Record<string, unknown>).internalSecret &&
+        p1.uid === 'uid_wiz_1' &&
+        p2.currentStep === 6,
+      'saveLocalOnboardingProgress deve fazer merge:true por uid preservando address/completedSteps/skippedSteps e nunca guardar internalSecret'
+    );
+
+    // Guarda +18 / mínimos antes da primeira escrita remota em datingProfiles
+    assert(
+      !canCreateRemoteDatingProfileFromWizardState({
+        displayName: 'Sofia',
+        age: 17,
+        adultConfirmed: true,
+        gender: 'woman',
+        seeking: 'men',
+        countryCode: 'AO',
+        city: 'Luanda',
+      }) &&
+        !canCreateRemoteDatingProfileFromWizardState({
+          displayName: 'Sofia',
+          age: 24,
+          adultConfirmed: false,
+          gender: 'woman',
+          seeking: 'men',
+          countryCode: 'AO',
+          city: 'Luanda',
+        }) &&
+        !canCreateRemoteDatingProfileFromWizardState({
+          displayName: 'Sofia',
+          age: 24,
+          adultConfirmed: true,
+          gender: 'woman',
+          seeking: 'men',
+          countryCode: 'AO',
+          city: '',
+        }),
+      'Guarda do wizard deve bloquear escrita remota em datingProfiles sem idade >= 18, adultConfirmed:true e mínimos válidos'
+    );
+
+    const validInput = buildWizardDatingProfileInput({
+      displayName: 'Sofia',
+      age: 24,
+      adultConfirmed: true,
+      gender: 'woman',
+      seeking: 'men',
+      countryCode: 'AO',
+      city: 'Luanda',
+    });
+    assert(
+      validInput !== null &&
+        validInput.adultConfirmed === true &&
+        validInput.termsAccepted === true &&
+        !('photoStatus' in validInput),
+      'buildWizardDatingProfileInput deve garantir adultConfirmed:true e nunca forçar photoStatus:approved'
+    );
+
+    const wizardSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/google-onboarding-wizard.ts'),
+      'utf8'
+    );
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    assert(
+      !wizardSrc.includes("photoStatus: 'approved'") &&
+        !wizardSrc.includes('photoStatus:"approved"') &&
+        wizardSrc.includes('updateOwnDatingPhoto') &&
+        styleSrc.includes('max-width: 380px'),
+      'Wizard nunca deve forçar photoStatus:approved e style.css deve manter cartão compacto max-width: 380px'
+    );
+
+    clearLocalOnboardingProgress('uid_wiz_1', fakeStorage);
+    assert(
+      getLocalOnboardingProgress('uid_wiz_1', fakeStorage) === null,
+      'clearLocalOnboardingProgress deve limpar estado do uid informado'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

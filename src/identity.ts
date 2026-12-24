@@ -10,7 +10,9 @@
  */
 
 import {
+  LocalOnboardingProgress,
   LoginDirectoryEntry,
+  OnboardingWizardStepId,
   PhoneDirectoryEntry,
   PublicDirectoryEntry,
   UsernameDirectoryEntry,
@@ -32,6 +34,7 @@ import {
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   updatePassword,
@@ -82,6 +85,7 @@ import {
 
 const LOCAL_IDENTITY_V1_KEY = 'talk2tm_identity_v1';
 const LOCAL_VAULT_V2_KEY = 'talk2tm_identities_v2';
+const LOCAL_ONBOARDING_V1_KEY = 'talk2tm_onboarding_v1';
 const PIN_GUARD_STORAGE_KEY = 'talk2tm_pin_guard_v1';
 const PIN_GUARD_STALE_RESET_MS = 30 * 60_000;
 const PIN_PROGRESSIVE_DELAYS_MS = [
@@ -880,6 +884,7 @@ export function clearLocalIdentity(
   try {
     s.removeItem(LOCAL_VAULT_V2_KEY);
     s.removeItem(LOCAL_IDENTITY_V1_KEY);
+    s.removeItem(LOCAL_ONBOARDING_V1_KEY);
   } catch {
     // Falha silenciosa
   }
@@ -923,6 +928,7 @@ export function applyLocalResetEpochIfNeeded(
 
     s.removeItem(LOCAL_VAULT_V2_KEY);
     s.removeItem(LOCAL_IDENTITY_V1_KEY);
+    s.removeItem(LOCAL_ONBOARDING_V1_KEY);
     s.removeItem('talk2tm_session');
 
     // Remove monitorContext apenas se pertencia a uma conversa bilateral (mantém truman-maezinha intacto)
@@ -1625,16 +1631,26 @@ export async function authenticateVaultIdentity(
                 fallbackEmail !== currentIdentity.internalEmail.toLowerCase()
               ) {
                 cred = await signInWithEmailAndPassword(auth, fallbackEmail, secret);
+              } else if (
+                currentIdentity.googleLinked &&
+                !currentIdentity.legacyOrigin &&
+                (signInErr?.code === 'auth/invalid-credential' ||
+                  signInErr?.code === 'auth/wrong-password' ||
+                  signInErr?.code === 'auth/operation-not-allowed')
+              ) {
+                cred = null;
               } else {
                 throw signInErr;
               }
             }
-            if (cred.user.uid !== currentIdentity.uid) {
-              await signOut(auth).catch(() => {});
-              syncAuthState(null);
-              throw new Error(t('err.localAccountNotFound'));
+            if (cred) {
+              if (cred.user.uid !== currentIdentity.uid) {
+                await signOut(auth).catch(() => {});
+                syncAuthState(null);
+                throw new Error(t('err.localAccountNotFound'));
+              }
+              syncAuthState(cred.user);
             }
-            syncAuthState(cred.user);
           } else if (hadDifferentAuthUser) {
             await signOut(auth).catch(() => {});
             syncAuthState(null);
@@ -2369,6 +2385,7 @@ export async function forgetAccountFromDevice(
   const exclusiveConvIds = conversationIds.filter((cid) => !sharedConvIds.has(cid));
 
   removeAccountFromLocalVault(uid, exclusiveConvIds, storage);
+  clearLocalOnboardingProgress(uid, storage);
   await clearAccountScopedIndexedDBData(exclusiveConvIds, uid);
 }
 
@@ -3156,4 +3173,424 @@ export async function completeMigratedRegistration(
   };
 }
 
+function readOnboardingProgressMap(
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): Record<string, LocalOnboardingProgress> {
+  const s = getStorageOrNull(storage);
+  if (!s) return {};
+  try {
+    const raw = s.getItem(LOCAL_ONBOARDING_V1_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, LocalOnboardingProgress> = {};
+    for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const rec = val as Record<string, unknown>;
+      if (typeof rec.uid !== 'string' || !rec.uid) continue;
+      const { internalSecret: _drop, ...safeRec } = rec;
+      out[k] = {
+        ...(safeRec as unknown as LocalOnboardingProgress),
+        uid: rec.uid,
+        currentStep:
+          typeof rec.currentStep === 'number' && rec.currentStep >= 1 && rec.currentStep <= 8
+            ? Math.floor(rec.currentStep)
+            : 1,
+        skippedSteps: Array.isArray(rec.skippedSteps)
+          ? (Array.from(new Set(rec.skippedSteps)) as OnboardingWizardStepId[])
+          : [],
+        completedSteps: Array.isArray(rec.completedSteps)
+          ? (Array.from(new Set(rec.completedSteps)) as OnboardingWizardStepId[])
+          : [],
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getLocalOnboardingProgress(
+  uid: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): LocalOnboardingProgress | null {
+  if (!uid) return null;
+  const map = readOnboardingProgressMap(storage);
+  return map[uid] || null;
+}
+
+export function saveLocalOnboardingProgress(
+  uid: string,
+  patch: Partial<Omit<LocalOnboardingProgress, 'uid'>>,
+  options?: {
+    merge?: boolean;
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  }
+): LocalOnboardingProgress {
+  const s = getStorageOrNull(options?.storage);
+  const merge = options?.merge !== false;
+  const map = readOnboardingProgressMap(options?.storage);
+  const prev = merge ? map[uid] : undefined;
+  const now = new Date().toISOString();
+
+  const rawSafePatch = { ...(patch as Record<string, unknown>) };
+  delete rawSafePatch.internalSecret;
+
+  const incomingCompleted = Array.isArray(patch.completedSteps)
+    ? (patch.completedSteps as OnboardingWizardStepId[])
+    : [];
+  const incomingSkipped = Array.isArray(patch.skippedSteps)
+    ? (patch.skippedSteps as OnboardingWizardStepId[])
+    : [];
+
+  const baseCompleted = merge && prev ? prev.completedSteps : [];
+  const baseSkipped = merge && prev ? prev.skippedSteps : [];
+
+  const nextCompletedSet = new Set<OnboardingWizardStepId>([...baseCompleted, ...incomingCompleted]);
+  const nextSkippedSet = new Set<OnboardingWizardStepId>([...baseSkipped, ...incomingSkipped]);
+  for (const c of incomingCompleted) {
+    nextSkippedSet.delete(c);
+  }
+  for (const sk of incomingSkipped) {
+    nextCompletedSet.delete(sk);
+  }
+
+  const nextCurrentStep =
+    typeof patch.currentStep === 'number' && Number.isFinite(patch.currentStep)
+      ? Math.max(1, Math.min(8, Math.floor(patch.currentStep)))
+      : prev?.currentStep || 1;
+
+  const nextRecord: LocalOnboardingProgress = {
+    ...(prev || {
+      uid,
+      currentStep: 1,
+      skippedSteps: [],
+      completedSteps: [],
+      updatedAt: now,
+    }),
+    ...(rawSafePatch as Partial<LocalOnboardingProgress>),
+    uid,
+    currentStep: nextCurrentStep,
+    skippedSteps: Array.from(nextSkippedSet),
+    completedSteps: Array.from(nextCompletedSet),
+    updatedAt: now,
+  };
+
+  if (s) {
+    try {
+      map[uid] = nextRecord;
+      s.setItem(LOCAL_ONBOARDING_V1_KEY, JSON.stringify(map));
+    } catch {
+      // Falha silenciosa em quota/private mode
+    }
+  }
+  return nextRecord;
+}
+
+export function clearLocalOnboardingProgress(
+  uid: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): void {
+  if (!uid) return;
+  const s = getStorageOrNull(storage);
+  if (!s) return;
+  try {
+    const map = readOnboardingProgressMap(storage);
+    if (uid in map) {
+      delete map[uid];
+      if (Object.keys(map).length === 0) {
+        s.removeItem(LOCAL_ONBOARDING_V1_KEY);
+      } else {
+        s.setItem(LOCAL_ONBOARDING_V1_KEY, JSON.stringify(map));
+      }
+    }
+  } catch {
+    // Falha silenciosa
+  }
+}
+
+export interface GooglePopupAuthResult {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoUrl: string | null;
+  existingUserDoc: Partial<UserAccount> | null;
+  existingLocalIdentity: LocalIdentity | null;
+  needsPinSetup: boolean;
+}
+
+export async function signInWithGooglePopupAccount(options?: {
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<GooglePopupAuthResult> {
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  if (!auth) {
+    throw new Error(t('err.firebaseUnavailable'));
+  }
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+  syncAuthState(cred.user);
+
+  const googleEmail = (getGoogleProviderEmail(cred.user) || cred.user.email || '').trim().toLowerCase();
+  const fallbackName = googleEmail ? googleEmail.split('@')[0] : 'Talk2TM';
+  const displayName = (cred.user.displayName || fallbackName).trim().slice(0, 30) || 'Talk2TM';
+
+  let existingUserDoc: Partial<UserAccount> | null = null;
+  if (db) {
+    try {
+      const userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      if (userSnap.exists()) {
+        existingUserDoc = userSnap.data() as Partial<UserAccount>;
+      }
+    } catch {
+      // Offline ou primeira sincronização posterior
+    }
+  }
+
+  const existingLocalIdentity =
+    getAllLocalIdentities(options?.storage).find((a) => a.uid === cred.user.uid) || null;
+
+  const needsPinSetup = Boolean(
+    !existingLocalIdentity ||
+      !existingLocalIdentity.vaultCiphertext ||
+      !existingLocalIdentity.pinFastHash ||
+      !existingLocalIdentity.pinSalt
+  );
+
+  return {
+    uid: cred.user.uid,
+    email: googleEmail,
+    displayName,
+    photoUrl: cred.user.photoURL || null,
+    existingUserDoc,
+    existingLocalIdentity,
+    needsPinSetup,
+  };
+}
+
+export async function completeGooglePinSetupAndUpsert(params: {
+  uid: string;
+  email: string;
+  displayName?: string;
+  pin: string;
+  existingUserDoc?: Partial<UserAccount> | null;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<{
+  identity: LocalIdentity;
+  progress: LocalOnboardingProgress;
+}> {
+  const cleanPin = (params.pin || '').trim();
+  if (!/^\d{6}$/.test(cleanPin)) {
+    throw new Error(t('onboarding.errPinFormat'));
+  }
+  const pinCheck = await validateLocalPin(cleanPin, false);
+  if (!pinCheck.valid) {
+    throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
+  }
+
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  const existingLocal = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid) || null;
+  const talk2tmId =
+    (params.existingUserDoc?.talk2tmId || existingLocal?.talk2tmId || '').trim() ||
+    generateTalk2TMId();
+  const cleanEmail = (params.email || existingLocal?.internalEmail || '').trim().toLowerCase();
+  const displayName =
+    (params.displayName || existingLocal?.displayName || cleanEmail.split('@')[0] || 'Talk2TM')
+      .trim()
+      .slice(0, 30) || 'Talk2TM';
+  const username =
+    (params.existingUserDoc?.username || existingLocal?.username || '').trim() || undefined;
+  const now = new Date().toISOString();
+  const accountSalt = existingLocal?.accountSalt || bytesToHex(getRandomBytes(16));
+  const vaultSecret = bytesToHex(getRandomBytes(24));
+  const sealed = await sealVaultCredentialsBundle(vaultSecret, '', cleanPin);
+
+  if (db && auth?.currentUser?.uid === params.uid) {
+    if (!params.existingUserDoc) {
+      const userAccount: UserAccount = {
+        uid: params.uid,
+        talk2tmId,
+        createdAt: now,
+        googleLinked: true,
+        ...(username ? { username } : {}),
+      };
+      const userProfile: UserProfile = {
+        talk2tmId,
+        uid: params.uid,
+        displayName,
+        active: true,
+        createdAt: now,
+        ...(username ? { username } : {}),
+      };
+      const initialPrivacy: UserPrivacySettings = {
+        uid: params.uid,
+        visibility: 'public',
+        showUsername: true,
+        showPhoto: false,
+        publicNote: '',
+        updatedAt: now,
+      };
+      saveLocalCachedUserPrivacy(initialPrivacy);
+      await setDoc(doc(db, 'users', params.uid), userAccount).catch(() => {});
+      await Promise.allSettled([
+        setDoc(doc(db, 'userProfiles', talk2tmId), userProfile),
+        setDoc(doc(db, 'userPrivacy', params.uid), initialPrivacy),
+      ]);
+    } else {
+      await updateDoc(doc(db, 'users', params.uid), {
+        googleLinked: true,
+      }).catch(() => {});
+    }
+  }
+
+  const nextIdentity: LocalIdentity = {
+    uid: params.uid,
+    talk2tmId,
+    ...(username ? { username } : {}),
+    displayName,
+    internalEmail: cleanEmail || `${params.uid}@talk2tm.google`,
+    emailVerified: true,
+    phoneHash: params.existingUserDoc?.phoneHash || existingLocal?.phoneHash || '',
+    phoneMasked: params.existingUserDoc?.phoneMasked || existingLocal?.phoneMasked || '',
+    accountSalt,
+    googleLinked: true,
+    ...(cleanEmail ? { googleEmail: cleanEmail } : {}),
+    pinLength: 6,
+    pinSalt: sealed.pinSalt,
+    pinFastHash: sealed.pinFastHash,
+    vaultIv: sealed.vaultIv,
+    vaultCiphertext: sealed.vaultCiphertext,
+    createdAt: existingLocal?.createdAt || params.existingUserDoc?.createdAt || now,
+  };
+
+  upsertLocalIdentity(nextIdentity, true, params.storage);
+  const existingProg = getLocalOnboardingProgress(params.uid, params.storage);
+  const progress = saveLocalOnboardingProgress(
+    params.uid,
+    {
+      currentStep: existingProg?.currentStep || 1,
+      displayName,
+    },
+    { merge: true, storage: params.storage }
+  );
+  return { identity: nextIdentity, progress };
+}
+
+export async function updateGoogleOnboardingHandle(params: {
+  uid: string;
+  talk2tmId: string;
+  username: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<{ username: string; displayName: string }> {
+  const check = validateUsername(params.username);
+  if (!check.valid) {
+    throw new Error(check.error || t('onboarding.errNameRequired'));
+  }
+
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  const now = new Date().toISOString();
+
+  if (db && auth?.currentUser?.uid === params.uid) {
+    const existingSnap = await getDoc(doc(db, 'usernames', check.usernameLower)).catch(() => null);
+    if (existingSnap && existingSnap.exists() && existingSnap.data()?.uid !== params.uid) {
+      throw new Error(t('err.usernameInUse'));
+    }
+
+    const usernameEntry: UsernameDirectoryEntry = {
+      usernameLower: check.usernameLower,
+      username: check.username,
+      uid: params.uid,
+      talk2tmId: params.talk2tmId,
+      visibility: 'public',
+      createdAt: now,
+    };
+    await Promise.allSettled([
+      setDoc(doc(db, 'usernames', check.usernameLower), usernameEntry),
+      updateDoc(doc(db, 'users', params.uid), { username: check.username }),
+      updateDoc(doc(db, 'userProfiles', params.talk2tmId), {
+        username: check.username,
+        displayName: check.username,
+      }),
+    ]);
+  }
+
+  const localExisting = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid);
+  if (localExisting) {
+    upsertLocalIdentity(
+      {
+        ...localExisting,
+        username: check.username,
+        displayName: check.username,
+      },
+      true,
+      params.storage
+    );
+  }
+  return { username: check.username, displayName: check.username };
+}
+
+export async function updateGoogleOnboardingPhone(params: {
+  uid: string;
+  talk2tmId: string;
+  displayName: string;
+  phone: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}): Promise<{ e164Phone: string; phoneHash: string; phoneMasked: string }> {
+  const phoneCheck = normalizePhoneNumber(params.phone);
+  if (!phoneCheck.valid || !phoneCheck.e164) {
+    throw new Error(phoneCheck.error || t('onboarding.errPhoneInvalid'));
+  }
+
+  const e164Phone = phoneCheck.e164;
+  const phoneHash = await hashPhoneNumber(e164Phone);
+  const phoneMasked = maskPhoneNumber(e164Phone);
+
+  await initFirebase();
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDB();
+  const now = new Date().toISOString();
+
+  if (db && auth?.currentUser?.uid === params.uid) {
+    const existingPhoneSnap = await getDoc(doc(db, 'phoneLookup', phoneHash)).catch(() => null);
+    if (existingPhoneSnap && existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== params.uid) {
+      throw new Error(t('err.phoneInUse'));
+    }
+
+    const directoryEntry: PhoneDirectoryEntry = {
+      phoneHash,
+      uid: params.uid,
+      talk2tmId: params.talk2tmId,
+      displayName: (params.displayName || 'Talk2TM').trim().slice(0, 30) || 'Talk2TM',
+      active: true,
+      createdAt: now,
+    };
+
+    await Promise.allSettled([
+      updateDoc(doc(db, 'users', params.uid), { phoneHash, phoneMasked }),
+      setDoc(doc(db, 'phoneLookup', phoneHash), directoryEntry),
+    ]);
+  }
+
+  const localExisting = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid);
+  if (localExisting) {
+    upsertLocalIdentity(
+      {
+        ...localExisting,
+        phoneHash,
+        phoneMasked,
+      },
+      true,
+      params.storage
+    );
+  }
+  return { e164Phone, phoneHash, phoneMasked };
+}
 

@@ -1582,7 +1582,12 @@ export class DatingPanel {
   }
 
   private renderPhotoEditorState(): void {
-    const previewUrl = this.stagedPhotoRecord?.previewDataUrl || this.currentProfile?.photoUrl || '';
+    const profilePhotoStatus = this.currentProfile?.photoStatus;
+    const existingEditablePhotoUrl =
+      profilePhotoStatus && profilePhotoStatus !== 'rejected' && profilePhotoStatus !== 'none'
+        ? this.currentProfile?.photoUrl || ''
+        : '';
+    const previewUrl = this.stagedPhotoRecord?.previewDataUrl || existingEditablePhotoUrl;
     if (previewUrl) {
       this.photoPreviewImgEl.src = previewUrl;
       this.photoPreviewImgEl.alt = this.nameInput.value || t('dating.photoLabel');
@@ -1596,7 +1601,7 @@ export class DatingPanel {
 
     const staged = this.stagedPhotoRecord;
     const isUploading = staged?.status === 'uploading';
-    const hasPublishedPhoto = Boolean(this.currentProfile?.photoUrl);
+    const hasPublishedPhoto = Boolean(existingEditablePhotoUrl);
     const hasAnyPhoto = Boolean(staged || hasPublishedPhoto);
 
     this.photoChooseBtn.disabled = this.isPhotoProcessing || isUploading;
@@ -2656,11 +2661,8 @@ export class DatingPanel {
       this.render();
       return;
     }
-
-    if (this.remainingToday > 0 && this.callbacks.onDiscover) {
-      this.isReviewingPassed = true;
-      await this.handleWidenDistanceFilters();
-    }
+    this.isReviewingPassed = false;
+    this.render();
   }
 
   private async handleExitReviewPassed(): Promise<void> {

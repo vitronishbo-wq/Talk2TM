@@ -347,10 +347,12 @@ export async function setAdminUserActiveState(params: {
     throw new Error('Contas protegidas do sistema não podem ser desactivadas.');
   }
 
-  const publicDirSnap =
+  const [publicDirSnap, datingSnap] = await Promise.all([
     params.active === false
-      ? await getDoc(doc(db, 'publicDirectory', params.uid)).catch(() => null)
-      : null;
+      ? getDoc(doc(db, 'publicDirectory', params.uid)).catch(() => null)
+      : Promise.resolve(null),
+    getDoc(doc(db, 'datingProfiles', params.uid)).catch(() => null),
+  ]);
 
   const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
@@ -364,6 +366,20 @@ export async function setAdminUserActiveState(params: {
       photoUrl: null,
       updatedAt: nowIso,
     });
+  }
+  if (datingSnap?.exists()) {
+    const currentlySuspended = datingSnap.data()?.suspended === true;
+    if (params.active === false && !currentlySuspended) {
+      batch.update(doc(db, 'datingProfiles', params.uid), {
+        suspended: true,
+        updatedAt: nowIso,
+      });
+    } else if (params.active === true && currentlySuspended) {
+      batch.update(doc(db, 'datingProfiles', params.uid), {
+        suspended: false,
+        updatedAt: nowIso,
+      });
+    }
   }
   await batch.commit();
 }

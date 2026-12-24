@@ -183,6 +183,10 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+export interface PWAPromptBarOptions {
+  onInstalled?: () => void;
+}
+
 export class PWAPromptBar {
   private container: HTMLElement;
   private bannerEl: HTMLElement | null = null;
@@ -195,9 +199,11 @@ export class PWAPromptBar {
   private continueBtnEl: HTMLButtonElement | null = null;
   private understoodBtnEl: HTMLButtonElement | null = null;
   private hintTextEl: HTMLElement | null = null;
+  private onInstalled?: () => void;
 
-  constructor(parentContainer: HTMLElement) {
+  constructor(parentContainer: HTMLElement, options?: PWAPromptBarOptions) {
     this.container = parentContainer;
+    this.onInstalled = options?.onInstalled;
     this.isStandalone = isStandaloneMode();
     this.isIOS = isAppleMobileDevice();
 
@@ -216,6 +222,12 @@ export class PWAPromptBar {
     window.addEventListener('appinstalled', () => {
       savePWAState({ decision: 'installed', timestamp: Date.now() }, this.storage);
       this.dismiss(false);
+      try {
+        window.dispatchEvent(new CustomEvent('ttm:pwa-installed'));
+      } catch {
+        // Ignore in headless/non-DOM environments
+      }
+      this.onInstalled?.();
     });
 
     // 2. Intercepta 'beforeinstallprompt'

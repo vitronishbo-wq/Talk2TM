@@ -639,3 +639,29 @@ export interface ActivityProposalInput {
   matchId?: string | null;
 }
 
+export type OnboardingWizardStepId =
+  | 'handle'
+  | 'phone'
+  | 'nationality'
+  | 'city'
+  | 'address'
+  | 'seeking'
+  | 'gender'
+  | 'photo';
+
+export interface LocalOnboardingProgress {
+  uid: string;
+  currentStep: number;
+  skippedSteps: OnboardingWizardStepId[];
+  completedSteps: OnboardingWizardStepId[];
+  address?: string;
+  nationality?: string;
+  city?: string;
+  seeking?: DatingSeeking;
+  gender?: DatingGender;
+  age?: number;
+  adultConfirmed?: boolean;
+  displayName?: string;
+  completed?: boolean;
+  updatedAt: string;
+}

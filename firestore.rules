@@ -1191,7 +1191,7 @@ service cloud.firestore {
                (!('photoBlurDataUrl' in data) || data.photoBlurDataUrl == null)
              ) ||
              (
-               data.photoStatus in ['approved', 'pending'] &&
+               data.photoStatus == 'pending' &&
                ('photoUrl' in data) && data.photoUrl is string && data.photoUrl.matches('^https://.*') &&
                ('photoPath' in data) && data.photoPath.matches('^datingPhotos/' + profileUid + '/[a-zA-Z0-9_-]{6,64}\\.webp$') &&
                (!('photoModerationNote' in data) || data.photoModerationNote == null)
@@ -1281,6 +1281,7 @@ service cloud.firestore {
                          ) ||
                          (
                            isAdmin() &&
+                           !isProtectedLegacyUid(profileUid) &&
                            request.resource.data.updatedAt is string &&
                            request.resource.data.updatedAt.size() >= 1 &&
                            request.resource.data.updatedAt.size() <= 64 &&
