@@ -982,6 +982,7 @@ export const fr: TranslationDictionary = {
   'lock.contingencyBtn': 'PIN > 6 chiffres ou autre compte',
   'lock.googleContinueBtn': 'Continuer avec Google',
   'lock.googleSigningIn': 'Connexion à Google...',
+  'lock.adminCameraAria': 'Accès rapide caméra',
 
   'wizard.pinTitle': 'Définissez votre PIN à 6 chiffres',
   'wizard.pinSubtitle': 'Utilisé pour déverrouiller Talk2TM instantanément sur cet appareil.',

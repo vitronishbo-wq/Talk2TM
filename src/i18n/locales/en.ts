@@ -980,6 +980,7 @@ export const en = {
   'lock.contingencyBtn': 'PIN > 6 digits or another account',
   'lock.googleContinueBtn': 'Continue with Google',
   'lock.googleSigningIn': 'Connecting to Google...',
+  'lock.adminCameraAria': 'Camera quick visual check',
 
   'wizard.pinTitle': 'Set your 6-digit PIN',
   'wizard.pinSubtitle': 'Used to unlock Talk2TM instantly on this device.',

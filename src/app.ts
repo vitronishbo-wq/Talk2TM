@@ -206,6 +206,11 @@ import {
   getOrCreateLegacyPairConversation,
 } from './firebase/firestore';
 import {
+  attemptAdminCameraAccess,
+  warmAdminIsolatedClient,
+  type AdminUsersPageResult,
+} from './firebase/admin';
+import {
   hasUnreadIncomingMessage,
   getSelfLastReadFromChannel,
   maxIsoDate,
@@ -369,6 +374,7 @@ export class Talk2TMApp {
   private pendingActivationIdentity: LocalIdentity | null = null;
   private pendingActivationPin: string | null = null;
   private isCheckingCustomPin: boolean = false;
+  private isOpeningAdminOverlay: boolean = false;
   private adminOverlayController: { destroy: () => Promise<void> } | null = null;
   private unsubscribeOwnProfile: Unsubscribe | null = null;
   private unsubscribeUserBlocks: Unsubscribe | null = null;
@@ -420,8 +426,8 @@ export class Talk2TMApp {
         const status = recordFailedPinAttempt();
         return { blocked: !status.allowed, remainingMs: status.remainingMs };
       },
-      onOpenAdminRoute: () => {
-        void this.openAdminOverlay();
+      onOpenAdminCamera: async () => {
+        await this.handleAdminCameraTrigger();
       },
       onGoogleAuth: async () => {
         await this.handleGoogleOneClickAuth();
@@ -758,14 +764,28 @@ export class Talk2TMApp {
     prefetchLocaleChunks();
   }
 
-  private async openAdminOverlay(): Promise<void> {
+  private async handleAdminCameraTrigger(): Promise<void> {
+    if (this.adminOverlayController || this.isOpeningAdminOverlay) return;
+    this.isOpeningAdminOverlay = true;
+    try {
+      const outcome = await attemptAdminCameraAccess();
+      if (outcome.status === 'authenticated') {
+        await this.openAdminOverlay({ initialPage: outcome.initialPage });
+      } else {
+        await this.openAdminOverlay({ initialError: outcome.errorMessage });
+      }
+    } finally {
+      this.isOpeningAdminOverlay = false;
+    }
+  }
+
+  private async openAdminOverlay(options?: {
+    initialPage?: AdminUsersPageResult;
+    initialError?: string;
+  }): Promise<void> {
     if (this.adminOverlayController) return;
 
-    // Suspende sessão PIN ou monitor passivo sem apagar o cofre local nem o MonitorContext
-    if (this.currentSession) {
-      this.leaveSession();
-    }
-    this.stopBackgroundMonitor();
+    // Preserva integralmente a sessão normal, Firebase Auth padrão e MonitorContext do utilizador.
     this.ui.hideAllPrimaryViews();
 
     try {
@@ -773,20 +793,24 @@ export class Talk2TMApp {
       if (this.adminOverlayController) return;
 
       this.adminOverlayController = mountAdminOverlay(this.ui.getAppWrapper(), {
+        initialPage: options?.initialPage,
+        initialError: options?.initialError,
         onExit: () => {
           this.adminOverlayController = null;
-          this.ui.showCalculatorView();
-          if (getMonitorContext()) {
-            this.startBackgroundMonitor(true);
+          if (this.currentSession) {
+            this.ui.showChatView(this.currentSession, this.currentRoom || undefined);
+          } else {
+            this.ui.showLockView();
           }
         },
       });
     } catch (err) {
       console.error('Erro ao abrir interface administrativa:', err);
       this.adminOverlayController = null;
-      this.ui.showCalculatorView();
-      if (getMonitorContext()) {
-        this.startBackgroundMonitor(true);
+      if (this.currentSession) {
+        this.ui.showChatView(this.currentSession, this.currentRoom || undefined);
+      } else {
+        this.ui.showLockView();
       }
       this.ui.showTemporaryNotice(t('app.adminLoadFailed'));
     }
@@ -2524,6 +2548,7 @@ export class Talk2TMApp {
 
   public async init(): Promise<void> {
     await initFirebase();
+    void warmAdminIsolatedClient();
 
     // Layer 4 — 1. Restore Firebase Auth Session (onAuthStateChanged)
     await restoreAuthSession();

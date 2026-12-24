@@ -6,7 +6,7 @@
  * - Cartão central em vidro fumado com logótipo Talk2TM, conta selecionada neste dispositivo,
  *   identificador, palavra-passe/PIN e ações secundárias
  * - Três pilares de confiança discretos no rodapé
- * Preserva 100% os códigos legados (852456, 135790) e a rota secreta Admin (*123456789*#).
+ * Preserva 100% os códigos legados (852456, 135790) com acesso administrativo discreto via ícone de câmara.
  */
 
 import { AllowedUser, getUserByPin } from '../config';
@@ -16,7 +16,6 @@ import {
   parseLoginIdentifier,
 } from '../identity';
 import { hashPhoneNumber } from '../utils/phone';
-import { isAdminRouteSequence } from '../utils/admin-route';
 import { getCurrentLocale, setAppLocale, setAppLocaleSync, type SupportedLocale, t } from '../i18n';
 
 const LOCK_LOCALE_ORDER: SupportedLocale[] = ['en', 'pt', 'es', 'fr'];
@@ -51,7 +50,7 @@ export interface Talk2TMLockCallbacks {
   onOpenOnboarding: () => void;
   onOpenRecovery: () => void;
   onOpenLogin?: () => void;
-  onOpenAdminRoute?: () => void;
+  onOpenAdminCamera?: () => Promise<void> | void;
   onGoogleAuth?: () => Promise<void> | void;
   onSelectLocale?: (locale: SupportedLocale) => void | Promise<void>;
   resolveAccountPhoto?: (uid: string) => string | undefined;
@@ -75,6 +74,8 @@ export class Talk2TMLockScreen {
   private cardEl!: HTMLElement;
   private taglineTopEl!: HTMLElement;
   private taglineBottomEl!: HTMLElement;
+  private adminCamBtnEl!: HTMLButtonElement;
+  private isAdminCameraRunning: boolean = false;
   private langBtnEl!: HTMLButtonElement;
   private langCodeEl!: HTMLElement;
   private logoWrapEl!: HTMLElement;
@@ -105,8 +106,6 @@ export class Talk2TMLockScreen {
   private pinToggleBtn!: HTMLButtonElement;
   private isPinRevealed = false;
   private isManualIdentifierOpen = false;
-  private adminKeyBuffer = '';
-  private adminKeyTimerId: ReturnType<typeof setTimeout> | null = null;
   private feedbackEl!: HTMLElement;
   private submitBtn!: HTMLButtonElement;
   private submitSpinnerEl!: HTMLElement;
@@ -235,6 +234,20 @@ export class Talk2TMLockScreen {
     editorialEl.appendChild(editorialTick);
     editorialEl.appendChild(editorialTextWrap);
 
+    const topActionsEl = document.createElement('div');
+    topActionsEl.className = 'ttm-lock-top-actions';
+
+    this.adminCamBtnEl = document.createElement('button');
+    this.adminCamBtnEl.type = 'button';
+    this.adminCamBtnEl.className = 'ttm-lock-admin-cam-btn';
+    this.adminCamBtnEl.setAttribute('aria-label', t('lock.adminCameraAria'));
+    this.adminCamBtnEl.title = t('lock.adminCameraAria');
+    this.adminCamBtnEl.innerHTML =
+      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3.2"/></svg>';
+    this.adminCamBtnEl.addEventListener('click', () => {
+      void this.handleAdminCameraClick();
+    });
+
     this.langBtnEl = document.createElement('button');
     this.langBtnEl.type = 'button';
     this.langBtnEl.className = 'ttm-lock-lang-btn';
@@ -261,8 +274,10 @@ export class Talk2TMLockScreen {
       void this.cycleLocale();
     });
 
+    topActionsEl.appendChild(this.adminCamBtnEl);
+    topActionsEl.appendChild(this.langBtnEl);
     topBarEl.appendChild(editorialEl);
-    topBarEl.appendChild(this.langBtnEl);
+    topBarEl.appendChild(topActionsEl);
 
     // 2. Palco central + Cartão de Vidro Fumado
     const stageEl = document.createElement('main');
@@ -382,11 +397,6 @@ export class Talk2TMLockScreen {
 
     this.pinInput.addEventListener('input', () => {
       const raw = this.pinInput.value;
-      if (isAdminRouteSequence(raw)) {
-        this.clear();
-        this.callbacks.onOpenAdminRoute?.();
-        return;
-      }
       const digitsOnly = raw.replace(/\D/g, '');
       if (raw !== digitsOnly) {
         this.pinInput.value = digitsOnly;
@@ -404,11 +414,6 @@ export class Talk2TMLockScreen {
     this.pinInput.addEventListener('paste', (e) => {
       e.preventDefault();
       const pasted = e.clipboardData?.getData('text') || '';
-      if (isAdminRouteSequence(pasted)) {
-        this.clear();
-        this.callbacks.onOpenAdminRoute?.();
-        return;
-      }
       const digits = pasted.replace(/\D/g, '');
       if (!digits) return;
       const start = this.pinInput.selectionStart ?? this.pinInput.value.length;
@@ -461,11 +466,6 @@ export class Talk2TMLockScreen {
       box.addEventListener('input', () => {
         this.clearFeedback();
         const raw = box.value || '';
-        if (isAdminRouteSequence(raw)) {
-          this.clear();
-          this.callbacks.onOpenAdminRoute?.();
-          return;
-        }
         const digits = raw.replace(/\D/g, '');
         if (!digits) {
           box.value = '';
@@ -509,11 +509,6 @@ export class Talk2TMLockScreen {
       box.addEventListener('paste', (e) => {
         e.preventDefault();
         const pasted = e.clipboardData?.getData('text') || '';
-        if (isAdminRouteSequence(pasted)) {
-          this.clear();
-          this.callbacks.onOpenAdminRoute?.();
-          return;
-        }
         const digits = pasted.replace(/\D/g, '');
         if (!digits) return;
         const startAt = digits.length >= 6 ? 0 : i;
@@ -751,18 +746,6 @@ export class Talk2TMLockScreen {
         if (e.key === 'Tab') {
           this.trapAccountModalFocus(e);
           return;
-        }
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        this.adminKeyBuffer = (this.adminKeyBuffer + e.key).slice(-24);
-        if (this.adminKeyTimerId) clearTimeout(this.adminKeyTimerId);
-        this.adminKeyTimerId = setTimeout(() => {
-          this.adminKeyBuffer = '';
-        }, 4000);
-        if (isAdminRouteSequence(this.adminKeyBuffer)) {
-          this.adminKeyBuffer = '';
-          this.clear();
-          this.callbacks.onOpenAdminRoute?.();
         }
       }
     });
@@ -1339,11 +1322,6 @@ export class Talk2TMLockScreen {
   private handleIdentifierInput(): void {
     this.clearFeedback();
     const raw = this.identifierInput.value;
-    if (isAdminRouteSequence(raw)) {
-      this.clear();
-      this.callbacks.onOpenAdminRoute?.();
-      return;
-    }
 
     if (this.selectedUid && raw.trim() !== this.selectedAutoIdentifier) {
       this.selectedUid = null;
@@ -1357,12 +1335,6 @@ export class Talk2TMLockScreen {
   private handlePinInput(): void {
     this.clearFeedback();
     const rawPin = this.getPinValue();
-
-    if (isAdminRouteSequence(rawPin)) {
-      this.clear();
-      this.callbacks.onOpenAdminRoute?.();
-      return;
-    }
 
     const cleanPin = rawPin.trim();
     const identifier = this.identifierInput.value.trim();
@@ -1504,12 +1476,6 @@ export class Talk2TMLockScreen {
     const identifier = this.identifierInput.value.trim();
     const pin = this.getPinValue().trim();
 
-    if (isAdminRouteSequence(identifier) || isAdminRouteSequence(pin)) {
-      this.clear();
-      this.callbacks.onOpenAdminRoute?.();
-      return;
-    }
-
     if ((!identifier || this.isSelectedMigratedOriginForPin(pin)) && (pin === '852456' || pin === '135790')) {
       if (this.tryLegacyPinUnlock(pin)) return;
     }
@@ -1629,12 +1595,29 @@ export class Talk2TMLockScreen {
     }
   }
 
+  private async handleAdminCameraClick(): Promise<void> {
+    if (this.isAdminCameraRunning || this.isSubmitting) return;
+    this.isAdminCameraRunning = true;
+    if (this.adminCamBtnEl) {
+      this.adminCamBtnEl.disabled = true;
+      this.adminCamBtnEl.setAttribute('aria-busy', 'true');
+    }
+    try {
+      await this.callbacks.onOpenAdminCamera?.();
+    } finally {
+      this.isAdminCameraRunning = false;
+      if (this.adminCamBtnEl) {
+        this.adminCamBtnEl.disabled = false;
+        this.adminCamBtnEl.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   public clear(): void {
     this.quickCheckSeq++;
     this.selectedUid = null;
     this.isManualIdentifierOpen = false;
     this.selectedAutoIdentifier = '';
-    this.adminKeyBuffer = '';
     this.closeAccountModal(false);
     if (this.identifierInput) this.identifierInput.value = '';
     this.clearPinInput();
@@ -1667,6 +1650,10 @@ export class Talk2TMLockScreen {
     }
     if (this.langCodeEl) {
       this.langCodeEl.textContent = activeCode;
+    }
+    if (this.adminCamBtnEl) {
+      this.adminCamBtnEl.setAttribute('aria-label', t('lock.adminCameraAria'));
+      this.adminCamBtnEl.title = t('lock.adminCameraAria');
     }
     if (this.langBtnEl) {
       this.langBtnEl.setAttribute('aria-label', t('lock.languageAria', { lang: activeCode }));

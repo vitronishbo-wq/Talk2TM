@@ -87,37 +87,60 @@ export interface AdminDatingPhotosPageResult {
 let adminApp: FirebaseApp | null = null;
 let adminAuth: Auth | null = null;
 let adminDb: Firestore | null = null;
+let adminInitPromise: Promise<{ auth: Auth; db: Firestore }> | null = null;
 
 async function ensureIsolatedAdminClient(): Promise<{ auth: Auth; db: Firestore }> {
   if (adminApp && adminAuth && adminDb) {
     return { auth: adminAuth, db: adminDb };
   }
-
-  const existing = getApps().find((a) => a.name === ADMIN_APP_NAME);
-  if (existing) {
-    adminApp = existing;
-  } else {
-    const options = await getFirebaseAppOptions();
-    if (!options || !options.projectId) {
-      throw new Error('Configuração Firebase indisponível para autenticação administrativa.');
-    }
-    adminApp = initializeApp(options, ADMIN_APP_NAME);
+  if (adminInitPromise) {
+    return adminInitPromise;
   }
+
+  adminInitPromise = (async () => {
+    const existing = getApps().find((a) => a.name === ADMIN_APP_NAME);
+    if (existing) {
+      adminApp = existing;
+    } else {
+      const options = await getFirebaseAppOptions();
+      if (!options || !options.projectId) {
+        throw new Error('Configuração Firebase indisponível para autenticação administrativa.');
+      }
+      adminApp = initializeApp(options, ADMIN_APP_NAME);
+    }
+
+    if (adminApp.name !== ADMIN_APP_NAME) {
+      throw new Error('Isolamento administrativo inválido: instância Firebase incorreta.');
+    }
+
+    try {
+      adminAuth = initializeAuth(adminApp, {
+        persistence: inMemoryPersistence,
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+    } catch {
+      const { getAuth } = await import('firebase/auth');
+      adminAuth = getAuth(adminApp);
+    }
+
+    adminDb = getFirestore(adminApp);
+    return { auth: adminAuth, db: adminDb };
+  })();
 
   try {
-    adminAuth = initializeAuth(adminApp, {
-      persistence: inMemoryPersistence,
-      popupRedirectResolver: browserPopupRedirectResolver,
-    });
-  } catch {
-    // Se já inicializado nesta instância nomeada, obtém via getAuth dinâmico não necessário porque guardamos adminAuth;
-    // fallback seguro caso módulo recarregue em dev:
-    const { getAuth } = await import('firebase/auth');
-    adminAuth = getAuth(adminApp);
+    return await adminInitPromise;
+  } catch (err) {
+    adminInitPromise = null;
+    throw err;
   }
+}
 
-  adminDb = getFirestore(adminApp);
-  return { auth: adminAuth, db: adminDb };
+export async function warmAdminIsolatedClient(): Promise<void> {
+  try {
+    await ensureIsolatedAdminClient();
+  } catch {
+    // Pré-aquecimento silencioso não bloqueia inicialização offline
+  }
 }
 
 export function getAdminCurrentUser(): User | null {
@@ -148,6 +171,7 @@ export async function signInAdminWithCredentials(
   try {
     await signInWithEmailAndPassword(auth, email, password);
   } catch (err: any) {
+    await signOutAdmin();
     const code = err?.code || '';
     if (
       code === 'auth/invalid-credential' ||
@@ -187,6 +211,7 @@ export async function signInAdminWithGoogle(): Promise<AdminUsersPageResult> {
   try {
     await signInWithPopup(auth, provider, browserPopupRedirectResolver);
   } catch (err: any) {
+    await signOutAdmin();
     const code = typeof err?.code === 'string' ? err.code : '';
     let message = 'Não foi possível autenticar via Google.';
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
@@ -197,6 +222,8 @@ export async function signInAdminWithGoogle(): Promise<AdminUsersPageResult> {
       message = 'Domínio não autorizado no Firebase Auth para login Google.';
     } else if (code === 'auth/operation-not-allowed') {
       message = 'Provedor Google desativado no Firebase Authentication.';
+    } else if (code === 'auth/network-request-failed') {
+      message = 'Falha de rede durante a autenticação Google.';
     }
     const authErr = new Error(message) as Error & { code?: string };
     if (code) {
@@ -218,6 +245,33 @@ export async function signInAdminWithGoogle(): Promise<AdminUsersPageResult> {
       throw permErr;
     }
     throw err;
+  }
+}
+
+export type AdminCameraAccessOutcome =
+  | { status: 'authenticated'; initialPage: AdminUsersPageResult }
+  | { status: 'fallback_login'; errorMessage: string; errorCode?: string };
+
+export async function attemptAdminCameraAccess(ops?: {
+  signInGoogle?: () => Promise<AdminUsersPageResult>;
+  signOutAdminInstance?: () => Promise<void>;
+}): Promise<AdminCameraAccessOutcome> {
+  const runSignIn = ops?.signInGoogle ?? signInAdminWithGoogle;
+  const runSignOut = ops?.signOutAdminInstance ?? signOutAdmin;
+  try {
+    const initialPage = await runSignIn();
+    return { status: 'authenticated', initialPage };
+  } catch (err: any) {
+    await runSignOut().catch(() => {});
+    const errorCode = typeof err?.code === 'string' && err.code.trim() ? err.code.trim() : undefined;
+    const rawMsg = typeof err?.message === 'string' ? err.message.trim() : '';
+    const errorMessage =
+      rawMsg || 'Não foi possível autenticar via Google. Use o formulário administrativo abaixo.';
+    return {
+      status: 'fallback_login',
+      errorMessage,
+      ...(errorCode ? { errorCode } : {}),
+    };
   }
 }
 

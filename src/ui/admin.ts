@@ -34,6 +34,7 @@ import {
   signInAdminWithGoogle,
   signOutAdmin,
   suspendReportedAccountAndResolve,
+  type AdminUsersPageResult,
 } from '../firebase/admin';
 
 export function formatAdminActivationDate(iso: string): string {
@@ -52,7 +53,11 @@ export interface AdminOverlayController {
 
 export function mountAdminOverlay(
   appWrapper: HTMLElement,
-  callbacks: { onExit: () => void }
+  callbacks: {
+    onExit: () => void;
+    initialPage?: AdminUsersPageResult;
+    initialError?: string;
+  }
 ): AdminOverlayController {
   const rootEl = document.createElement('section');
   rootEl.id = 'ttm-admin-view';
@@ -1404,9 +1409,14 @@ export function mountAdminOverlay(
     void destroy().then(() => callbacks.onExit());
   });
 
-  if (getAdminCurrentUser()) {
+  if (callbacks.initialPage && getAdminCurrentUser()) {
+    showAuthenticatedPanel(callbacks.initialPage);
+  } else if (getAdminCurrentUser()) {
     showAuthenticatedPanel();
   } else {
+    if (callbacks.initialError) {
+      loginErrorEl.textContent = callbacks.initialError;
+    }
     setTimeout(() => {
       if (!isDestroyed) emailInput.focus();
     }, 80);

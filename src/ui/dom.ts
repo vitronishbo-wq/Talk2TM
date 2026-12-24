@@ -70,7 +70,6 @@ import {
   requestWebNotificationPermission,
 } from '../notifications';
 import { formatDateSeparatorLabel, formatFullDateTime, formatTime, getLocalDateKey } from '../utils/sanitize';
-import { isAdminRouteSequence } from '../utils/admin-route';
 import { Talk2TMLockScreen } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { getPartnerLastRead } from '../firebase/firestore';
@@ -134,7 +133,7 @@ export interface UIEvents {
   ) => Promise<boolean>;
   onCheckPinAttemptBlocked?: () => { blocked: boolean; remainingMs: number } | null;
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
-  onOpenAdminRoute?: () => void;
+  onOpenAdminCamera?: () => Promise<void> | void;
   onGoogleAuth?: () => Promise<void> | void;
   onPwaInstalled?: () => void;
   onLockToCalculator: () => void;
@@ -821,9 +820,7 @@ export class ChatUI {
       onOpenRecovery: () => {
         this.showRecoveryView();
       },
-      onOpenAdminRoute: () => {
-        this.events.onOpenAdminRoute?.();
-      },
+      onOpenAdminCamera: () => this.events.onOpenAdminCamera?.(),
       onGoogleAuth: this.events.onGoogleAuth,
       onSelectLocale: (locale) => {
         this.settings = { ...this.settings, language: locale };
@@ -1089,13 +1086,6 @@ export class ChatUI {
     this.singlePassInput.maxLength = 128;
     this.singlePassInput.inputMode = 'text';
     this.singlePassInput.removeAttribute('pattern');
-    this.singlePassInput.addEventListener('input', () => {
-      if (isAdminRouteSequence(this.singlePassInput.value)) {
-        this.singlePassInput.value = '';
-        this.passErrorEl.textContent = '';
-        this.events.onOpenAdminRoute?.();
-      }
-    });
 
     this.passErrorEl = document.createElement('div');
     this.passErrorEl.className = 'ttm-error';
@@ -1158,12 +1148,6 @@ export class ChatUI {
 
       if (!pin) {
         this.passErrorEl.textContent = t('lock.enterPinPrompt');
-        return;
-      }
-
-      if (isAdminRouteSequence(pin)) {
-        this.singlePassInput.value = '';
-        this.events.onOpenAdminRoute?.();
         return;
       }
 

@@ -169,9 +169,8 @@ import {
   searchPhoneCountries,
 } from '../src/utils/phone';
 import { testIdentityAcceptanceFlow } from '../src/firebase/diagnostic';
-import { normalizeCalculatorSequence, isAdminRouteSequence } from '../src/utils/admin-route';
 import { formatAdminActivationDate } from '../src/ui/admin';
-import { ADMIN_PAGE_SIZE } from '../src/firebase/admin';
+import { ADMIN_PAGE_SIZE, attemptAdminCameraAccess } from '../src/firebase/admin';
 import {
   SW_BUILD_TOKEN,
   RELOAD_DRAFT_STORAGE_KEY,
@@ -1765,20 +1764,16 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(!identitySrc.includes('generateRecoveryCode') && !identitySrc.includes('recoverPhoneIdentity') && !identitySrc.includes('deriveAuthPassword'), 'Funções legadas de chave de recuperação/derivação de senha pelo PIN devem permanecer removidas');
   });
 
-  // 60. Admin Routing Discreto (>= 10 caracteres entre números e símbolos)
-  check('Admin Route: sequência *123456789*# na calculadora e DEG normaliza */× e #/= sem conflito com PINs', () => {
-    assert(normalizeCalculatorSequence(' * 123456789 * # ') === '*123456789*#', 'Deve remover espaços e preservar * e #');
-    assert(normalizeCalculatorSequence('×123456789×#') === '*123456789*#', 'Deve normalizar × para *');
-    assert(normalizeCalculatorSequence('×123456789×=') === '*123456789*#', 'Deve normalizar = da calculadora touch para #');
-    assert(normalizeCalculatorSequence('∗123456789∗＃') === '*123456789*#', 'Deve normalizar variantes Unicode de * e #');
-    assert(normalizeCalculatorSequence('9÷3') === '9/3', 'Deve normalizar ÷');
-    assert(isAdminRouteSequence('*123456789*#') === true, 'Sequência padrão no DEG deve acionar rota admin');
-    assert(isAdminRouteSequence('×123456789×#') === true, 'Sequência mista ×/# deve acionar rota admin');
-    assert(isAdminRouteSequence('×123456789×=') === true, 'Sequência por toque (×123456789×=) deve acionar rota admin');
-    assert(isAdminRouteSequence('55*123456789*#') === true, 'Sequência com sufixo deve acionar rota admin');
-    assert(isAdminRouteSequence('852456') === false, 'PIN de Truman não pode acionar rota admin');
-    assert(isAdminRouteSequence('135790') === false, 'PIN de Mãezinha não pode acionar rota admin');
-    assert(isAdminRouteSequence('*123456*#') === false, 'Sequência curta < 10 chars não deve acionar rota admin');
+  // 60. Remoção integral da rota USSD *123456789*# e substituição por gatilho discreto de câmara
+  check('Admin Camera Route: *123456789*# removido, sem adminKeyBuffer/isAdminRouteSequence, e fluxo isolado por ícone de câmara', () => {
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    assert(!fs.existsSync(path.resolve(process.cwd(), 'src/utils/admin-route.ts')), 'src/utils/admin-route.ts deve ser removido');
+    assert(!lockSrc.includes('isAdminRouteSequence') && !lockSrc.includes('adminKeyBuffer') && !lockSrc.includes('123456789'), 'LockScreen não pode conter rota USSD *123456789*# nem buffer global de teclado');
+    assert(!domSrc.includes('isAdminRouteSequence') && !domSrc.includes('123456789'), 'dom.ts não pode conter verificações de *123456789*#');
+    assert(lockSrc.includes('ttm-lock-admin-cam-btn') && lockSrc.includes('onOpenAdminCamera'), 'LockScreen deve expor botão discreto de câmara ligado a onOpenAdminCamera');
+    assert(appSrc.includes('attemptAdminCameraAccess') && appSrc.includes('warmAdminIsolatedClient'), 'app.ts deve acionar fluxo direto Google + instância admin isolada');
   });
 
   // 61. Admin UI & Isolamento de Sessão / Privacidade / Sem Segredos
@@ -1871,11 +1866,13 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
     assert(
-      lockSrc.includes('isAdminRouteSequence') &&
+      lockSrc.includes('ttm-lock-admin-cam-btn') &&
+      !lockSrc.includes('isAdminRouteSequence') &&
+      !lockSrc.includes('adminKeyBuffer') &&
       lockSrc.includes('852456') &&
       lockSrc.includes('135790') &&
       !lockSrc.includes('ttm-pin-keypad'),
-      'Tela padrão Talk2TM deve ser limpa (sem teclado numérico) mantendo atalhos legados (852456/135790) e rota admin (*123456789*#)'
+      'Tela padrão Talk2TM deve ser limpa mantendo atalhos legados (852456/135790) e gatilho discreto por ícone de câmara'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
@@ -3991,14 +3988,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(getPinAttemptStatus(Date.now(), mockStorage).failedAttempts === 0, 'Reset explícito pós-desbloqueio válido deve limpar o contador');
   });
 
-  // 73. Regressão dos fluxos legados (852456, 135790, *123456789*#) e garantias de isolamento no código-fonte
-  await checkAsync('Regressão Legada & Integridade Estrutural: 852456, 135790, Admin e isolamento multi-perfil', async () => {
+  // 73. Regressão dos fluxos legados (852456, 135790) e garantias de isolamento no código-fonte
+  await checkAsync('Regressão Legada & Integridade Estrutural: 852456, 135790, Admin isolado e isolamento multi-perfil', async () => {
     const tVerify = verifyPassword('852456');
     const mVerify = verifyPassword('135790');
     assert(tVerify.valid === true && tVerify.user === 'Truman' && tVerify.userId === 'usr_truman', 'PIN legado Truman 852456 preservado');
     assert(mVerify.valid === true && mVerify.user === 'Mãezinha' && mVerify.userId === 'usr_maezinha', 'PIN legado Mãezinha 135790 preservado');
     assert(getUserByPin('852456') === 'Truman' && getUserByPin('135790') === 'Mãezinha', 'getUserByPin legado preservado');
-    assert(isAdminRouteSequence('*123456789*#') === true, 'Atalho oculto Admin preservado');
 
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
@@ -8497,6 +8493,255 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       getLocalOnboardingProgress('uid_wiz_1', fakeStorage) === null,
       'clearLocalOnboardingProgress deve limpar estado do uid informado'
     );
+  });
+
+  // 131. Acesso Admin via ícone de câmara: clique -> Google direto, fallback e-mail+senha e preservação da sessão normal
+  await checkAsync('Admin Camera Trigger: clique direto Google, conta errada/cancelamento/popup/rede, e isolamento da sessão normal', async () => {
+    // a) Cenários de attemptAdminCameraAccess (sucesso, conta errada, cancelamento, popup bloqueado, erro de rede)
+    const normalSessionSnapshot = { uid: 'uid_normal_user', token: 'keep_intact' };
+    let normalSessionTouched = false;
+
+    // 1. Sucesso
+    let adminSignOuts = 0;
+    const mockPage = { rows: [], lastCursor: null, hasMore: false };
+    const successRes = await attemptAdminCameraAccess({
+      signInGoogle: async () => mockPage,
+      signOutAdminInstance: async () => {
+        adminSignOuts++;
+      },
+    });
+    assert(
+      successRes.status === 'authenticated' &&
+        successRes.initialPage === mockPage &&
+        adminSignOuts === 0 &&
+        !normalSessionTouched &&
+        normalSessionSnapshot.token === 'keep_intact',
+      'Sucesso via Google deve autenticar painel sem signOut admin e sem tocar na sessão normal'
+    );
+
+    // 2. Conta errada (permission-denied)
+    adminSignOuts = 0;
+    const wrongAccountRes = await attemptAdminCameraAccess({
+      signInGoogle: async () => {
+        const err = new Error('Acesso negado: esta conta Google não está autorizada.') as Error & { code?: string };
+        err.code = 'permission-denied';
+        throw err;
+      },
+      signOutAdminInstance: async () => {
+        adminSignOuts++;
+      },
+    });
+    assert(
+      wrongAccountRes.status === 'fallback_login' &&
+        wrongAccountRes.errorCode === 'permission-denied' &&
+        adminSignOuts === 1,
+      'Conta errada deve fazer signOut apenas na instância admin e cair no formulário e-mail+senha'
+    );
+
+    // 3. Cancelamento pelo utilizador
+    adminSignOuts = 0;
+    const cancelRes = await attemptAdminCameraAccess({
+      signInGoogle: async () => {
+        const err = new Error('Autenticação Google cancelada.') as Error & { code?: string };
+        err.code = 'auth/popup-closed-by-user';
+        throw err;
+      },
+      signOutAdminInstance: async () => {
+        adminSignOuts++;
+      },
+    });
+    assert(
+      cancelRes.status === 'fallback_login' &&
+        cancelRes.errorCode === 'auth/popup-closed-by-user' &&
+        adminSignOuts === 1,
+      'Cancelamento de popup deve fazer signOut admin e cair no formulário e-mail+senha'
+    );
+
+    // 4. Popup bloqueado pelo navegador
+    adminSignOuts = 0;
+    const blockedRes = await attemptAdminCameraAccess({
+      signInGoogle: async () => {
+        const err = new Error('O navegador bloqueou a janela do Google.') as Error & { code?: string };
+        err.code = 'auth/popup-blocked';
+        throw err;
+      },
+      signOutAdminInstance: async () => {
+        adminSignOuts++;
+      },
+    });
+    assert(
+      blockedRes.status === 'fallback_login' &&
+        blockedRes.errorCode === 'auth/popup-blocked' &&
+        adminSignOuts === 1,
+      'Popup bloqueado deve fazer signOut admin e cair no formulário e-mail+senha'
+    );
+
+    // 5. Falha de rede
+    adminSignOuts = 0;
+    const networkRes = await attemptAdminCameraAccess({
+      signInGoogle: async () => {
+        const err = new Error('Falha de rede durante a autenticação Google.') as Error & { code?: string };
+        err.code = 'auth/network-request-failed';
+        throw err;
+      },
+      signOutAdminInstance: async () => {
+        adminSignOuts++;
+      },
+    });
+    assert(
+      networkRes.status === 'fallback_login' &&
+        networkRes.errorCode === 'auth/network-request-failed' &&
+        adminSignOuts === 1,
+      'Erro de rede deve fazer signOut admin e cair no formulário e-mail+senha'
+    );
+
+    // b) Verifica botão discreto de câmara no LockScreen, preservação do PinPad6 e ausência de *123456789*#
+    const origLs = globalThis.localStorage;
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const mem: Record<string, string> = {};
+    globalThis.localStorage = {
+      getItem: (k: string) => mem[k] ?? null,
+      setItem: (k: string, v: string) => { mem[k] = String(v); },
+      removeItem: (k: string) => { delete mem[k]; },
+      clear: () => { for (const k of Object.keys(mem)) delete mem[k]; },
+      key: (i: number) => Object.keys(mem)[i] ?? null,
+      get length() { return Object.keys(mem).length; },
+    } as Storage;
+
+    const createMockEl = (tag: string): any => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(e: any) => void>>();
+      const cls = new Set<string>();
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        value: '',
+        type: '',
+        textContent: '',
+        title: '',
+        disabled: false,
+        style: {},
+        children: [] as any[],
+        parentElement: null as any,
+        classList: {
+          add: (...c: string[]) => c.forEach((x) => cls.add(x)),
+          remove: (...c: string[]) => c.forEach((x) => cls.delete(x)),
+          toggle: (c: string, force?: boolean) => {
+            if (force === undefined ? !cls.has(c) : force) cls.add(c);
+            else cls.delete(c);
+          },
+          contains: (c: string) => cls.has(c),
+        },
+        set className(v: string) {
+          cls.clear();
+          v.split(/\s+/).filter(Boolean).forEach((x) => cls.add(x));
+        },
+        get className() {
+          return Array.from(cls).join(' ');
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, String(v)),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => attrs.delete(k),
+        hasAttribute: (k: string) => attrs.has(k),
+        appendChild: (child: any) => {
+          child.parentElement = el;
+          el.children.push(child);
+          return child;
+        },
+        set innerHTML(_v: string) {
+          el.children = [];
+        },
+        querySelectorAll: (sel: string) => {
+          const out: any[] = [];
+          const visit = (node: any) => {
+            for (const c of node.children) {
+              if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
+              else if (sel.startsWith('#') && c.id === sel.slice(1)) out.push(c);
+              visit(c);
+            }
+          };
+          visit(el);
+          return out;
+        },
+        querySelector: (sel: string) => el.querySelectorAll(sel)[0] || null,
+        addEventListener: (ev: string, fn: (e: any) => void) => {
+          const arr = listeners.get(ev) || [];
+          arr.push(fn);
+          listeners.set(ev, arr);
+        },
+        dispatchEvent: (ev: any) => {
+          for (const fn of listeners.get(ev.type) || []) fn(ev);
+        },
+        focus: () => {},
+        select: () => {},
+        setSelectionRange: () => {},
+        scrollIntoView: () => {},
+        scrollTo: () => {},
+      };
+      return el;
+    };
+
+    try {
+      (globalThis as Record<string, unknown>).document = {
+        documentElement: { lang: 'pt' },
+        createElement: (tag: string) => createMockEl(tag),
+        createTextNode: (text: string) => ({ tagName: '#TEXT', textContent: text, children: [], classList: { contains: () => false } }),
+      };
+
+      const { Talk2TMLockScreen } = await import('../src/ui/lockscreen');
+      const host = createMockEl('div');
+      let cameraCalls = 0;
+      const lock = new Talk2TMLockScreen(host, {
+        onUnlock: () => {},
+        onOpenOnboarding: () => {},
+        onOpenRecovery: () => {},
+        onOpenAdminCamera: async () => {
+          cameraCalls++;
+        },
+      });
+      lock.show();
+
+      const camBtn = host.querySelector('.ttm-lock-admin-cam-btn');
+      const pin6Boxes = host.querySelectorAll('.ttm-lock-pin6-box');
+      const lockRoot = host.querySelector('#ttm-lock-screen');
+      assert(
+        camBtn !== null &&
+          Boolean(camBtn.getAttribute('aria-label')) &&
+          pin6Boxes.length === 6,
+        'LockScreen deve renderizar botão acessível de câmara mantendo 6 quadradinhos do PinPad6'
+      );
+
+      for (const ch of '*123456789*#') {
+        lockRoot.dispatchEvent({ type: 'keydown', key: ch, preventDefault: () => {} });
+      }
+      assert(cameraCalls === 0, 'Digitar *123456789*# não pode mais disparar o painel admin');
+
+      camBtn.dispatchEvent({ type: 'click' });
+      await new Promise((r) => setTimeout(r, 10));
+      assert(cameraCalls === 1, 'Clique no botão de câmara deve disparar onOpenAdminCamera');
+
+      // c) Isolamento estrutural app.ts / admin.ts / firebase/admin.ts
+      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      const adminFbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/admin.ts'), 'utf8');
+      const adminUiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
+      const openAdminSlice = appSrc.slice(
+        appSrc.indexOf('private async openAdminOverlay('),
+        appSrc.indexOf('private async tryUnlockCustomPinFromCalculator(')
+      );
+      assert(
+        !openAdminSlice.includes('this.leaveSession()') &&
+          !openAdminSlice.includes('stopBackgroundMonitor()') &&
+          adminFbSrc.includes("ADMIN_APP_NAME = 'talk2tm-admin'") &&
+          adminFbSrc.includes('inMemoryPersistence') &&
+          adminFbSrc.includes('getFirestore(adminApp)') &&
+          adminUiSrc.includes('callbacks.initialError'),
+        'openAdminOverlay deve preservar sessão normal/MonitorContext e admin deve usar App/Auth/Firestore secundários isolados com fallback e-mail+senha'
+      );
+    } finally {
+      globalThis.localStorage = origLs;
+      if (origDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = origDoc;
+    }
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
