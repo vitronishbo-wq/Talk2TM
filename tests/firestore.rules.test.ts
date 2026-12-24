@@ -3013,8 +3013,7 @@ async function runEmulatorRulesTests(): Promise<void> {
       );
       await assertFails(
         updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
-          active: true,
-          photoUrl: null,
+          active: false,
           updatedAt: nowIso,
         })
       );
@@ -3034,6 +3033,13 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertSucceeds(
         updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
           active: false,
+          photoUrl: null,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
+          active: true,
           photoUrl: null,
           updatedAt: nowIso,
         })
