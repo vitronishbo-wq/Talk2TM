@@ -129,7 +129,20 @@ export function mountAdminOverlay(
 
   const loginSub = document.createElement('div');
   loginSub.className = 'ttm-pass-sub';
-  loginSub.textContent = 'Sessão isolada em memória. Autorização validada pelo e-mail verificado nas regras.';
+  loginSub.textContent =
+    'Entre com a conta Google master ou, se não estiver sincronizada neste aparelho, use e-mail e senha.';
+
+  const loginErrorEl = document.createElement('div');
+  loginErrorEl.className = 'ttm-error-text';
+
+  const googleSignInBtn = document.createElement('button');
+  googleSignInBtn.type = 'button';
+  googleSignInBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-full';
+  googleSignInBtn.textContent = '[entrar com Google]';
+
+  const loginDivider = document.createElement('div');
+  loginDivider.className = 'ttm-admin-divider';
+  loginDivider.textContent = 'ou, se a conta master não estiver sincronizada';
 
   const emailInput = document.createElement('input');
   emailInput.type = 'email';
@@ -147,31 +160,19 @@ export function mountAdminOverlay(
   passInput.placeholder = 'Senha Firebase Auth';
   passInput.required = true;
 
-  const loginErrorEl = document.createElement('div');
-  loginErrorEl.className = 'ttm-error-text';
-
   const loginSubmitBtn = document.createElement('button');
   loginSubmitBtn.type = 'submit';
-  loginSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-full';
-  loginSubmitBtn.textContent = '[autenticar]';
-
-  const loginDivider = document.createElement('div');
-  loginDivider.className = 'ttm-admin-divider';
-  loginDivider.textContent = 'ou';
-
-  const googleSignInBtn = document.createElement('button');
-  googleSignInBtn.type = 'button';
-  googleSignInBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-full';
-  googleSignInBtn.textContent = '[entrar com Google]';
+  loginSubmitBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-full';
+  loginSubmitBtn.textContent = '[autenticar com e-mail]';
 
   loginCard.appendChild(loginTitle);
   loginCard.appendChild(loginSub);
+  loginCard.appendChild(googleSignInBtn);
+  loginCard.appendChild(loginErrorEl);
+  loginCard.appendChild(loginDivider);
   loginCard.appendChild(emailInput);
   loginCard.appendChild(passInput);
-  loginCard.appendChild(loginErrorEl);
   loginCard.appendChild(loginSubmitBtn);
-  loginCard.appendChild(loginDivider);
-  loginCard.appendChild(googleSignInBtn);
 
   // Vista 2: Painel denso em coluna única
   const panelEl = document.createElement('div');
@@ -1282,7 +1283,7 @@ export function mountAdminOverlay(
       if (!isDestroyed) {
         loginSubmitBtn.disabled = false;
         googleSignInBtn.disabled = false;
-        loginSubmitBtn.textContent = '[autenticar]';
+        loginSubmitBtn.textContent = '[autenticar com e-mail]';
       }
     }
   });
@@ -1294,7 +1295,7 @@ export function mountAdminOverlay(
     googleSignInBtn.textContent = '[a abrir Google...]';
 
     try {
-      const firstPage = await signInAdminWithGoogle();
+      const firstPage = await signInAdminWithGoogle({ allowAccountSelect: true });
       if (isDestroyed) return;
       showAuthenticatedPanel(firstPage);
     } catch (err: any) {
@@ -1417,9 +1418,6 @@ export function mountAdminOverlay(
     if (callbacks.initialError) {
       loginErrorEl.textContent = callbacks.initialError;
     }
-    setTimeout(() => {
-      if (!isDestroyed) emailInput.focus();
-    }, 80);
   }
 
   return { destroy };

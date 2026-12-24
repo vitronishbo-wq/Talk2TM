@@ -203,10 +203,14 @@ export async function signInAdminWithCredentials(
  * Autentica a conta administrativa via Google Sign-In (pop-up) na instância isolada em RAM
  * e valida a autorização real nas Firestore Security Rules (e-mail master verificado).
  */
-export async function signInAdminWithGoogle(): Promise<AdminUsersPageResult> {
+export async function signInAdminWithGoogle(options?: {
+  allowAccountSelect?: boolean;
+}): Promise<AdminUsersPageResult> {
   const { auth } = await ensureIsolatedAdminClient();
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  if (options?.allowAccountSelect) {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
 
   try {
     await signInWithPopup(auth, provider, browserPopupRedirectResolver);

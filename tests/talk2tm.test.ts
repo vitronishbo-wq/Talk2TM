@@ -8702,13 +8702,16 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       lock.show();
 
       const camBtn = host.querySelector('.ttm-lock-admin-cam-btn');
+      const camDot = host.querySelector('.ttm-lock-camera-dot');
       const pin6Boxes = host.querySelectorAll('.ttm-lock-pin6-box');
       const lockRoot = host.querySelector('#ttm-lock-screen');
       assert(
         camBtn !== null &&
+          camDot !== null &&
           Boolean(camBtn.getAttribute('aria-label')) &&
+          !camBtn.title &&
           pin6Boxes.length === 6,
-        'LockScreen deve renderizar botão acessível de câmara mantendo 6 quadradinhos do PinPad6'
+        'LockScreen deve renderizar ponto discreto de câmara frontal mantendo 6 quadradinhos do PinPad6'
       );
 
       for (const ch of '*123456789*#') {
@@ -8718,7 +8721,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
       camBtn.dispatchEvent({ type: 'click' });
       await new Promise((r) => setTimeout(r, 10));
-      assert(cameraCalls === 1, 'Clique no botão de câmara deve disparar onOpenAdminCamera');
+      assert(cameraCalls === 1, 'Clique no ponto de câmara deve disparar onOpenAdminCamera');
 
       // c) Isolamento estrutural app.ts / admin.ts / firebase/admin.ts
       const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
@@ -8728,14 +8731,19 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         appSrc.indexOf('private async openAdminOverlay('),
         appSrc.indexOf('private async tryUnlockCustomPinFromCalculator(')
       );
+      const googleBtnIdx = adminUiSrc.indexOf('loginCard.appendChild(googleSignInBtn)');
+      const emailInputIdx = adminUiSrc.indexOf('loginCard.appendChild(emailInput)');
       assert(
         !openAdminSlice.includes('this.leaveSession()') &&
           !openAdminSlice.includes('stopBackgroundMonitor()') &&
           adminFbSrc.includes("ADMIN_APP_NAME = 'talk2tm-admin'") &&
           adminFbSrc.includes('inMemoryPersistence') &&
           adminFbSrc.includes('getFirestore(adminApp)') &&
-          adminUiSrc.includes('callbacks.initialError'),
-        'openAdminOverlay deve preservar sessão normal/MonitorContext e admin deve usar App/Auth/Firestore secundários isolados com fallback e-mail+senha'
+          adminFbSrc.includes('if (options?.allowAccountSelect)') &&
+          adminUiSrc.includes('callbacks.initialError') &&
+          googleBtnIdx > 0 &&
+          emailInputIdx > googleBtnIdx,
+        'openAdminOverlay deve preservar sessão normal e admin deve priorizar Google 1-clique com fallback e-mail+senha abaixo'
       );
     } finally {
       globalThis.localStorage = origLs;

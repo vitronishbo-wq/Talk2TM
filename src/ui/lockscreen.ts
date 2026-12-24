@@ -241,9 +241,10 @@ export class Talk2TMLockScreen {
     this.adminCamBtnEl.type = 'button';
     this.adminCamBtnEl.className = 'ttm-lock-admin-cam-btn';
     this.adminCamBtnEl.setAttribute('aria-label', t('lock.adminCameraAria'));
-    this.adminCamBtnEl.title = t('lock.adminCameraAria');
-    this.adminCamBtnEl.innerHTML =
-      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3.2"/></svg>';
+    const cameraDotEl = document.createElement('span');
+    cameraDotEl.className = 'ttm-lock-camera-dot';
+    cameraDotEl.setAttribute('aria-hidden', 'true');
+    this.adminCamBtnEl.appendChild(cameraDotEl);
     this.adminCamBtnEl.addEventListener('click', () => {
       void this.handleAdminCameraClick();
     });
@@ -274,9 +275,9 @@ export class Talk2TMLockScreen {
       void this.cycleLocale();
     });
 
-    topActionsEl.appendChild(this.adminCamBtnEl);
     topActionsEl.appendChild(this.langBtnEl);
     topBarEl.appendChild(editorialEl);
+    topBarEl.appendChild(this.adminCamBtnEl);
     topBarEl.appendChild(topActionsEl);
 
     // 2. Palco central + Cartão de Vidro Fumado
@@ -1653,7 +1654,6 @@ export class Talk2TMLockScreen {
     }
     if (this.adminCamBtnEl) {
       this.adminCamBtnEl.setAttribute('aria-label', t('lock.adminCameraAria'));
-      this.adminCamBtnEl.title = t('lock.adminCameraAria');
     }
     if (this.langBtnEl) {
       this.langBtnEl.setAttribute('aria-label', t('lock.languageAria', { lang: activeCode }));
