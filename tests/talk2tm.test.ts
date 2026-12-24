@@ -8744,6 +8744,36 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     }
   });
 
+  // 132. Gaveta universal de perfil público (#ttm-public-profile-modal > div): layout editorial em 3 zonas
+  await checkAsync('Gaveta Universal de Perfil Público: layout editorial em 3 zonas, sem ttm-commercial-sheet e alvos >=44px', async () => {
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+    const modalSlice = domSrc.slice(
+      domSrc.indexOf('private buildPublicProfileModal(): void'),
+      domSrc.indexOf('private resetPublicProfileBlockConfirmState(): void')
+    );
+    assert(
+      !modalSlice.includes('ttm-commercial-sheet') &&
+        modalSlice.includes('ttm-profile-drawer-scroll') &&
+        modalSlice.includes('ttm-profile-identity-header') &&
+        modalSlice.includes('ttm-profile-identity-subrow') &&
+        modalSlice.includes('ttm-profile-drawer-body') &&
+        modalSlice.includes('ttm-profile-drawer-footer') &&
+        modalSlice.includes('ttm-profile-footer-dismiss') &&
+        modalSlice.includes("classList.add('is-no-photo')") &&
+        modalSlice.includes('has-username-before'),
+      'buildPublicProfileModal/renderUniversalProfileSheet devem estruturar 3 zonas claras sem herdar centralização de ttm-commercial-sheet'
+    );
+    assert(
+      styleSrc.includes('.ttm-profile-drawer-scroll') &&
+        styleSrc.includes('.ttm-profile-drawer.is-no-photo .ttm-profile-identity-header') &&
+        styleSrc.includes('.ttm-profile-drawer-footer') &&
+        styleSrc.includes('width: 44px;') &&
+        styleSrc.includes('text-wrap: balance;'),
+      'style.css deve estilizar herói edge-to-edge, cabeçalho horizontal sem foto, rodapé fixo e botões superiores >=44px'
+    );
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }

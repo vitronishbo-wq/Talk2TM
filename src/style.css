@@ -6580,10 +6580,16 @@ html, body {
   position: relative;
   max-width: 480px;
   width: 100%;
-  max-height: 90dvh;
-  overflow-y: auto;
-  border-radius: 20px 20px 0 0;
-  padding-top: 22px;
+  max-height: 92dvh;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -14px 42px rgba(0, 0, 0, 0.52);
 }
 
 @media (min-width: 768px) {
@@ -6598,18 +6604,31 @@ html, body {
     max-width: none;
     height: 100dvh;
     max-height: 100dvh;
+    padding: 0;
     border-radius: 20px 0 0 20px;
     border-right: none;
-    padding: 24px 22px max(24px, env(safe-area-inset-bottom));
     box-shadow: -16px 0 48px rgba(0, 0, 0, 0.56);
   }
 }
 
+[data-theme="alabaster"] .ttm-profile-drawer {
+  box-shadow: -12px 0 40px rgba(15, 23, 42, 0.14);
+}
+
+.ttm-profile-drawer-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+}
+
 .ttm-drawer-top-actions {
   position: absolute;
-  top: 14px;
-  right: 14px;
-  z-index: 6;
+  top: 12px;
+  right: 12px;
+  z-index: 8;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -6623,21 +6642,46 @@ html, body {
 
 .ttm-drawer-more-btn,
 .ttm-drawer-close-btn {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 999px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-surface);
-  color: var(--text-muted);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(11, 15, 24, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f8fafc;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, transform 0.14s ease;
 }
 
 .ttm-drawer-more-btn:hover,
 .ttm-drawer-close-btn:hover {
+  color: #ffffff;
+  background: rgba(11, 15, 24, 0.8);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.ttm-drawer-more-btn:active,
+.ttm-drawer-close-btn:active {
+  transform: scale(0.96);
+}
+
+.ttm-profile-drawer.is-no-photo .ttm-drawer-more-btn,
+.ttm-profile-drawer.is-no-photo .ttm-drawer-close-btn {
+  background: var(--bg-input);
+  border-color: var(--border-color);
+  color: var(--text-muted);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.ttm-profile-drawer.is-no-photo .ttm-drawer-more-btn:hover,
+.ttm-profile-drawer.is-no-photo .ttm-drawer-close-btn:hover {
   color: var(--text-main);
   background: var(--surface-hover);
   border-color: var(--border-strong);
@@ -6649,17 +6693,59 @@ html, body {
   z-index: 12;
 }
 
+.ttm-profile-identity-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 20px 14px;
+}
+
+.ttm-profile-drawer.is-no-photo .ttm-profile-identity-header {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 116px 16px 20px;
+}
+
+.ttm-profile-identity-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ttm-profile-identity-subrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.ttm-profile-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 20px 20px;
+}
+
 .ttm-profile-status-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  align-self: center;
+  justify-content: flex-start;
+  gap: 0;
+  align-self: auto;
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-muted);
-  margin-top: -4px;
+  margin-top: 0;
+}
+
+.ttm-profile-status-pill.has-username-before::before {
+  content: '·';
+  opacity: 0.55;
+  margin-right: 8px;
 }
 
 .ttm-profile-status-pill.is-online {
@@ -6675,52 +6761,70 @@ html, body {
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  padding-top: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-color);
 }
 
 .ttm-public-profile-avatar-slot {
   display: flex;
+  align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .ttm-public-profile-username {
-  font-size: 13.5px;
-  margin-top: -6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 0;
 }
 
 .ttm-public-profile-note-wrap {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  padding: 14px 0 2px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border-color);
+  border-radius: 0;
+  background: transparent;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
   text-align: left;
+}
+
+.ttm-profile-identity-header + .ttm-profile-drawer-body > .ttm-public-profile-note-wrap:first-of-type {
+  margin-top: 2px;
 }
 
 .ttm-public-profile-note-label {
   font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  text-transform: none;
+  letter-spacing: 0.01em;
 }
 
 .ttm-public-profile-note-text {
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14.5px;
   color: var(--text-main);
-  line-height: 1.45;
+  line-height: 1.55;
   word-break: break-word;
 }
 
 .ttm-public-profile-hint {
-  text-align: center;
-  line-height: 1.4;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+  opacity: 0.86;
 }
 
 .ttm-connect-subtabs {
@@ -7102,31 +7206,56 @@ html, body {
 .ttm-profile-sheet-hero {
   position: relative;
   width: 100%;
-  height: 240px;
-  border-radius: 14px;
+  height: 300px;
+  border-radius: 0;
   overflow: hidden;
   background-color: var(--bg-input);
   flex-shrink: 0;
+  transition: height 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ttm-profile-sheet-hero::before,
+.ttm-profile-sheet-hero::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.ttm-profile-sheet-hero::before {
+  top: 0;
+  height: 84px;
+  background: linear-gradient(to bottom, rgba(8, 10, 16, 0.56), transparent);
+}
+
+.ttm-profile-sheet-hero::after {
+  bottom: 0;
+  height: 76px;
+  background: linear-gradient(to top, rgba(8, 10, 16, 0.58), transparent);
 }
 
 .ttm-profile-sheet-hero.is-expanded {
-  height: 380px;
+  height: 420px;
 }
 
 .ttm-profile-sheet-photo {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: 50% 22%;
   display: block;
 }
 
 .ttm-profile-sheet-expand-btn {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  min-height: 36px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  min-height: 38px;
   padding: 6px 12px;
-  border-radius: 9px;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background-color: rgba(8, 10, 16, 0.72);
   backdrop-filter: blur(8px);
@@ -7143,26 +7272,44 @@ html, body {
 }
 
 .ttm-profile-sheet-name {
-  text-align: center;
+  text-align: left;
+  font-size: 24px;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   text-wrap: balance;
 }
 
 .ttm-profile-sheet-meta {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 6px;
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text-muted);
-  line-height: 1.4;
-  text-align: center;
+  line-height: 1.45;
+  text-align: left;
+  margin-top: 2px;
 }
 
 .ttm-profile-sheet-loading {
-  text-align: center;
-  margin-top: -2px;
+  text-align: left;
+  padding: 8px 0;
+  margin-top: 0;
+}
+
+.ttm-profile-drawer-footer {
+  flex-shrink: 0;
+  width: 100%;
+  padding: 12px 20px max(14px, env(safe-area-inset-bottom));
+  margin-top: 0;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .ttm-profile-sheet-primary-row {
@@ -7173,8 +7320,30 @@ html, body {
 }
 
 .ttm-profile-sheet-primary-row .ttm-btn {
-  flex: 1 1 130px;
-  min-height: 44px;
+  flex: 1 1 116px;
+  min-height: 48px;
+  border-radius: 12px;
+}
+
+.ttm-profile-sheet-primary-row .ttm-btn-primary {
+  flex: 1.35 1 150px;
+}
+
+.ttm-sheet-actions .ttm-btn.ttm-profile-footer-dismiss {
+  width: auto;
+  min-height: 36px;
+  padding: 6px 16px;
+  align-self: center;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ttm-sheet-actions .ttm-btn.ttm-profile-footer-dismiss:hover {
+  color: var(--text-main);
+  background: var(--surface-hover);
 }
 
 .ttm-profile-icebreakers-wrap {
@@ -7182,7 +7351,8 @@ html, body {
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  padding-top: 6px;
+  margin-top: 14px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-color);
 }
 
@@ -7195,8 +7365,8 @@ html, body {
 
 .ttm-profile-icebreaker-btn {
   width: 100%;
-  min-height: 40px;
-  padding: 9px 12px;
+  min-height: 44px;
+  padding: 10px 14px;
   border-radius: 10px;
   border: 1px solid var(--border-color);
   background-color: var(--bg-input);
@@ -7205,7 +7375,7 @@ html, body {
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  line-height: 1.35;
+  line-height: 1.38;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.14s ease;
 }
@@ -7222,7 +7392,10 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .ttm-inspect-chevron,
   .ttm-avatar-circle.is-inspectable,
-  .ttm-profile-icebreaker-btn {
+  .ttm-profile-icebreaker-btn,
+  .ttm-profile-sheet-hero,
+  .ttm-drawer-more-btn,
+  .ttm-drawer-close-btn {
     transition: none;
   }
 }
@@ -7389,7 +7562,8 @@ html, body {
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  padding-top: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-color);
 }
 
@@ -7839,9 +8013,10 @@ html, body {
 .ttm-profile-activity-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  padding-top: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-color);
 }
 

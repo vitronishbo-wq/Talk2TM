@@ -533,6 +533,7 @@ export class ChatUI {
   private currentPrivacyState: UserPrivacySettings | null = null;
   private publicProfileModalEl!: HTMLElement;
   private publicProfileBoxEl!: HTMLElement;
+  private publicProfileScrollEl!: HTMLElement;
   private publicProfileTopCloseBtnEl!: HTMLButtonElement;
   private publicProfileHeroWrapEl!: HTMLElement;
   private publicProfilePhotoEl!: HTMLImageElement;
@@ -6369,7 +6370,7 @@ export class ChatUI {
 
     this.publicProfileBoxEl = document.createElement('div');
     this.publicProfileBoxEl.className =
-      'ttm-modal-box ttm-commercial-sheet ttm-public-profile-box ttm-profile-drawer';
+      'ttm-modal-box ttm-public-profile-box ttm-profile-drawer';
     this.publicProfileBoxEl.setAttribute('role', 'dialog');
     this.publicProfileBoxEl.setAttribute('aria-modal', 'true');
     this.publicProfileBoxEl.addEventListener('click', (e) => {
@@ -6431,7 +6432,17 @@ export class ChatUI {
     this.publicProfilePhotoEl.referrerPolicy = 'no-referrer';
     this.publicProfilePhotoEl.addEventListener('error', () => {
       this.publicProfileHeroWrapEl.style.display = 'none';
+      this.publicProfileBoxEl.classList.add('is-no-photo');
       this.publicProfileAvatarSlotEl.style.display = 'flex';
+      if (this.publicProfileAvatarSlotEl.childElementCount === 0 && this.activeProfileTarget) {
+        const avatar = createMonogramAvatar(
+          this.activeProfileTarget.displayName,
+          this.activeProfileTarget.uid,
+          'lg'
+        );
+        avatar.classList.add('is-neutral-monogram');
+        this.publicProfileAvatarSlotEl.appendChild(avatar);
+      }
     });
 
     this.publicProfilePhotoExpandBtnEl = document.createElement('button');
@@ -6506,7 +6517,7 @@ export class ChatUI {
     this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
 
     const actions = document.createElement('div');
-    actions.className = 'ttm-sheet-actions';
+    actions.className = 'ttm-sheet-actions ttm-profile-drawer-footer';
 
     const primaryRow = document.createElement('div');
     primaryRow.className = 'ttm-profile-sheet-primary-row';
@@ -6591,7 +6602,7 @@ export class ChatUI {
 
     this.publicProfileCloseBtnEl = document.createElement('button');
     this.publicProfileCloseBtnEl.type = 'button';
-    this.publicProfileCloseBtnEl.className = 'ttm-btn ttm-btn-secondary';
+    this.publicProfileCloseBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-profile-footer-dismiss';
     this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
     this.publicProfileCloseBtnEl.addEventListener('click', () => {
       this.closePublicProfileModal();
@@ -6624,21 +6635,44 @@ export class ChatUI {
     this.profileGroupSlotEl.setAttribute('data-slot', 'group-actions');
     this.profileGroupSlotEl.style.display = 'none';
 
+    this.publicProfileScrollEl = document.createElement('div');
+    this.publicProfileScrollEl.className = 'ttm-profile-drawer-scroll';
+
+    const identityHeader = document.createElement('div');
+    identityHeader.className = 'ttm-profile-identity-header';
+
+    const identityText = document.createElement('div');
+    identityText.className = 'ttm-profile-identity-text';
+
+    const identitySubrow = document.createElement('div');
+    identitySubrow.className = 'ttm-profile-identity-subrow';
+    identitySubrow.appendChild(this.publicProfileUsernameEl);
+    identitySubrow.appendChild(this.publicProfileStatusEl);
+
+    identityText.appendChild(this.publicProfileNameEl);
+    identityText.appendChild(identitySubrow);
+    identityText.appendChild(this.publicProfileMetaEl);
+
+    identityHeader.appendChild(this.publicProfileAvatarSlotEl);
+    identityHeader.appendChild(identityText);
+
+    const drawerBody = document.createElement('div');
+    drawerBody.className = 'ttm-profile-drawer-body';
+    drawerBody.appendChild(this.publicProfileLoadingEl);
+    drawerBody.appendChild(this.publicProfileBioWrapEl);
+    drawerBody.appendChild(this.publicProfileNoteWrapEl);
+    drawerBody.appendChild(this.publicProfileIcebreakersWrapEl);
+    drawerBody.appendChild(this.profileActivityBoxEl);
+    drawerBody.appendChild(this.profileContextSectionEl);
+    drawerBody.appendChild(this.profileGroupSlotEl);
+    drawerBody.appendChild(this.publicProfileHintEl);
+
+    this.publicProfileScrollEl.appendChild(this.publicProfileHeroWrapEl);
+    this.publicProfileScrollEl.appendChild(identityHeader);
+    this.publicProfileScrollEl.appendChild(drawerBody);
+
     this.publicProfileBoxEl.appendChild(drawerTopActions);
-    this.publicProfileBoxEl.appendChild(this.publicProfileHeroWrapEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileAvatarSlotEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileNameEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileStatusEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileUsernameEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileMetaEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileLoadingEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileBioWrapEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileNoteWrapEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileIcebreakersWrapEl);
-    this.publicProfileBoxEl.appendChild(this.profileActivityBoxEl);
-    this.publicProfileBoxEl.appendChild(this.profileContextSectionEl);
-    this.publicProfileBoxEl.appendChild(this.profileGroupSlotEl);
-    this.publicProfileBoxEl.appendChild(this.publicProfileHintEl);
+    this.publicProfileBoxEl.appendChild(this.publicProfileScrollEl);
     this.publicProfileBoxEl.appendChild(actions);
     this.publicProfileModalEl.appendChild(this.publicProfileBoxEl);
   }
@@ -6657,6 +6691,7 @@ export class ChatUI {
       : target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null;
 
     if (resolvedPhoto) {
+      this.publicProfileBoxEl.classList.remove('is-no-photo');
       this.publicProfileHeroWrapEl.style.display = 'block';
       this.publicProfileHeroWrapEl.classList.toggle('is-expanded', this.isProfilePhotoExpanded);
       this.publicProfilePhotoEl.src = resolvedPhoto;
@@ -6667,11 +6702,12 @@ export class ChatUI {
       this.publicProfileAvatarSlotEl.style.display = 'none';
       this.publicProfileAvatarSlotEl.innerHTML = '';
     } else {
+      this.publicProfileBoxEl.classList.add('is-no-photo');
       this.publicProfileHeroWrapEl.style.display = 'none';
       this.publicProfilePhotoEl.removeAttribute('src');
       this.publicProfileAvatarSlotEl.style.display = 'flex';
       this.publicProfileAvatarSlotEl.innerHTML = '';
-      const avatar = createMonogramAvatar(target.displayName, target.uid, 'xl');
+      const avatar = createMonogramAvatar(target.displayName, target.uid, 'lg');
       avatar.classList.add('is-neutral-monogram');
       this.publicProfileAvatarSlotEl.appendChild(avatar);
     }
@@ -6687,9 +6723,11 @@ export class ChatUI {
       txt.textContent = target.recentActivityLabel;
       this.publicProfileStatusEl.appendChild(txt);
       this.publicProfileStatusEl.classList.remove('is-online');
+      this.publicProfileStatusEl.classList.toggle('has-username-before', Boolean(target.username));
       this.publicProfileStatusEl.style.display = 'inline-flex';
     } else {
       this.publicProfileStatusEl.innerHTML = '';
+      this.publicProfileStatusEl.classList.remove('has-username-before');
       this.publicProfileStatusEl.style.display = 'none';
     }
 
@@ -7035,6 +7073,9 @@ export class ChatUI {
     this.publicProfileLoadingEl.style.display = needsBackgroundFetch ? 'block' : 'none';
 
     this.renderUniversalProfileSheet();
+    if (this.publicProfileScrollEl) {
+      this.publicProfileScrollEl.scrollTop = 0;
+    }
     this.publicProfileModalEl.style.display = 'flex';
 
     if (needsBackgroundFetch && this.events.onFetchExplorableProfile) {
