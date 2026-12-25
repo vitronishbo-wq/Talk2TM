@@ -364,6 +364,7 @@ import {
   getFunnelMilestoneStorageKey,
   getLocalDateDayKey,
   getWeekWindowStartIso,
+  mergeFunnelCachesFirstWins,
   recordFunnelMilestoneIfNeeded,
 } from '../src/growth';
 import {
@@ -8997,6 +8998,57 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         },
       });
       assert(wroteNew && remoteWrites === 1 && remoteReads === 1, 'Marco inédito deve escrever 1x após hidratação e respeitar cache');
+
+      // Concorrência (Promise.all no mesmo UID/marco + merge first-write-wins mantendo timestamp mais antigo)
+      clearGrowthFunnelCacheForTests();
+      let concurrentReads = 0;
+      let concurrentWrites = 0;
+      const tFirst = Date.parse('2026-10-01T08:00:00.000Z');
+      const tLater = Date.parse('2026-10-02T09:00:00.000Z');
+      const [c1, c2, c3] = await Promise.all([
+        recordFunnelMilestoneIfNeeded('uid_race_1', 'onboarding', tFirst, {
+          fetchRemoteRecord: async () => {
+            concurrentReads++;
+            await new Promise((r) => setTimeout(r, 15));
+            return null;
+          },
+          writeRemoteRecord: async () => {
+            concurrentWrites++;
+          },
+        }),
+        recordFunnelMilestoneIfNeeded('uid_race_1', 'onboarding', tLater, {
+          fetchRemoteRecord: async () => {
+            concurrentReads++;
+            return null;
+          },
+          writeRemoteRecord: async () => {
+            concurrentWrites++;
+          },
+        }),
+        recordFunnelMilestoneIfNeeded('uid_race_1', 'foto_aprovada', tLater, {
+          fetchRemoteRecord: async () => {
+            concurrentReads++;
+            return null;
+          },
+          writeRemoteRecord: async () => {
+            concurrentWrites++;
+          },
+        }),
+      ]);
+      const mergedFww = mergeFunnelCachesFirstWins(
+        { onboarding: '2026-10-02T09:00:00.000Z' },
+        { onboarding: '2026-10-01T08:00:00.000Z', checkin: '2026-10-05T12:00:00.000Z' }
+      );
+      assert(
+        c1 === true &&
+          c2 === false &&
+          c3 === true &&
+          concurrentReads === 1 &&
+          concurrentWrites === 2 &&
+          mergedFww.onboarding === '2026-10-01T08:00:00.000Z' &&
+          (store.get(getFunnelMilestoneStorageKey('uid_race_1')) || '').includes('2026-10-01T08:00:00.000Z'),
+        'Chamadas concorrentes no mesmo UID devem partilhar 1 hidratação, evitar escrita duplicada e preservar first-write-wins'
+      );
     } finally {
       clearGrowthFunnelCacheForTests();
       globalThis.localStorage = origLs;

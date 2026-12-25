@@ -1978,13 +1978,32 @@ service cloud.firestore {
              isValidOptionalFunnelTimestamp(data, 'funnelCheckInAt');
     }
 
+    function isFunnelFieldFirstWritePreserved(oldData, newData, field) {
+      return !(field in oldData) ||
+             oldData[field] == null ||
+             ((field in newData) && newData[field] == oldData[field]);
+    }
+
+    function isFunnelFirstWritePreserved(oldData, newData) {
+      return isFunnelFieldFirstWritePreserved(oldData, newData, 'funnelOnboardingAt') &&
+             isFunnelFieldFirstWritePreserved(oldData, newData, 'funnelPhotoApprovedAt') &&
+             isFunnelFieldFirstWritePreserved(oldData, newData, 'funnelFirstInteractionAt') &&
+             isFunnelFieldFirstWritePreserved(oldData, newData, 'funnelActivityConfirmedAt') &&
+             isFunnelFieldFirstWritePreserved(oldData, newData, 'funnelCheckInAt');
+    }
+
     match /growthTelemetry/{uid} {
       allow get: if isUser(uid) || isAdmin();
       allow list: if isAdmin();
-      allow create, update: if isUser(uid) &&
-                               !isProtectedLegacyUid(uid) &&
-                               isCallerActive() &&
-                               isValidGrowthTelemetryFields(request.resource.data, uid);
+      allow create: if isUser(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       isCallerActive() &&
+                       isValidGrowthTelemetryFields(request.resource.data, uid);
+      allow update: if isUser(uid) &&
+                       !isProtectedLegacyUid(uid) &&
+                       isCallerActive() &&
+                       isValidGrowthTelemetryFields(request.resource.data, uid) &&
+                       isFunnelFirstWritePreserved(resource.data, request.resource.data);
       allow delete: if isUser(uid) && isAccountDeletionInProgress(uid);
     }
 

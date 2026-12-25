@@ -6,7 +6,7 @@
  * - Throttling cliente de 6 horas (~1 escrita/dia por utilizador ativo) para manter Custo Zero.
  */
 
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDB, isAuthValidAndNonAnonymous } from './firebase/firestore';
 import type {
   AdminCityDistributionRow,
@@ -38,10 +38,44 @@ export const FUNNEL_MILESTONE_FIELD_MAP: Record<FunnelMilestoneKey, keyof Growth
 
 const hydratedFunnelByUid = new Map<string, Partial<Record<FunnelMilestoneKey, string>>>();
 const hydratedUidsFromServer = new Set<string>();
+const inFlightHydrationByUid = new Map<string, Promise<void>>();
+const inFlightWriteChainByUid = new Map<string, Promise<void>>();
 
 export function clearGrowthFunnelCacheForTests(): void {
   hydratedFunnelByUid.clear();
   hydratedUidsFromServer.clear();
+  inFlightHydrationByUid.clear();
+  inFlightWriteChainByUid.clear();
+}
+
+export function pickEarlierFunnelTimestamp(
+  a?: string | null,
+  b?: string | null
+): string | undefined {
+  const cleanA = typeof a === 'string' && a.trim().length > 0 ? a.trim() : undefined;
+  const cleanB = typeof b === 'string' && b.trim().length > 0 ? b.trim() : undefined;
+  if (!cleanA) return cleanB;
+  if (!cleanB) return cleanA;
+  const msA = Date.parse(cleanA);
+  const msB = Date.parse(cleanB);
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    return msA <= msB ? cleanA : cleanB;
+  }
+  return cleanA <= cleanB ? cleanA : cleanB;
+}
+
+export function mergeFunnelCachesFirstWins(
+  base: Partial<Record<FunnelMilestoneKey, string>>,
+  incoming: Partial<Record<FunnelMilestoneKey, string>>
+): Partial<Record<FunnelMilestoneKey, string>> {
+  const merged: Partial<Record<FunnelMilestoneKey, string>> = {};
+  (Object.keys(FUNNEL_MILESTONE_FIELD_MAP) as FunnelMilestoneKey[]).forEach((k) => {
+    const earliest = pickEarlierFunnelTimestamp(base[k], incoming[k]);
+    if (earliest) {
+      merged[k] = earliest;
+    }
+  });
+  return merged;
 }
 
 export function getActivityPingStorageKey(uid: string): string {
@@ -140,6 +174,93 @@ export async function recordUserWeeklyActivityIfNeeded(params: {
   }
 }
 
+function readLocalFunnelCache(uid: string): Partial<Record<FunnelMilestoneKey, string>> {
+  const mem = hydratedFunnelByUid.get(uid) || {};
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(getFunnelMilestoneStorageKey(uid));
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<FunnelMilestoneKey, string>>;
+        if (parsed && typeof parsed === 'object') {
+          return mergeFunnelCachesFirstWins(mem, parsed);
+        }
+      }
+    }
+  } catch {
+    // Mantém apenas cache em memória
+  }
+  return mergeFunnelCachesFirstWins(mem, {});
+}
+
+function writeLocalFunnelCache(
+  uid: string,
+  incoming: Partial<Record<FunnelMilestoneKey, string>>
+): Partial<Record<FunnelMilestoneKey, string>> {
+  const current = readLocalFunnelCache(uid);
+  const merged = mergeFunnelCachesFirstWins(current, incoming);
+  hydratedFunnelByUid.set(uid, merged);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(getFunnelMilestoneStorageKey(uid), JSON.stringify(merged));
+    }
+  } catch {
+    // Ignorar falha de quota/modo privado
+  }
+  return merged;
+}
+
+function extractFunnelMapFromRecord(
+  rec: GrowthTelemetryRecord | null | undefined
+): Partial<Record<FunnelMilestoneKey, string>> {
+  const out: Partial<Record<FunnelMilestoneKey, string>> = {};
+  if (!rec || typeof rec !== 'object') return out;
+  (Object.keys(FUNNEL_MILESTONE_FIELD_MAP) as FunnelMilestoneKey[]).forEach((k) => {
+    const field = FUNNEL_MILESTONE_FIELD_MAP[k];
+    const val = rec[field];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      out[k] = val.trim();
+    }
+  });
+  return out;
+}
+
+async function ensureFunnelHydratedFromServer(
+  uid: string,
+  fetchRemoteRecord?: (uid: string) => Promise<GrowthTelemetryRecord | null>,
+  db?: ReturnType<typeof getFirebaseDB>
+): Promise<void> {
+  if (hydratedUidsFromServer.has(uid)) return;
+  const existing = inFlightHydrationByUid.get(uid);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const task = (async () => {
+    try {
+      const remoteData: GrowthTelemetryRecord | null = fetchRemoteRecord
+        ? await fetchRemoteRecord(uid)
+        : db
+        ? await getDoc(doc(db, 'growthTelemetry', uid)).then((snap) =>
+            snap.exists() ? (snap.data() as GrowthTelemetryRecord) : null
+          )
+        : null;
+      hydratedUidsFromServer.add(uid);
+      if (remoteData) {
+        writeLocalFunnelCache(uid, extractFunnelMapFromRecord(remoteData));
+      }
+    } catch {
+      // Se leitura falhar temporariamente, não bloqueia mas marca tentativa da sessão
+      hydratedUidsFromServer.add(uid);
+    } finally {
+      inFlightHydrationByUid.delete(uid);
+    }
+  })();
+
+  inFlightHydrationByUid.set(uid, task);
+  await task;
+}
+
 export async function recordFunnelMilestoneIfNeeded(
   uidInput: string,
   milestone: FunnelMilestoneKey,
@@ -152,25 +273,9 @@ export async function recordFunnelMilestoneIfNeeded(
   const uid = (uidInput || '').trim();
   if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return false;
 
-  const storageKey = getFunnelMilestoneStorageKey(uid);
-  const memCached = hydratedFunnelByUid.get(uid) || {};
-  let cached: Partial<Record<FunnelMilestoneKey, string>> = { ...memCached };
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<Record<FunnelMilestoneKey, string>>;
-        if (parsed && typeof parsed === 'object') {
-          cached = { ...parsed, ...cached };
-        }
-      }
-    }
-  } catch {
-    // Mantém cached em memória
-  }
-
-  if (typeof cached[milestone] === 'string' && cached[milestone]) {
-    hydratedFunnelByUid.set(uid, cached);
+  const initialCache = readLocalFunnelCache(uid);
+  if (initialCache[milestone]) {
+    hydratedFunnelByUid.set(uid, initialCache);
     return false;
   }
 
@@ -182,68 +287,81 @@ export async function recordFunnelMilestoneIfNeeded(
     }
   }
 
-  // Deduplicação cross-device: hidrata 1x da nuvem antes da escrita num aparelho sem cache local
-  if (!hydratedUidsFromServer.has(uid)) {
-    hydratedUidsFromServer.add(uid);
-    try {
-      const remoteData: GrowthTelemetryRecord | null = deps?.fetchRemoteRecord
-        ? await deps.fetchRemoteRecord(uid)
-        : await getDoc(doc(db!, 'growthTelemetry', uid)).then((snap) =>
-            snap.exists() ? (snap.data() as GrowthTelemetryRecord) : null
-          );
-      if (remoteData && typeof remoteData === 'object') {
-        const fromRemote: Partial<Record<FunnelMilestoneKey, string>> = {};
-        (Object.keys(FUNNEL_MILESTONE_FIELD_MAP) as FunnelMilestoneKey[]).forEach((k) => {
-          const remoteField = FUNNEL_MILESTONE_FIELD_MAP[k];
-          const val = remoteData[remoteField];
-          if (typeof val === 'string' && val.trim().length > 0) {
-            fromRemote[k] = val;
-          }
-        });
-        cached = { ...cached, ...fromRemote };
-        hydratedFunnelByUid.set(uid, cached);
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(storageKey, JSON.stringify(cached));
-        }
-        if (typeof cached[milestone] === 'string' && cached[milestone]) {
-          return false;
-        }
+  // Serializa operações por UID para garantir first-write-wins sob chamadas concorrentes
+  const prevTail = inFlightWriteChainByUid.get(uid) ?? Promise.resolve();
+  let result = false;
+  const currentRun = prevTail
+    .catch(() => {})
+    .then(async () => {
+      const beforeHydrate = readLocalFunnelCache(uid);
+      if (beforeHydrate[milestone]) {
+        hydratedFunnelByUid.set(uid, beforeHydrate);
+        result = false;
+        return;
       }
-    } catch {
-      // Se leitura falhar temporariamente, não bloqueia tentativa controlada de registo
-    }
-  }
 
-  const field = FUNNEL_MILESTONE_FIELD_MAP[milestone];
-  const nowIso = new Date(nowMs).toISOString();
-  const todayKey = getLocalDateDayKey(new Date(nowMs));
-  const payload: GrowthTelemetryRecord = {
-    uid,
-    lastActiveAt: nowIso,
-    lastActiveDay: todayKey,
-    [field]: nowIso,
-    updatedAt: nowIso,
-  };
+      await ensureFunnelHydratedFromServer(uid, deps?.fetchRemoteRecord, db);
 
-  try {
-    if (deps?.writeRemoteRecord) {
-      await deps.writeRemoteRecord(uid, payload);
-    } else {
-      await setDoc(doc(db!, 'growthTelemetry', uid), payload, { merge: true });
+      const afterHydrate = readLocalFunnelCache(uid);
+      if (afterHydrate[milestone]) {
+        hydratedFunnelByUid.set(uid, afterHydrate);
+        result = false;
+        return;
+      }
+
+      const field = FUNNEL_MILESTONE_FIELD_MAP[milestone];
+      const nowIso = new Date(nowMs).toISOString();
+      const todayKey = getLocalDateDayKey(new Date(nowMs));
+      const payload: GrowthTelemetryRecord = {
+        uid,
+        lastActiveAt: nowIso,
+        lastActiveDay: todayKey,
+        [field]: nowIso,
+        updatedAt: nowIso,
+      };
+
+      try {
+        if (deps?.writeRemoteRecord) {
+          await deps.writeRemoteRecord(uid, payload);
+          writeLocalFunnelCache(uid, { [milestone]: nowIso });
+          result = true;
+        } else {
+          const ref = doc(db!, 'growthTelemetry', uid);
+          const txOutcome = await runTransaction(db!, async (tx) => {
+            const snap = await tx.get(ref);
+            if (snap.exists()) {
+              const serverData = snap.data() as GrowthTelemetryRecord;
+              const serverMap = extractFunnelMapFromRecord(serverData);
+              if (serverMap[milestone]) {
+                return { wrote: false as const, serverMap };
+              }
+            }
+            tx.set(ref, payload, { merge: true });
+            return { wrote: true as const, serverMap: null };
+          });
+
+          if (!txOutcome.wrote && txOutcome.serverMap) {
+            writeLocalFunnelCache(uid, txOutcome.serverMap);
+            result = false;
+          } else {
+            writeLocalFunnelCache(uid, { [milestone]: nowIso });
+            result = true;
+          }
+        }
+      } catch (err) {
+        console.debug(`Talk2TM [Funnel]: Não foi possível registar marco ${milestone}:`, err);
+        result = false;
+      }
+    });
+
+  const chainMarker = currentRun.finally(() => {
+    if (inFlightWriteChainByUid.get(uid) === chainMarker) {
+      inFlightWriteChainByUid.delete(uid);
     }
-    const mergedAfterWrite: Partial<Record<FunnelMilestoneKey, string>> = {
-      ...(hydratedFunnelByUid.get(uid) || cached),
-      [milestone]: nowIso,
-    };
-    hydratedFunnelByUid.set(uid, mergedAfterWrite);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(storageKey, JSON.stringify(mergedAfterWrite));
-    }
-    return true;
-  } catch (err) {
-    console.debug(`Talk2TM [Funnel]: Não foi possível registar marco ${milestone}:`, err);
-    return false;
-  }
+  });
+  inFlightWriteChainByUid.set(uid, chainMarker);
+  await currentRun;
+  return result;
 }
 
 export function roundPercent(numerator: number, denominator: number): number {

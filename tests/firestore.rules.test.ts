@@ -2662,6 +2662,33 @@ async function runEmulatorRulesTests(): Promise<void> {
           updatedAt: nowIso,
         })
       );
+      // Merge preservando funnelOnboardingAt existente e adicionando marco inédito deve passar; sobrescrever funnelOnboardingAt deve falhar
+      await assertSucceeds(
+        setDoc(
+          doc(f5DbA, 'growthTelemetry', f5UidA),
+          {
+            uid: f5UidA,
+            lastActiveAt: nowIso,
+            lastActiveDay: '2026-11-26',
+            funnelPhotoApprovedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        )
+      );
+      await assertFails(
+        setDoc(
+          doc(f5DbA, 'growthTelemetry', f5UidA),
+          {
+            uid: f5UidA,
+            lastActiveAt: nowIso,
+            lastActiveDay: '2026-11-26',
+            funnelOnboardingAt: '2026-12-31T23:59:59.000Z',
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        )
+      );
       await assertFails(
         setDoc(doc(f5DbA, 'growthTelemetry', f5UidA), {
           uid: f5UidA,
