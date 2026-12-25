@@ -2657,6 +2657,17 @@ async function runEmulatorRulesTests(): Promise<void> {
           city: 'Luanda',
           cityKey: 'luanda',
           countryCode: 'AO',
+          funnelOnboardingAt: nowIso,
+          funnelCheckInAt: nowIso,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        setDoc(doc(f5DbA, 'growthTelemetry', f5UidA), {
+          uid: f5UidA,
+          lastActiveAt: nowIso,
+          lastActiveDay: '2026-11-26',
+          funnelOnboardingAt: 'x'.repeat(80),
           updatedAt: nowIso,
         })
       );

@@ -24,10 +24,13 @@ import {
   negotiateVideoCaptureMimeType,
   PeerConnectionFactory,
   processMediaForExchange,
+  PROFILE_MICRO_MEDIA_MAX_BYTES,
+  PROFILE_MICRO_MEDIA_MAX_DURATION_MS,
   QuotaGuardSnapshot,
   RelayHttpAdapter,
   RelayUploadChunkParams,
   UniversalMediaRouter,
+  validateProfileMicroMediaAsset,
 } from '../src/media/engine';
 
 function assert(cond: boolean, message: string): void {
@@ -1222,6 +1225,84 @@ export async function runMediaEnginePhase1Tests(): Promise<{ passed: number; tot
 
     coordAlice.stop();
     coordBob.stop();
+  });
+
+  // 8. Micro-Mídia de Perfil (10s, limite estrito de bytes, cofre local IndexedDB e fallback imediato)
+  await checkEngine('8. Micro-Mídia de Perfil (10s): limites Spark-safe, cofre local e fallback sem bloqueio', async () => {
+    clearMediaVaultMemoryForTests();
+
+    const validAudio = await processMediaForExchange({
+      input: new Blob([new Uint8Array(32 * 1024).fill(7)], { type: 'audio/webm' }),
+      captureSource: 'microphone',
+      context: 'pre_match',
+      durationMs: 9_800,
+    });
+    assert(
+      validateProfileMicroMediaAsset({
+        kind: 'audio',
+        byteSize: validAudio.byteSize,
+        durationMs: 9_800,
+      }).valid === true,
+      'Áudio <= 10s e <= 160 KB deve ser válido'
+    );
+
+    const overDuration = validateProfileMicroMediaAsset({
+      kind: 'audio',
+      byteSize: 32 * 1024,
+      durationMs: PROFILE_MICRO_MEDIA_MAX_DURATION_MS + 500,
+    });
+    assert(!overDuration.valid && overDuration.reason === 'duration', 'Duração > 10.5s deve ser rejeitada');
+
+    const overAudioBytes = validateProfileMicroMediaAsset({
+      kind: 'audio',
+      byteSize: PROFILE_MICRO_MEDIA_MAX_BYTES.audio + 1,
+      durationMs: 8_000,
+    });
+    assert(!overAudioBytes.valid && overAudioBytes.reason === 'size', 'Áudio acima de 160 KB deve ser rejeitado');
+
+    const overVideoBytes = validateProfileMicroMediaAsset({
+      kind: 'video',
+      byteSize: PROFILE_MICRO_MEDIA_MAX_BYTES.video + 1,
+      durationMs: 9_000,
+    });
+    assert(!overVideoBytes.valid && overVideoBytes.reason === 'size', 'Vídeo acima de 700 KB deve ser rejeitado');
+
+    const photoRejected = validateProfileMicroMediaAsset({
+      kind: 'photo',
+      byteSize: 12 * 1024,
+    });
+    assert(!photoRejected.valid && photoRejected.reason === 'kind', 'Fotos estáticas devem ser rejeitadas para micro-mídia de 10s');
+
+    const vault = new LocalMediaVault();
+    const coord = new MediaExchangeCoordinator({ vault });
+    const saved = await coord.saveOwnProfileMicroMedia('uid_micro_1', validAudio);
+    assert(
+      saved.requestId === 'profile_micro_intro' && saved.direction === 'sent' && saved.context === 'pre_match',
+      'Micro-mídia de perfil deve ficar isolada no cofre local (profile_micro_intro)'
+    );
+
+    const fetched = await coord.getOwnProfileMicroMedia('uid_micro_1');
+    assert(fetched !== null && fetched.transferId === saved.transferId, 'getOwnProfileMicroMedia deve recuperar o clipe local');
+
+    await coord.deleteOwnProfileMicroMedia('uid_micro_1');
+    assert((await coord.getOwnProfileMicroMedia('uid_micro_1')) === null, 'deleteOwnProfileMicroMedia deve remover clipe local');
+
+    // Fallback imediato e não bloqueante caso o cofre lance erro
+    const brokenVault = {
+      listManifestsForRequest: async () => {
+        throw new Error('IndexedDB unavailable');
+      },
+      deleteTransfer: async () => {
+        throw new Error('IndexedDB unavailable');
+      },
+    } as unknown as LocalMediaVault;
+    const coordBroken = new MediaExchangeCoordinator({ vault: brokenVault });
+    const fallbackResult = await coordBroken.getOwnProfileMicroMedia('uid_micro_1');
+    assert(fallbackResult === null, 'Falha de cofre local deve devolver null sem bloquear o cartão/perfil');
+    await coordBroken.deleteOwnProfileMicroMedia('uid_micro_1');
+
+    coord.stop();
+    coordBroken.stop();
   });
 
   console.log(`\x1b[32m✔ Talk2TM Media Engine Phase 1 & 2: ${passed}/${total} cenários aprovados.\x1b[0m`);

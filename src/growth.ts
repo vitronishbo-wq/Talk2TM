@@ -6,13 +6,15 @@
  * - Throttling cliente de 6 horas (~1 escrita/dia por utilizador ativo) para manter Custo Zero.
  */
 
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDB, isAuthValidAndNonAnonymous } from './firebase/firestore';
 import type {
   AdminCityDistributionRow,
   AdminGrowthMetricsSnapshot,
   DatingMatch,
   DatingProfile,
+  FunnelMilestoneKey,
+  GrowthTelemetryFunnelSnapshot,
   GrowthTelemetryRecord,
   ReferralAttribution,
   ReferralLink,
@@ -22,11 +24,32 @@ import type {
 
 const PROTECTED_LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 const ACTIVITY_PING_PREFIX = 'talk2tm_activity_ping_v1_';
+const FUNNEL_MILESTONE_PREFIX = 'talk2tm_funnel_v1_';
 const ACTIVITY_PING_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
+export const FUNNEL_MILESTONE_FIELD_MAP: Record<FunnelMilestoneKey, keyof GrowthTelemetryRecord> = {
+  onboarding: 'funnelOnboardingAt',
+  foto_aprovada: 'funnelPhotoApprovedAt',
+  primeira_interacao: 'funnelFirstInteractionAt',
+  atividade_confirmada: 'funnelActivityConfirmedAt',
+  checkin: 'funnelCheckInAt',
+};
+
+const hydratedFunnelByUid = new Map<string, Partial<Record<FunnelMilestoneKey, string>>>();
+const hydratedUidsFromServer = new Set<string>();
+
+export function clearGrowthFunnelCacheForTests(): void {
+  hydratedFunnelByUid.clear();
+  hydratedUidsFromServer.clear();
+}
+
 export function getActivityPingStorageKey(uid: string): string {
   return `${ACTIVITY_PING_PREFIX}${uid}`;
+}
+
+export function getFunnelMilestoneStorageKey(uid: string): string {
+  return `${FUNNEL_MILESTONE_PREFIX}${uid}`;
 }
 
 export function getLocalDateDayKey(date: Date = new Date()): string {
@@ -114,6 +137,112 @@ export async function recordUserWeeklyActivityIfNeeded(params: {
     }
   } catch (err) {
     console.debug('Talk2TM [Telemetry]: Não foi possível registar sinal semanal agora:', err);
+  }
+}
+
+export async function recordFunnelMilestoneIfNeeded(
+  uidInput: string,
+  milestone: FunnelMilestoneKey,
+  nowMs: number = Date.now(),
+  deps?: {
+    fetchRemoteRecord?: (uid: string) => Promise<GrowthTelemetryRecord | null>;
+    writeRemoteRecord?: (uid: string, payload: GrowthTelemetryRecord) => Promise<void>;
+  }
+): Promise<boolean> {
+  const uid = (uidInput || '').trim();
+  if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return false;
+
+  const storageKey = getFunnelMilestoneStorageKey(uid);
+  const memCached = hydratedFunnelByUid.get(uid) || {};
+  let cached: Partial<Record<FunnelMilestoneKey, string>> = { ...memCached };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<FunnelMilestoneKey, string>>;
+        if (parsed && typeof parsed === 'object') {
+          cached = { ...parsed, ...cached };
+        }
+      }
+    }
+  } catch {
+    // Mantém cached em memória
+  }
+
+  if (typeof cached[milestone] === 'string' && cached[milestone]) {
+    hydratedFunnelByUid.set(uid, cached);
+    return false;
+  }
+
+  const db = deps?.writeRemoteRecord ? null : getFirebaseDB();
+  const auth = deps?.writeRemoteRecord ? null : getFirebaseAuth();
+  if (!deps?.writeRemoteRecord) {
+    if (!db || !auth?.currentUser || auth.currentUser.uid !== uid || !isAuthValidAndNonAnonymous()) {
+      return false;
+    }
+  }
+
+  // Deduplicação cross-device: hidrata 1x da nuvem antes da escrita num aparelho sem cache local
+  if (!hydratedUidsFromServer.has(uid)) {
+    hydratedUidsFromServer.add(uid);
+    try {
+      const remoteData: GrowthTelemetryRecord | null = deps?.fetchRemoteRecord
+        ? await deps.fetchRemoteRecord(uid)
+        : await getDoc(doc(db!, 'growthTelemetry', uid)).then((snap) =>
+            snap.exists() ? (snap.data() as GrowthTelemetryRecord) : null
+          );
+      if (remoteData && typeof remoteData === 'object') {
+        const fromRemote: Partial<Record<FunnelMilestoneKey, string>> = {};
+        (Object.keys(FUNNEL_MILESTONE_FIELD_MAP) as FunnelMilestoneKey[]).forEach((k) => {
+          const remoteField = FUNNEL_MILESTONE_FIELD_MAP[k];
+          const val = remoteData[remoteField];
+          if (typeof val === 'string' && val.trim().length > 0) {
+            fromRemote[k] = val;
+          }
+        });
+        cached = { ...cached, ...fromRemote };
+        hydratedFunnelByUid.set(uid, cached);
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(storageKey, JSON.stringify(cached));
+        }
+        if (typeof cached[milestone] === 'string' && cached[milestone]) {
+          return false;
+        }
+      }
+    } catch {
+      // Se leitura falhar temporariamente, não bloqueia tentativa controlada de registo
+    }
+  }
+
+  const field = FUNNEL_MILESTONE_FIELD_MAP[milestone];
+  const nowIso = new Date(nowMs).toISOString();
+  const todayKey = getLocalDateDayKey(new Date(nowMs));
+  const payload: GrowthTelemetryRecord = {
+    uid,
+    lastActiveAt: nowIso,
+    lastActiveDay: todayKey,
+    [field]: nowIso,
+    updatedAt: nowIso,
+  };
+
+  try {
+    if (deps?.writeRemoteRecord) {
+      await deps.writeRemoteRecord(uid, payload);
+    } else {
+      await setDoc(doc(db!, 'growthTelemetry', uid), payload, { merge: true });
+    }
+    const mergedAfterWrite: Partial<Record<FunnelMilestoneKey, string>> = {
+      ...(hydratedFunnelByUid.get(uid) || cached),
+      [milestone]: nowIso,
+    };
+    hydratedFunnelByUid.set(uid, mergedAfterWrite);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(storageKey, JSON.stringify(mergedAfterWrite));
+    }
+    return true;
+  } catch (err) {
+    console.debug(`Talk2TM [Funnel]: Não foi possível registar marco ${milestone}:`, err);
+    return false;
   }
 }
 
@@ -263,6 +392,37 @@ export function computeGrowthMetricsSummary(input: {
       sharePercent: roundPercent(bucket.count, totalCityLocated || totalActiveUsers),
     }));
 
+  // 5. Funil leve sem PII (onboarding -> foto_aprovada -> primeira_interacao -> atividade_confirmada -> checkin)
+  const funnelOnboardingUids = new Set<string>();
+  const funnelPhotoUids = new Set<string>();
+  const funnelInteractionUids = new Set<string>();
+  const funnelActivityConfirmedUids = new Set<string>();
+  const funnelCheckInUids = new Set<string>();
+
+  for (const tRec of input.growthTelemetry) {
+    if (!tRec || !tRec.uid || PROTECTED_LEGACY_UIDS.has(tRec.uid)) continue;
+    if (totalActiveUsers > 0 && !activeUserUids.has(tRec.uid)) continue;
+    if (tRec.funnelOnboardingAt) funnelOnboardingUids.add(tRec.uid);
+    if (tRec.funnelPhotoApprovedAt) funnelPhotoUids.add(tRec.uid);
+    if (tRec.funnelFirstInteractionAt) funnelInteractionUids.add(tRec.uid);
+    if (tRec.funnelActivityConfirmedAt) funnelActivityConfirmedUids.add(tRec.uid);
+    if (tRec.funnelCheckInAt) funnelCheckInUids.add(tRec.uid);
+  }
+  for (const d of activeDatingProfiles) {
+    if (totalActiveUsers > 0 && !activeUserUids.has(d.uid)) continue;
+    if (d.photoStatus === 'approved') {
+      funnelPhotoUids.add(d.uid);
+    }
+  }
+
+  const funnel: GrowthTelemetryFunnelSnapshot = {
+    onboardingCount: funnelOnboardingUids.size,
+    photoApprovedCount: funnelPhotoUids.size,
+    firstInteractionCount: funnelInteractionUids.size,
+    activityConfirmedCount: funnelActivityConfirmedUids.size,
+    checkInCount: funnelCheckInUids.size,
+  };
+
   return {
     generatedAt: new Date(nowMs).toISOString(),
     totalActiveUsers,
@@ -279,6 +439,7 @@ export function computeGrowthMetricsSummary(input: {
     avgMatchesPerUser,
     matchesWithChatStarted,
     postMatchConversationRatePercent,
+    funnel,
     cityDistribution,
   };
 }

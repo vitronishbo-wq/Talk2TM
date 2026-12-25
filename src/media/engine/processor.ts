@@ -194,3 +194,30 @@ export async function processMediaForExchange(
     p2pEligible: true,
   };
 }
+
+export const PROFILE_MICRO_MEDIA_MAX_DURATION_SEC = 10;
+export const PROFILE_MICRO_MEDIA_MAX_DURATION_MS = 10_500;
+export const PROFILE_MICRO_MEDIA_MAX_BYTES = {
+  audio: 160 * 1024, // 160 KB máx para micro-áudio de 10s (Spark-safe)
+  video: 700 * 1024, // 700 KB máx para micro-vídeo de 10s (zero storage pago)
+} as const;
+
+export function validateProfileMicroMediaAsset(
+  asset: Pick<ProcessedMediaAsset, 'kind' | 'byteSize' | 'durationMs'>
+): {
+  valid: boolean;
+  reason?: 'kind' | 'duration' | 'size';
+  maxBytes?: number;
+} {
+  if (!asset || (asset.kind !== 'audio' && asset.kind !== 'video')) {
+    return { valid: false, reason: 'kind' };
+  }
+  const maxBytes = PROFILE_MICRO_MEDIA_MAX_BYTES[asset.kind];
+  if (typeof asset.durationMs === 'number' && asset.durationMs > PROFILE_MICRO_MEDIA_MAX_DURATION_MS) {
+    return { valid: false, reason: 'duration', maxBytes };
+  }
+  if (!Number.isFinite(asset.byteSize) || asset.byteSize <= 0 || asset.byteSize > maxBytes) {
+    return { valid: false, reason: 'size', maxBytes };
+  }
+  return { valid: true, maxBytes };
+}

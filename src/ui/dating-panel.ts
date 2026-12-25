@@ -56,7 +56,16 @@ import {
   PublicDirectoryEntry,
   UserSession,
 } from '../types';
-import { filterVisibleActivitiesForUser, toActivityMillis } from '../activities';
+import {
+  countMutualCheckInsForPeer,
+  filterVisibleActivitiesForUser,
+  hasVerifiedPresenceBadge,
+  toActivityMillis,
+} from '../activities';
+import {
+  detectMediaEngineCapabilities,
+  VaultManifestRecord,
+} from '../media/engine';
 import { formatFullDateTime } from '../utils/sanitize';
 import { detectSuggestedCountry, getCountryByIso, getCountryDisplayName, PHONE_COUNTRIES } from '../utils/phone';
 
@@ -183,6 +192,11 @@ export interface DatingPanelCallbacks {
   onOpenActivityChat?: (activity: Activity) => Promise<void> | void;
   onConfirmActivity?: (activityId: string) => Promise<void>;
   onProposeActivityForMatch?: (match: DatingMatch) => void;
+  onOpenActivitiesHub?: () => void;
+  onLoadOwnProfileIntro?: () => Promise<VaultManifestRecord | null>;
+  onRecordOwnProfileIntro?: (kind: 'audio' | 'video') => void;
+  onPlayOwnProfileIntro?: (manifest: VaultManifestRecord) => void;
+  onDeleteOwnProfileIntro?: () => Promise<void>;
 }
 
 export class DatingPanel {
@@ -233,6 +247,8 @@ export class DatingPanel {
   private lastLoadSuccessAt = 0;
   private brokenPhotoUids = new Set<string>();
   private showPublicDirectory = false;
+  private ownMicroIntroManifest: VaultManifestRecord | null = null;
+  private microIntroSupported = true;
 
   private isReviewingPassed = false;
 
@@ -259,6 +275,10 @@ export class DatingPanel {
   private discoveryPhotoRetryBtn!: HTMLButtonElement;
   private discoveryPhotoDiscardBtn!: HTMLButtonElement;
   private discoveryPhotoDismissBtn!: HTMLButtonElement;
+  private hubActivitiesHighlightEl!: HTMLElement;
+  private hubActivitiesHighlightTitleEl!: HTMLElement;
+  private hubActivitiesHighlightDescEl!: HTMLElement;
+  private hubActivitiesHighlightBtn!: HTMLButtonElement;
 
   private matchBannerCardEl!: HTMLElement;
   private matchAvatarsEl!: HTMLElement;
@@ -342,6 +362,14 @@ export class DatingPanel {
   private photoRemoveBtn!: HTMLButtonElement;
   private photoStatusEl!: HTMLElement;
   private photoHintEl!: HTMLElement;
+  private microIntroColEl!: HTMLElement;
+  private microIntroTitleEl!: HTMLElement;
+  private microIntroStatusEl!: HTMLElement;
+  private microIntroHintEl!: HTMLElement;
+  private microIntroRecordAudioBtn!: HTMLButtonElement;
+  private microIntroRecordVideoBtn!: HTMLButtonElement;
+  private microIntroPlayBtn!: HTMLButtonElement;
+  private microIntroRemoveBtn!: HTMLButtonElement;
   private visibilityGroupEl!: HTMLElement;
   private discoverableCheckbox!: HTMLInputElement;
   private discoverableLabelEl!: HTMLElement;
@@ -624,6 +652,40 @@ export class DatingPanel {
     this.discoveryPhotoBannerEl.appendChild(this.discoveryPhotoBannerTextEl);
     this.discoveryPhotoBannerEl.appendChild(discoveryPhotoActions);
 
+    this.hubActivitiesHighlightEl = document.createElement('div');
+    this.hubActivitiesHighlightEl.className = 'ttm-hub-activities-highlight';
+    this.hubActivitiesHighlightEl.style.display = 'none';
+
+    const hubActIcon = document.createElement('div');
+    hubActIcon.className = 'ttm-hub-activities-icon';
+    hubActIcon.setAttribute('aria-hidden', 'true');
+    hubActIcon.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+
+    const hubActBody = document.createElement('div');
+    hubActBody.className = 'ttm-hub-activities-body';
+    this.hubActivitiesHighlightTitleEl = document.createElement('div');
+    this.hubActivitiesHighlightTitleEl.className = 'ttm-hub-activities-title';
+    this.hubActivitiesHighlightDescEl = document.createElement('div');
+    this.hubActivitiesHighlightDescEl.className = 'ttm-hub-activities-desc';
+    hubActBody.appendChild(this.hubActivitiesHighlightTitleEl);
+    hubActBody.appendChild(this.hubActivitiesHighlightDescEl);
+
+    this.hubActivitiesHighlightBtn = document.createElement('button');
+    this.hubActivitiesHighlightBtn.type = 'button';
+    this.hubActivitiesHighlightBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-hub-activities-cta';
+    this.hubActivitiesHighlightBtn.addEventListener('click', () => {
+      if (this.callbacks.onOpenActivitiesHub) {
+        this.callbacks.onOpenActivitiesHub();
+      } else {
+        this.setSubView('matches');
+      }
+    });
+
+    this.hubActivitiesHighlightEl.appendChild(hubActIcon);
+    this.hubActivitiesHighlightEl.appendChild(hubActBody);
+    this.hubActivitiesHighlightEl.appendChild(this.hubActivitiesHighlightBtn);
+
     // Filters Card
     this.filtersCardEl = document.createElement('div');
     this.filtersCardEl.className = 'ttm-connect-card ttm-dating-filters';
@@ -847,10 +909,10 @@ export class DatingPanel {
     this.activitiesBoxEl.appendChild(this.activitiesHeadEl);
     this.activitiesBoxEl.appendChild(this.activitiesListEl);
 
+    this.matchesCardEl.appendChild(this.activitiesBoxEl);
     this.matchesCardEl.appendChild(this.matchesTitleEl);
     this.matchesCardEl.appendChild(this.matchesHintEl);
     this.matchesCardEl.appendChild(this.matchesListEl);
-    this.matchesCardEl.appendChild(this.activitiesBoxEl);
 
     // Separated Public Directory Section ("Pessoas") — explicitly isolated from curated Discover grid
     this.directorySectionEl = document.createElement('div');
@@ -889,6 +951,7 @@ export class DatingPanel {
     this.discoveryWrapEl.appendChild(this.statusBannerEl);
     this.discoveryWrapEl.appendChild(this.reviewBannerEl);
     this.discoveryWrapEl.appendChild(this.discoveryPhotoBannerEl);
+    this.discoveryWrapEl.appendChild(this.hubActivitiesHighlightEl);
     this.discoveryWrapEl.appendChild(this.filtersCardEl);
     this.discoveryWrapEl.appendChild(this.matchBannerCardEl);
     this.discoveryWrapEl.appendChild(this.discoverGridEl);
@@ -1125,6 +1188,70 @@ export class DatingPanel {
     photoCol.appendChild(photoRow);
     photoCol.appendChild(this.photoFileInput);
 
+    this.microIntroColEl = document.createElement('div');
+    this.microIntroColEl.className = 'ttm-dating-field ttm-micro-intro-card';
+    this.microIntroTitleEl = document.createElement('div');
+    this.microIntroTitleEl.className = 'ttm-setting-label';
+    this.microIntroStatusEl = document.createElement('div');
+    this.microIntroStatusEl.className = 'ttm-micro-intro-status';
+    const microIntroActions = document.createElement('div');
+    microIntroActions.className = 'ttm-dating-photo-actions';
+
+    this.microIntroRecordAudioBtn = document.createElement('button');
+    this.microIntroRecordAudioBtn.type = 'button';
+    this.microIntroRecordAudioBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+    this.microIntroRecordAudioBtn.addEventListener('click', () => {
+      this.callbacks.onRecordOwnProfileIntro?.('audio');
+    });
+
+    this.microIntroRecordVideoBtn = document.createElement('button');
+    this.microIntroRecordVideoBtn.type = 'button';
+    this.microIntroRecordVideoBtn.className = 'ttm-btn-mini';
+    this.microIntroRecordVideoBtn.addEventListener('click', () => {
+      this.callbacks.onRecordOwnProfileIntro?.('video');
+    });
+
+    this.microIntroPlayBtn = document.createElement('button');
+    this.microIntroPlayBtn.type = 'button';
+    this.microIntroPlayBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+    this.microIntroPlayBtn.style.display = 'none';
+    this.microIntroPlayBtn.addEventListener('click', () => {
+      if (this.ownMicroIntroManifest) {
+        this.callbacks.onPlayOwnProfileIntro?.(this.ownMicroIntroManifest);
+      }
+    });
+
+    this.microIntroRemoveBtn = document.createElement('button');
+    this.microIntroRemoveBtn.type = 'button';
+    this.microIntroRemoveBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
+    this.microIntroRemoveBtn.style.display = 'none';
+    this.microIntroRemoveBtn.addEventListener('click', async () => {
+      if (!this.callbacks.onDeleteOwnProfileIntro) return;
+      this.microIntroRemoveBtn.disabled = true;
+      try {
+        await this.callbacks.onDeleteOwnProfileIntro();
+        this.ownMicroIntroManifest = null;
+        this.profileFeedbackEl.textContent = t('media.profileIntroRemovedNotice');
+        this.profileFeedbackEl.classList.remove('is-error');
+        this.renderMicroIntroEditorState();
+      } finally {
+        this.microIntroRemoveBtn.disabled = false;
+      }
+    });
+
+    microIntroActions.appendChild(this.microIntroRecordAudioBtn);
+    microIntroActions.appendChild(this.microIntroRecordVideoBtn);
+    microIntroActions.appendChild(this.microIntroPlayBtn);
+    microIntroActions.appendChild(this.microIntroRemoveBtn);
+
+    this.microIntroHintEl = document.createElement('div');
+    this.microIntroHintEl.className = 'ttm-field-hint';
+
+    this.microIntroColEl.appendChild(this.microIntroTitleEl);
+    this.microIntroColEl.appendChild(this.microIntroStatusEl);
+    this.microIntroColEl.appendChild(microIntroActions);
+    this.microIntroColEl.appendChild(this.microIntroHintEl);
+
     this.visibilityGroupEl = document.createElement('div');
     this.visibilityGroupEl.className = 'ttm-dating-checks';
     const visRow1 = document.createElement('label');
@@ -1216,6 +1343,7 @@ export class DatingPanel {
     this.profileFormEl.appendChild(intentCol);
     this.profileFormEl.appendChild(bioCol);
     this.profileFormEl.appendChild(photoCol);
+    this.profileFormEl.appendChild(this.microIntroColEl);
     this.profileFormEl.appendChild(this.visibilityGroupEl);
     this.profileFormEl.appendChild(legalGroup);
     this.profileFormEl.appendChild(this.profileFeedbackEl);
@@ -1394,6 +1522,10 @@ export class DatingPanel {
     this.termsSummaryEl.textContent = t('dating.termsSummary');
     this.saveProfileBtn.textContent = t('dating.saveProfileBtn');
     this.cancelEditBtn.textContent = t('dating.cancelEditBtn');
+    this.microIntroTitleEl.textContent = t('media.profileIntroTitle');
+    this.microIntroHintEl.textContent = t('media.profileIntroHint');
+    this.hubActivitiesHighlightTitleEl.textContent = t('activities.hubHighlightTitle');
+    this.renderMicroIntroEditorState();
 
     this.updateBioCounter();
     this.render();
@@ -2103,6 +2235,7 @@ export class DatingPanel {
     this.activeUid = null;
     this.selfDisplayName = '';
     this.subViewMode = 'discover';
+    this.ownMicroIntroManifest = null;
     this.currentProfile = null;
     this.queue = [];
     this.directoryEntries = [];
@@ -2169,7 +2302,69 @@ export class DatingPanel {
     this.activities = Array.isArray(activities) ? [...activities] : [];
     if (this.subViewMode === 'matches') {
       this.renderMatchesList();
+    } else {
+      this.renderHubActivitiesHighlight();
     }
+  }
+
+  public updateOwnProfileIntro(manifest: VaultManifestRecord | null): void {
+    this.ownMicroIntroManifest = manifest;
+    this.renderMicroIntroEditorState();
+  }
+
+  private renderMicroIntroEditorState(): void {
+    if (!this.microIntroColEl) return;
+    const caps = detectMediaEngineCapabilities();
+    const hasCapture =
+      caps.supportsIndexedDB &&
+      caps.supportsMediaRecorder &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia);
+    this.microIntroSupported = hasCapture || Boolean(this.ownMicroIntroManifest);
+
+    if (!this.callbacks.onRecordOwnProfileIntro) {
+      this.microIntroColEl.style.display = 'none';
+      return;
+    }
+    this.microIntroColEl.style.display = 'flex';
+
+    if (this.ownMicroIntroManifest) {
+      const kb = Math.max(1, Math.round((this.ownMicroIntroManifest.totalBytes || 0) / 1024));
+      const kindLabel =
+        this.ownMicroIntroManifest.kind === 'video' ? t('media.modeClip') : t('media.modeVoice');
+      this.microIntroStatusEl.textContent = t('media.profileIntroSavedBadge', {
+        kind: kindLabel,
+        kb,
+      });
+      this.microIntroStatusEl.classList.remove('is-muted');
+      this.microIntroPlayBtn.textContent = t('media.profileIntroPlayBtn');
+      this.microIntroPlayBtn.style.display = 'inline-flex';
+      this.microIntroRemoveBtn.textContent = t('media.profileIntroRemoveBtn');
+      this.microIntroRemoveBtn.style.display = 'inline-flex';
+      this.microIntroRecordAudioBtn.textContent = t('media.profileIntroReplaceBtn');
+      this.microIntroRecordAudioBtn.style.display = caps.supportsMediaRecorder ? 'inline-flex' : 'none';
+      this.microIntroRecordVideoBtn.textContent = t('media.profileIntroRecordVideoBtn');
+      this.microIntroRecordVideoBtn.style.display = caps.supportsMediaRecorder ? 'inline-flex' : 'none';
+      return;
+    }
+
+    this.microIntroPlayBtn.style.display = 'none';
+    this.microIntroRemoveBtn.style.display = 'none';
+
+    if (!this.microIntroSupported) {
+      this.microIntroStatusEl.textContent = t('media.profileIntroUnavailableFallback');
+      this.microIntroStatusEl.classList.add('is-muted');
+      this.microIntroRecordAudioBtn.style.display = 'none';
+      this.microIntroRecordVideoBtn.style.display = 'none';
+      return;
+    }
+
+    this.microIntroStatusEl.textContent = '';
+    this.microIntroStatusEl.classList.remove('is-muted');
+    this.microIntroRecordAudioBtn.textContent = t('media.profileIntroRecordAudioBtn');
+    this.microIntroRecordAudioBtn.style.display = 'inline-flex';
+    this.microIntroRecordVideoBtn.textContent = t('media.profileIntroRecordVideoBtn');
+    this.microIntroRecordVideoBtn.style.display = 'inline-flex';
   }
 
   public updateMatches(matches: DatingMatch[]): void {
@@ -2401,6 +2596,17 @@ export class DatingPanel {
     this.saveProfileBtn.classList.remove('is-dirty');
     if (this.currentProfile) {
       this.populateProfileFormFromExisting(this.currentProfile);
+    }
+    if (this.callbacks.onLoadOwnProfileIntro) {
+      void this.callbacks
+        .onLoadOwnProfileIntro()
+        .then((manifest) => {
+          this.ownMicroIntroManifest = manifest;
+          this.renderMicroIntroEditorState();
+        })
+        .catch(() => {
+          this.renderMicroIntroEditorState();
+        });
     }
     this.render();
   }
@@ -2905,6 +3111,11 @@ export class DatingPanel {
         nameRow.appendChild(newBadge);
       }
 
+      const mutualCheckIns = countMutualCheckInsForPeer(this.activities, myUid, partner.uid);
+      if (hasVerifiedPresenceBadge(mutualCheckIns)) {
+        nameRow.appendChild(this.buildVerifiedPresenceBadge(mutualCheckIns));
+      }
+
       const subEl = document.createElement('div');
       subEl.className = 'ttm-connect-item-sub';
       subEl.textContent = t('dating.matchSubLabel');
@@ -3218,6 +3429,69 @@ export class DatingPanel {
     });
   }
 
+  private buildVerifiedPresenceBadge(mutualCount: number): HTMLElement {
+    const badge = document.createElement('span');
+    badge.className = 'ttm-verified-presence-badge';
+    badge.title = t('activities.verifiedPresenceCount', { count: mutualCount });
+    badge.innerHTML =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
+    const label = document.createElement('span');
+    label.textContent = t('activities.verifiedPresenceBadge');
+    badge.appendChild(label);
+    return badge;
+  }
+
+  private renderHubActivitiesHighlight(): void {
+    if (!this.hubActivitiesHighlightEl) return;
+    const isDiscoverView = this.subViewMode !== 'matches' && !this.isEditingProfile && !this.celebratingMatch;
+    const myUid = this.activeUid || '';
+    const activeMatches = filterActiveDatingMatches(this.matches, myUid);
+    const visible = myUid
+      ? filterVisibleActivitiesForUser(this.activities, myUid, Date.now()).filter(
+          (a) => a.status !== 'cancelled'
+        )
+      : [];
+
+    if (!isDiscoverView || (!this.currentProfile && visible.length === 0 && activeMatches.length === 0)) {
+      this.hubActivitiesHighlightEl.style.display = 'none';
+      return;
+    }
+
+    this.hubActivitiesHighlightEl.style.display = 'flex';
+    this.hubActivitiesHighlightTitleEl.textContent = t('activities.hubHighlightTitle');
+
+    const pendingNeedsMe = visible.filter(
+      (a) => (a.status === 'open' || a.status === 'modified') && a.confirmations[myUid] !== 'accepted'
+    );
+    const nextConfirmed = visible.find((a) => a.status === 'confirmed');
+    const nextAny = visible[0];
+
+    this.hubActivitiesHighlightEl.classList.toggle(
+      'is-urgent',
+      pendingNeedsMe.length > 0 || Boolean(nextConfirmed)
+    );
+
+    if (pendingNeedsMe.length > 0) {
+      this.hubActivitiesHighlightDescEl.textContent = t('activities.hubHighlightPendingDesc', {
+        count: pendingNeedsMe.length,
+      });
+    } else if (nextConfirmed) {
+      const when = toActivityMillis(nextConfirmed.scheduledAt) > 0 ? formatFullDateTime(nextConfirmed.scheduledAt) : '';
+      this.hubActivitiesHighlightDescEl.textContent = t('activities.hubHighlightConfirmedDesc', {
+        type: this.formatActivityTypeLabel(nextConfirmed.type),
+        spot: nextConfirmed.location.publicSpot,
+        when,
+      });
+    } else if (nextAny) {
+      const when = toActivityMillis(nextAny.scheduledAt) > 0 ? formatFullDateTime(nextAny.scheduledAt) : '';
+      this.hubActivitiesHighlightDescEl.textContent = `${this.formatActivityTypeLabel(nextAny.type)} · ${nextAny.location.publicSpot}${when ? ` · ${when}` : ''}`;
+    } else {
+      this.hubActivitiesHighlightDescEl.textContent = t('activities.hubHighlightEmptyDesc');
+    }
+
+    this.hubActivitiesHighlightBtn.textContent = t('activities.hubHighlightOpenBtn');
+  }
+
   private renderMatchCelebrationAvatars(match: DatingMatch): void {
     if (!this.activeUid) return;
     this.matchAvatarsEl.innerHTML = '';
@@ -3443,11 +3717,14 @@ export class DatingPanel {
       this.visibilityGroupEl.style.display = this.currentProfile ? 'flex' : 'none';
       this.cancelEditBtn.style.display = 'inline-flex';
       this.directorySectionEl.style.display = 'none';
+      this.hubActivitiesHighlightEl.style.display = 'none';
       this.renderPhotoStatusEverywhere();
+      this.renderMicroIntroEditorState();
       return;
     }
 
     this.renderDiscoveryPhotoBanner();
+    this.renderHubActivitiesHighlight();
 
     const quotaTooltip = t('dating.quotaTooltip', {
       used: this.usedToday,

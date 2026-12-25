@@ -32,6 +32,10 @@ import {
   TransferProgressEvent,
   VaultManifestRecord,
 } from './types';
+import {
+  PROFILE_MICRO_MEDIA_MAX_BYTES,
+  validateProfileMicroMediaAsset,
+} from './processor';
 import { EcdhKeyRecord, LocalMediaVault } from './vault';
 
 export interface MediaKeyDirectoryAdapter {
@@ -653,5 +657,81 @@ export class MediaExchangeCoordinator {
 
   async listPreMatchMediaForPeer(ownerUid: string, peerUid: string): Promise<VaultManifestRecord[]> {
     return await this.vault.listManifestsForPeer(ownerUid, peerUid, 'pre_match');
+  }
+
+  /**
+   * Micro-mídia de perfil (10s máx): persiste localmente no IndexedDB (zero Storage pago).
+   * Fallback imediato não bloqueante se IndexedDB estiver indisponível.
+   */
+  async saveOwnProfileMicroMedia(
+    uid: string,
+    asset: ProcessedMediaAsset
+  ): Promise<VaultManifestRecord> {
+    const check = validateProfileMicroMediaAsset(asset);
+    if (!check.valid) {
+      const capKb = Math.round((check.maxBytes || PROFILE_MICRO_MEDIA_MAX_BYTES.audio) / 1024);
+      throw new MediaEngineError(
+        'MEDIA_TOO_LARGE_FOR_ROUTE',
+        check.reason === 'duration'
+          ? 'Profile micro-media exceeds 10s limit.'
+          : `Profile micro-media exceeds ${capKb} KB lightweight cap.`
+      );
+    }
+
+    await this.deleteOwnProfileMicroMedia(uid).catch(() => {});
+
+    const transferId = `profile_intro_${uid}_${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+
+    const saved = await this.vault.storePlainMediaBlob({
+      manifest: {
+        transferId,
+        requestId: 'profile_micro_intro',
+        ownerUid: uid,
+        peerUid: uid,
+        direction: 'sent',
+        context: 'pre_match',
+        kind: asset.kind,
+        mimeType: asset.mimeType,
+        captureSource: asset.captureSource,
+        totalBytes: asset.byteSize,
+        durationMs: asset.durationMs,
+        width: asset.width,
+        height: asset.height,
+        previewBlurDataUrl: asset.previewBlurDataUrl,
+        viewOnce: false,
+        createdAt: nowIso,
+        expiresAt,
+      },
+      blob: asset.blob,
+      chunkSize: asset.recommendedChunkSize,
+    });
+    this.callbacks.onVaultUpdated?.(saved);
+    return saved;
+  }
+
+  async getOwnProfileMicroMedia(uid: string): Promise<VaultManifestRecord | null> {
+    if (!uid) return null;
+    try {
+      const listPromise = this.vault.listManifestsForRequest(uid, 'profile_micro_intro');
+      const items = await Promise.race<VaultManifestRecord[]>([
+        listPromise,
+        new Promise<VaultManifestRecord[]>((resolve) => setTimeout(() => resolve([]), 1200)),
+      ]);
+      return items[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async deleteOwnProfileMicroMedia(uid: string): Promise<void> {
+    if (!uid) return;
+    try {
+      const items = await this.vault.listManifestsForRequest(uid, 'profile_micro_intro');
+      await Promise.all(items.map((item) => this.vault.deleteTransfer(item.transferId).catch(() => {})));
+    } catch {
+      // Fallback imediato sem bloquear o perfil
+    }
   }
 }

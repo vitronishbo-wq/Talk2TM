@@ -677,6 +677,39 @@ export function mountAdminOverlay(
     }
 
     listEl.appendChild(buildMetricsSection('Retenção & Geografia', [retGrid, cityList]));
+
+    // 4. Funil de Produto (sem PII)
+    if (m.funnel) {
+      const f = m.funnel;
+      const pctOf = (num: number, den: number) =>
+        den > 0 ? `${Math.round((num / den) * 100)}%` : '0%';
+      const funnelList = document.createElement('div');
+      funnelList.className = 'ttm-city-list';
+      const stages: Array<{ label: string; count: number; base: number }> = [
+        { label: '1. Onboarding concluído', count: f.onboardingCount, base: m.totalActiveUsers },
+        { label: '2. Foto aprovada', count: f.photoApprovedCount, base: f.onboardingCount || m.totalActiveUsers },
+        { label: '3. 1.ª interação', count: f.firstInteractionCount, base: f.photoApprovedCount || f.onboardingCount },
+        { label: '4. Atividade confirmada', count: f.activityConfirmedCount, base: f.firstInteractionCount || f.onboardingCount },
+        { label: '5. Check-in presencial', count: f.checkInCount, base: f.activityConfirmedCount || f.firstInteractionCount },
+      ];
+      stages.forEach((st) => {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'ttm-city-row';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'ttm-city-name';
+        nameEl.textContent = st.label;
+
+        const valEl = document.createElement('span');
+        valEl.className = 'ttm-city-metric';
+        valEl.textContent = `${st.count} · ${pctOf(st.count, st.base)}`;
+
+        rowEl.appendChild(nameEl);
+        rowEl.appendChild(valEl);
+        funnelList.appendChild(rowEl);
+      });
+      listEl.appendChild(buildMetricsSection('Funil de Produto (sem PII)', [funnelList]));
+    }
   }
 
   function renderPhotoRows(): void {

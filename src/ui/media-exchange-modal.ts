@@ -6,6 +6,7 @@ import {
   MediaEngineKind,
   ProcessedMediaAsset,
   processMediaForExchange,
+  PROFILE_MICRO_MEDIA_MAX_DURATION_SEC,
   startLiveMediaCaptureSession,
   TransferProgressEvent,
   VaultManifestRecord,
@@ -17,7 +18,13 @@ export interface MediaComposerOpenOptions {
   context: 'chat' | 'pre_match';
   targetName: string;
   initialMode?: MediaComposerMode;
+  allowedModes?: MediaComposerMode[];
   allowViewOnce?: boolean;
+  maxDurationSec?: number;
+  maxBytesByKind?: { audio?: number; video?: number };
+  titleOverride?: string;
+  subtitleOverride?: string;
+  submitLabel?: string;
   onSend: (params: {
     asset: ProcessedMediaAsset;
     viewOnce: boolean;
@@ -313,16 +320,22 @@ export class MediaCaptureComposerModal {
     this.stopHardwareAndReset();
     this.currentOptions = opts;
     this.isSending = false;
-    this.viewOnceCheckEl.checked = opts.context === 'pre_match';
+    this.viewOnceCheckEl.checked = opts.allowViewOnce === false ? false : opts.context === 'pre_match';
     this.viewOnceRowEl.style.display = opts.allowViewOnce === false ? 'none' : 'flex';
-    this.titleEl.textContent = t('media.composerTitle');
-    this.subtitleEl.textContent = t('media.composerTarget', { name: opts.targetName });
+    this.titleEl.textContent = opts.titleOverride || t('media.composerTitle');
+    this.subtitleEl.textContent = opts.subtitleOverride || t('media.composerTarget', { name: opts.targetName });
+    this.sendBtnEl.textContent = opts.submitLabel || t('media.sendBtn');
+    const allowed = opts.allowedModes && opts.allowedModes.length > 0 ? new Set(opts.allowedModes) : null;
+    for (const [m, btn] of this.modeBtns.entries()) {
+      btn.style.display = !allowed || allowed.has(m) ? 'inline-flex' : 'none';
+    }
+    this.modeTabsEl.style.display = allowed && allowed.size <= 1 ? 'none' : 'flex';
     this.errorEl.style.display = 'none';
     this.errorEl.textContent = '';
     this.progressWrapEl.style.display = 'none';
     this.progressBarFillEl.style.width = '0%';
     this.rootEl.style.display = 'flex';
-    this.switchMode(opts.initialMode || 'photo');
+    this.switchMode(opts.initialMode || opts.allowedModes?.[0] || 'photo');
   }
 
   public close(): void {
@@ -484,15 +497,19 @@ export class MediaCaptureComposerModal {
           if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
             throw new MediaEngineError('UNSUPPORTED_CAPABILITY', t('media.micUnavailable'));
           }
+          const maxAudioSec =
+            this.currentOptions?.maxDurationSec ??
+            (this.currentOptions?.context === 'pre_match' ? PROFILE_MICRO_MEDIA_MAX_DURATION_SEC : 60);
+          const clockLimit = `00:${String(maxAudioSec).padStart(2, '0')}`;
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           this.activeStream = stream;
           this.timerEl.style.display = 'block';
-          this.timerEl.textContent = '00:00 / 01:00';
+          this.timerEl.textContent = `00:00 / ${maxAudioSec >= 60 ? '01:00' : clockLimit}`;
           this.activeCaptureHandle = startLiveMediaCaptureSession(stream, {
             kind: 'audio',
-            maxDurationSec: 60,
+            maxDurationSec: maxAudioSec,
             onTick: (elapsedMs) => {
-              this.timerEl.textContent = `${formatDurationClock(elapsedMs)} / 01:00`;
+              this.timerEl.textContent = `${formatDurationClock(elapsedMs)} / ${maxAudioSec >= 60 ? '01:00' : clockLimit}`;
             },
             onAutoStopped: (res) => {
               void this.finishCapturedOutput(res);
@@ -508,14 +525,18 @@ export class MediaCaptureComposerModal {
 
       if (this.activeMode === 'video') {
         if (!this.activeCaptureHandle) {
+          const maxVideoSec =
+            this.currentOptions?.maxDurationSec ??
+            (this.currentOptions?.context === 'pre_match' ? PROFILE_MICRO_MEDIA_MAX_DURATION_SEC : 12);
+          const clockLimit = `00:${String(maxVideoSec).padStart(2, '0')}`;
           const stream = await this.startCameraStream(true);
           this.timerEl.style.display = 'block';
-          this.timerEl.textContent = '00:00 / 00:12';
+          this.timerEl.textContent = `00:00 / ${clockLimit}`;
           this.activeCaptureHandle = startLiveMediaCaptureSession(stream, {
             kind: 'video',
-            maxDurationSec: 12,
+            maxDurationSec: maxVideoSec,
             onTick: (elapsedMs) => {
-              this.timerEl.textContent = `${formatDurationClock(elapsedMs)} / 00:12`;
+              this.timerEl.textContent = `${formatDurationClock(elapsedMs)} / ${clockLimit}`;
             },
             onAutoStopped: (res) => {
               void this.finishCapturedOutput(res);
@@ -578,6 +599,29 @@ export class MediaCaptureComposerModal {
 
   private showPreparedAsset(asset: ProcessedMediaAsset): void {
     this.clearPreparedPreview();
+    const maxSec = this.currentOptions?.maxDurationSec;
+    if (
+      typeof maxSec === 'number' &&
+      maxSec > 0 &&
+      typeof asset.durationMs === 'number' &&
+      asset.durationMs > maxSec * 1000 + 500
+    ) {
+      this.showComposerError(t('media.profileIntroTooLong'));
+      this.syncControlsUi();
+      return;
+    }
+    const maxBytes =
+      asset.kind === 'audio'
+        ? this.currentOptions?.maxBytesByKind?.audio
+        : asset.kind === 'video'
+          ? this.currentOptions?.maxBytesByKind?.video
+          : undefined;
+    if (typeof maxBytes === 'number' && maxBytes > 0 && asset.byteSize > maxBytes) {
+      this.showComposerError(t('media.profileIntroTooLarge', { maxKb: Math.round(maxBytes / 1024) }));
+      this.syncControlsUi();
+      return;
+    }
+
     this.preparedAsset = asset;
     this.previewObjectUrl = URL.createObjectURL(asset.blob);
     this.previewContainerEl.style.display = 'flex';

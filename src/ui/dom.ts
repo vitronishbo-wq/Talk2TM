@@ -31,10 +31,13 @@ import {
   ACTIVITY_CITY_MAX_LENGTH,
   ACTIVITY_DESCRIPTION_MAX_LENGTH,
   ACTIVITY_SPOT_MAX_LENGTH,
+  countMutualCheckInsForPeer,
+  countOwnMutualCheckIns,
   findActiveActivityForConversation,
   findActiveActivityWithPeer,
   formatActivityCodeForDisplay,
   getLocalActivityCheckInCode,
+  hasVerifiedPresenceBadge,
   isActivityFeedbackPendingForUser,
   toActivityMillis,
 } from '../activities';
@@ -98,6 +101,8 @@ import {
   MediaEngineKind,
   MediaSignalingDocument,
   ProcessedMediaAsset,
+  PROFILE_MICRO_MEDIA_MAX_BYTES,
+  PROFILE_MICRO_MEDIA_MAX_DURATION_SEC,
   TransferProgressEvent,
   VaultManifestRecord,
 } from '../media/engine';
@@ -272,6 +277,9 @@ export interface UIEvents {
     consumeViewOnce: boolean
   ) => Promise<{ blob: Blob; manifest: VaultManifestRecord }>;
   onDeleteVaultMedia?: (transferId: string) => Promise<void>;
+  onLoadOwnProfileIntro?: () => Promise<VaultManifestRecord | null>;
+  onSaveOwnProfileIntro?: (asset: ProcessedMediaAsset) => Promise<VaultManifestRecord>;
+  onDeleteOwnProfileIntro?: () => Promise<void>;
   onCreateActivityProposal?: (input: ActivityProposalInput) => Promise<Activity>;
   onConfirmActivityProposal?: (
     activityId: string,
@@ -3032,6 +3040,29 @@ export class ChatUI {
           conversationId: match.conversationId,
           matchId: match.matchId,
         });
+      },
+      onOpenActivitiesHub: () => {
+        this.setHubDestination('matches');
+      },
+      onLoadOwnProfileIntro: async () => {
+        if (!this.events.onLoadOwnProfileIntro) return null;
+        return await Promise.race<VaultManifestRecord | null>([
+          this.events.onLoadOwnProfileIntro().catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+        ]);
+      },
+      onRecordOwnProfileIntro: (kind) => {
+        this.openProfileIntroComposer(kind);
+      },
+      onPlayOwnProfileIntro: (manifest) => {
+        this.openVaultMediaLightbox(
+          manifest,
+          this.currentSession?.displayName || t('connect.defaultName'),
+          false
+        );
+      },
+      onDeleteOwnProfileIntro: async () => {
+        await this.events.onDeleteOwnProfileIntro?.();
       },
     });
     this.datingPanel.rootEl.style.display = 'flex';
@@ -6757,7 +6788,12 @@ export class ChatUI {
     }
 
     this.publicProfileMetaEl.innerHTML = '';
-    if (metaParts.length > 0) {
+    const mutualVerifiedCount = isSelf
+      ? countOwnMutualCheckIns(this.activities, myUid)
+      : countMutualCheckInsForPeer(this.activities, myUid, target.uid);
+    const showVerifiedPresence = hasVerifiedPresenceBadge(mutualVerifiedCount);
+
+    if (metaParts.length > 0 || showVerifiedPresence) {
       metaParts.forEach((part, idx) => {
         if (idx > 0) {
           const sep = document.createElement('span');
@@ -6770,6 +6806,17 @@ export class ChatUI {
         span.textContent = part;
         this.publicProfileMetaEl.appendChild(span);
       });
+      if (showVerifiedPresence) {
+        const verifiedBadge = document.createElement('span');
+        verifiedBadge.className = 'ttm-verified-presence-badge';
+        verifiedBadge.title = t('activities.verifiedPresenceCount', { count: mutualVerifiedCount });
+        verifiedBadge.innerHTML =
+          '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
+        const txt = document.createElement('span');
+        txt.textContent = t('activities.verifiedPresenceBadge');
+        verifiedBadge.appendChild(txt);
+        this.publicProfileMetaEl.appendChild(verifiedBadge);
+      }
       this.publicProfileMetaEl.style.display = 'flex';
     } else {
       this.publicProfileMetaEl.style.display = 'none';
@@ -8777,6 +8824,27 @@ export class ChatUI {
     });
   }
 
+  private openProfileIntroComposer(initialKind: 'audio' | 'video'): void {
+    if (!this.events.onSaveOwnProfileIntro) return;
+    this.mediaComposerModal.open({
+      context: 'pre_match',
+      targetName: this.currentSession?.displayName || t('connect.defaultName'),
+      initialMode: initialKind,
+      allowedModes: ['audio', 'video'],
+      allowViewOnce: false,
+      maxDurationSec: PROFILE_MICRO_MEDIA_MAX_DURATION_SEC,
+      maxBytesByKind: PROFILE_MICRO_MEDIA_MAX_BYTES,
+      titleOverride: t('media.profileIntroTitle'),
+      subtitleOverride: t('media.profileIntroHint'),
+      submitLabel: t('media.saveLocalIntroBtn'),
+      onSend: async ({ asset }) => {
+        const saved = await this.events.onSaveOwnProfileIntro!(asset);
+        this.datingPanel?.updateOwnProfileIntro(saved);
+        this.showTemporaryNotice(t('media.profileIntroSavedNotice'));
+      },
+    });
+  }
+
   public openMediaResponseComposer(
     requestDoc: MediaSignalingDocument,
     requesterName?: string
@@ -8797,6 +8865,7 @@ export class ChatUI {
       targetName,
       initialMode: mode,
       allowViewOnce: true,
+      maxDurationSec: PROFILE_MICRO_MEDIA_MAX_DURATION_SEC,
       onSend: async ({ asset, viewOnce, signal, onProgress }) => {
         await this.events.onRespondPreMatchRequest!({
           requestDoc,
@@ -8843,8 +8912,8 @@ export class ChatUI {
       this.profileContextRequestRowEl.style.display = 'flex';
       const kinds: Array<{ kind: MediaEngineKind; key: TranslationKey }> = [
         { kind: 'photo', key: 'media.reqPhotoBtn' },
-        { kind: 'audio', key: 'media.reqVoiceBtn' },
-        { kind: 'video', key: 'media.reqClipBtn' },
+        { kind: 'audio', key: 'media.req10sVoiceBtn' },
+        { kind: 'video', key: 'media.req10sClipBtn' },
       ];
       kinds.forEach(({ kind, key }) => {
         const reqKey = `${target.uid}:${kind}`;
@@ -8885,8 +8954,10 @@ export class ChatUI {
     this.profileContextSectionEl.style.display =
       !isConnected ? 'flex' : 'none';
 
-    void this.events
-      .onLoadPeerPreMatchMedia(target.uid)
+    void Promise.race<VaultManifestRecord[]>([
+      this.events.onLoadPeerPreMatchMedia(target.uid).catch(() => []),
+      new Promise<VaultManifestRecord[]>((resolve) => setTimeout(() => resolve([]), 1200)),
+    ])
       .then((items) => {
         if (
           this.profileContextNonce !== nonce ||

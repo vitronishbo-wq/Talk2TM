@@ -600,6 +600,11 @@
         "city": { "type": ["string", "null"], "maxLength": 60 },
         "cityKey": { "type": ["string", "null"], "maxLength": 60 },
         "countryCode": { "type": ["string", "null"], "maxLength": 4 },
+        "funnelOnboardingAt": { "type": ["string", "null"], "format": "date-time", "maxLength": 64 },
+        "funnelPhotoApprovedAt": { "type": ["string", "null"], "format": "date-time", "maxLength": 64 },
+        "funnelFirstInteractionAt": { "type": ["string", "null"], "format": "date-time", "maxLength": 64 },
+        "funnelActivityConfirmedAt": { "type": ["string", "null"], "format": "date-time", "maxLength": 64 },
+        "funnelCheckInAt": { "type": ["string", "null"], "format": "date-time", "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "lastActiveAt", "lastActiveDay", "updatedAt"]

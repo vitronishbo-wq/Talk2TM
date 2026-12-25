@@ -7719,9 +7719,11 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(244, 63, 94, 0.24);
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.08), rgba(20, 22, 31, 0.65));
 }
 
 .ttm-matches-activities-head {
@@ -8588,6 +8590,124 @@ html, body {
   font-size: 12.5px;
   color: #fecdd3;
 }
+
+/* ============================================================================
+   HUB ACTIVITIES HIGHLIGHT, VERIFIED CHECK-IN BADGE & 10S MICRO-MEDIA
+   ============================================================================ */
+
+.ttm-hub-activities-highlight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.ttm-hub-activities-highlight.is-urgent {
+  border-color: rgba(244, 63, 94, 0.38);
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.12), rgba(20, 22, 31, 0.72));
+}
+
+.ttm-hub-activities-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+  flex-shrink: 0;
+}
+
+.ttm-hub-activities-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ttm-hub-activities-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.ttm-hub-activities-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ttm-hub-activities-cta {
+  flex-shrink: 0;
+  min-height: 36px;
+}
+
+.ttm-verified-presence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ttm-micro-intro-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  gap: 6px;
+}
+
+.ttm-micro-intro-status {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #34d399;
+  font-variant-numeric: tabular-nums;
+}
+
+.ttm-micro-intro-status.is-muted {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+:root[data-theme='alabaster'] .ttm-matches-activities-section,
+:root[data-theme='alabaster'] .ttm-hub-activities-highlight.is-urgent {
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.06), rgba(255, 255, 255, 0.92));
+  border-color: rgba(225, 29, 72, 0.26);
+}
+
+:root[data-theme='alabaster'] .ttm-hub-activities-icon {
+  background: rgba(225, 29, 72, 0.1);
+  color: #be123c;
+}
+
+:root[data-theme='alabaster'] .ttm-verified-presence-badge {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.28);
+}
+
+:root[data-theme='alabaster'] .ttm-micro-intro-status {
+  color: #047857;
+}
+
 
 
 

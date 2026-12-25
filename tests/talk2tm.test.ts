@@ -357,12 +357,24 @@ import {
   syncAppBadge,
 } from '../src/notifications';
 import {
+  FUNNEL_MILESTONE_FIELD_MAP,
+  clearGrowthFunnelCacheForTests,
   computeGrowthMetricsSummary,
   getActivityPingStorageKey,
+  getFunnelMilestoneStorageKey,
   getLocalDateDayKey,
   getWeekWindowStartIso,
+  recordFunnelMilestoneIfNeeded,
 } from '../src/growth';
-import type { DatingMatch, DatingProfile, PendingPhotoUploadRecord, PublicDirectoryEntry } from '../src/types';
+import {
+  VERIFIED_PRESENCE_MIN_ACTIVITIES,
+  countMutualCheckInsForPeer,
+  countOwnMutualCheckIns,
+  hasMutualCheckInWithPeer,
+  hasVerifiedPresenceBadge,
+  isActivityMutualCheckedIn,
+} from '../src/activities';
+import type { Activity, DatingMatch, DatingProfile, PendingPhotoUploadRecord, PublicDirectoryEntry } from '../src/types';
 
 function assert(condition: boolean, description: string): void {
   if (!condition) {
@@ -2932,6 +2944,61 @@ export function runTalk2TMTests(): { passed: number; total: number } {
           metrics.cityDistribution[0].activeCount === 2 &&
           metrics.cityDistribution[0].sharePercent === 50,
         'Distribuição geográfica deve ordenar Luanda (2 ativos · 50%) em primeiro lugar sem PII'
+      );
+
+      // 5b. Funil 5 etapas sem PII no summary (ignorando legados protegidos)
+      const funnelMetrics = computeGrowthMetricsSummary({
+        nowMs: refNowMs,
+        userProfiles: [
+          { uid: 'uid_truman_852456', talk2tmId: 'TM-TRUM-0001', displayName: 'Truman', active: true, createdAt: '2026-01-01T00:00:00.000Z' },
+          { uid: 'uid_u1', talk2tmId: 'TM-U111-0001', displayName: 'Ana', active: true, createdAt: '2026-11-01T00:00:00.000Z' },
+          { uid: 'uid_u2', talk2tmId: 'TM-U222-0002', displayName: 'Bruno', active: true, createdAt: '2026-11-02T00:00:00.000Z' },
+        ],
+        referralLinks: [],
+        referralStats: [],
+        referralAttributions: [],
+        datingProfiles: [
+          { ...makeDatingProf('uid_u1', 'Luanda', 'AO'), photoStatus: 'approved' },
+          { ...makeDatingProf('uid_u2', 'Luanda', 'AO'), photoStatus: 'pending' },
+        ],
+        datingMatches: [],
+        growthTelemetry: [
+          {
+            uid: 'uid_u1',
+            lastActiveAt: '2026-11-25T15:00:00.000Z',
+            lastActiveDay: '2026-11-25',
+            funnelOnboardingAt: '2026-11-20T10:00:00.000Z',
+            funnelPhotoApprovedAt: '2026-11-21T10:00:00.000Z',
+            funnelFirstInteractionAt: '2026-11-22T10:00:00.000Z',
+            funnelActivityConfirmedAt: '2026-11-23T10:00:00.000Z',
+            funnelCheckInAt: '2026-11-24T10:00:00.000Z',
+            updatedAt: '2026-11-25T15:00:00.000Z',
+          },
+          {
+            uid: 'uid_u2',
+            lastActiveAt: '2026-11-25T16:00:00.000Z',
+            lastActiveDay: '2026-11-25',
+            funnelOnboardingAt: '2026-11-25T11:00:00.000Z',
+            updatedAt: '2026-11-25T16:00:00.000Z',
+          },
+          {
+            uid: 'uid_truman_852456',
+            lastActiveAt: '2026-11-25T16:00:00.000Z',
+            lastActiveDay: '2026-11-25',
+            funnelOnboardingAt: '2026-11-25T11:00:00.000Z',
+            funnelCheckInAt: '2026-11-25T11:00:00.000Z',
+            updatedAt: '2026-11-25T16:00:00.000Z',
+          },
+        ],
+      });
+      assert(
+        Object.keys(FUNNEL_MILESTONE_FIELD_MAP).length === 5 &&
+          funnelMetrics.funnel?.onboardingCount === 2 &&
+          funnelMetrics.funnel?.photoApprovedCount === 1 &&
+          funnelMetrics.funnel?.firstInteractionCount === 1 &&
+          funnelMetrics.funnel?.activityConfirmedCount === 1 &&
+          funnelMetrics.funnel?.checkInCount === 1,
+        'Resumo do funil deve computar exatamente 5 marcos sem PII e excluir contas legadas'
       );
 
       // 6. Auditoria de isolamento do Dashboard Admin Métricas (Teste 61 preserva zero leitura de chats)
@@ -8820,6 +8887,133 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         styleSrc.includes('width: 44px;') &&
         styleSrc.includes('text-wrap: balance;'),
       'style.css deve estilizar herói edge-to-edge, cabeçalho horizontal sem foto, rodapé fixo e botões superiores >=44px'
+    );
+  });
+
+  // 133. Hub de Atividades em destaque, Selo 3+ (distintas, concluídas, sem reuso) e Funil cross-device sem PII
+  await checkAsync('Hub Atividades + Selo 3+ (distintas/concluídas/sem reuso) + Funil cross-device sem PII', async () => {
+    const mkActivity = (
+      id: string,
+      verifiedBy: string[],
+      status: Activity['status'] = 'completed',
+      codeHash: string = `hash_${id}`
+    ): Activity => ({
+      activityId: id,
+      creatorId: 'uid_a',
+      participantIds: ['uid_a', 'uid_b'],
+      type: 'coffee',
+      description: 'Café rápido',
+      location: {
+        city: 'Luanda',
+        publicSpot: 'Miramar',
+      },
+      scheduledAt: '2026-12-26T16:00:00.000Z',
+      expiresAt: '2026-12-27T16:00:00.000Z',
+      confirmations: { uid_a: 'accepted', uid_b: 'accepted' },
+      status,
+      checkIn: {
+        codeHash,
+        verifiedBy,
+      },
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    const singleSide = mkActivity('act_1', ['uid_a'], 'completed', 'h1');
+    const duplicateSameUid = mkActivity('act_dup_uid', ['uid_a', 'uid_a'], 'completed', 'h_dup_uid');
+    const notCompleted = mkActivity('act_conf', ['uid_a', 'uid_b'], 'confirmed', 'h_conf');
+    const cancelledMutual = mkActivity('act_canc', ['uid_a', 'uid_b'], 'cancelled', 'h_canc');
+    const mutual1 = mkActivity('act_m1', ['uid_a', 'uid_b'], 'completed', 'h_m1');
+    const mutual1DuplicateId = mkActivity('act_m1', ['uid_a', 'uid_b'], 'completed', 'h_m1_alt');
+    const mutualReusedCode = mkActivity('act_reused', ['uid_a', 'uid_b'], 'completed', 'h_m1');
+    const mutual2 = mkActivity('act_m2', ['uid_a', 'uid_b'], 'completed', 'h_m2');
+    const mutual3 = mkActivity('act_m3', ['uid_a', 'uid_b'], 'completed', 'h_m3');
+
+    assert(!isActivityMutualCheckedIn(singleSide), 'Check-in unilateral não pode contar');
+    assert(!isActivityMutualCheckedIn(duplicateSameUid), 'UID duplicado em verifiedBy não pode simular verificação bilateral');
+    assert(!isActivityMutualCheckedIn(notCompleted), 'Atividade não concluída (confirmed) não pode emitir selo de presença');
+    assert(isActivityMutualCheckedIn(mutual1), 'Atividade concluída com check-in bilateral deve validar individualmente');
+
+    const withTwo = [singleSide, duplicateSameUid, notCompleted, cancelledMutual, mutual1, mutual1DuplicateId, mutualReusedCode, mutual2];
+    assert(
+      countMutualCheckInsForPeer(withTwo, 'uid_a', 'uid_b') === 2 &&
+        !hasVerifiedPresenceBadge(2) &&
+        !hasMutualCheckInWithPeer(withTwo, 'uid_a', 'uid_b'),
+      'Com apenas 2 atividades válidas (excluindo ID duplicado, reuso de código e não-concluídas), selo 3+ deve ficar oculto'
+    );
+
+    const withThree = [...withTwo, mutual3];
+    assert(
+      VERIFIED_PRESENCE_MIN_ACTIVITIES === 3 &&
+        countMutualCheckInsForPeer(withThree, 'uid_a', 'uid_b') === 3 &&
+        countOwnMutualCheckIns(withThree, 'uid_a') === 3 &&
+        hasMutualCheckInWithPeer(withThree, 'uid_a', 'uid_b') === true,
+      'Selo de presença deve activar estritamente em 3+ atividades distintas, concluídas e sem reuso de código'
+    );
+
+    // Deduplicação cross-device e proteção legado no funil sem PII
+    const skippedLegacy = await recordFunnelMilestoneIfNeeded('uid_truman_852456', 'onboarding');
+    assert(skippedLegacy === false && getFunnelMilestoneStorageKey('uid_u1') === 'talk2tm_funnel_v1_uid_u1', 'Legado protegido deve ser ignorado no funil sem PII');
+
+    const origLs = globalThis.localStorage;
+    const store = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+    } as unknown as Storage;
+    try {
+      clearGrowthFunnelCacheForTests();
+      let remoteWrites = 0;
+      let remoteReads = 0;
+      const wroteExisting = await recordFunnelMilestoneIfNeeded('uid_cross_1', 'onboarding', 1_760_000_000_000, {
+        fetchRemoteRecord: async () => {
+          remoteReads++;
+          return {
+            uid: 'uid_cross_1',
+            lastActiveAt: '2026-11-01T10:00:00.000Z',
+            lastActiveDay: '2026-11-01',
+            funnelOnboardingAt: '2026-11-01T10:00:00.000Z',
+            updatedAt: '2026-11-01T10:00:00.000Z',
+          };
+        },
+        writeRemoteRecord: async () => {
+          remoteWrites++;
+        },
+      });
+      assert(
+        !wroteExisting &&
+          remoteReads === 1 &&
+          remoteWrites === 0 &&
+          (store.get(getFunnelMilestoneStorageKey('uid_cross_1')) || '').includes('2026-11-01T10:00:00.000Z'),
+        'Novo aparelho sem localStorage deve hidratar da nuvem e não sobrescrever marco já registado'
+      );
+
+      const wroteNew = await recordFunnelMilestoneIfNeeded('uid_cross_1', 'foto_aprovada', 1_760_000_500_000, {
+        fetchRemoteRecord: async () => null,
+        writeRemoteRecord: async () => {
+          remoteWrites++;
+        },
+      });
+      assert(wroteNew && remoteWrites === 1 && remoteReads === 1, 'Marco inédito deve escrever 1x após hidratação e respeitar cache');
+    } finally {
+      clearGrowthFunnelCacheForTests();
+      globalThis.localStorage = origLs;
+    }
+
+    // Verificar elevação de Atividades no Hub, Funil no Admin e Selo 3+ em DatingPanel/Dom
+    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const adminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
+    assert(
+      panelSrc.indexOf('this.matchesCardEl.appendChild(this.activitiesBoxEl);') <
+        panelSrc.indexOf('this.matchesCardEl.appendChild(this.matchesTitleEl);') &&
+        panelSrc.includes('this.discoveryWrapEl.appendChild(this.hubActivitiesHighlightEl);') &&
+        panelSrc.includes('hasVerifiedPresenceBadge(mutualCheckIns)') &&
+        domSrc.includes('hasVerifiedPresenceBadge(mutualVerifiedCount)') &&
+        adminSrc.includes('Funil de Produto (sem PII)'),
+      'Atividades devem liderar Matches/Descoberta no Hub, selo deve exigir 3+ (hasVerifiedPresenceBadge) e Admin deve expor funil sem PII'
     );
   });
 

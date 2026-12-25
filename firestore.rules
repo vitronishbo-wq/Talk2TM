@@ -1945,11 +1945,20 @@ service cloud.firestore {
     // FASE 5: growthTelemetry/{uid} — Atividade semanal (WAU) e cidade ativa sem PII
     // ====================================================================
 
+    function isValidOptionalFunnelTimestamp(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() >= 1 && data[field].size() <= 64);
+    }
+
     function isValidGrowthTelemetryFields(data, uid) {
       return data.keys().hasAll(['uid', 'lastActiveAt', 'lastActiveDay', 'updatedAt']) &&
              data.keys().hasOnly([
                'uid', 'lastActiveAt', 'lastActiveDay',
-               'city', 'cityKey', 'countryCode', 'updatedAt'
+               'city', 'cityKey', 'countryCode',
+               'funnelOnboardingAt', 'funnelPhotoApprovedAt',
+               'funnelFirstInteractionAt', 'funnelActivityConfirmedAt', 'funnelCheckInAt',
+               'updatedAt'
              ]) &&
              data.uid == uid &&
              data.lastActiveAt is string &&
@@ -1961,7 +1970,12 @@ service cloud.firestore {
              data.updatedAt.size() <= 64 &&
              (!('city' in data) || data.city == null || (data.city is string && data.city.size() <= 60)) &&
              (!('cityKey' in data) || data.cityKey == null || (data.cityKey is string && data.cityKey.size() <= 60)) &&
-             (!('countryCode' in data) || data.countryCode == null || (data.countryCode is string && data.countryCode.size() <= 4));
+             (!('countryCode' in data) || data.countryCode == null || (data.countryCode is string && data.countryCode.size() <= 4)) &&
+             isValidOptionalFunnelTimestamp(data, 'funnelOnboardingAt') &&
+             isValidOptionalFunnelTimestamp(data, 'funnelPhotoApprovedAt') &&
+             isValidOptionalFunnelTimestamp(data, 'funnelFirstInteractionAt') &&
+             isValidOptionalFunnelTimestamp(data, 'funnelActivityConfirmedAt') &&
+             isValidOptionalFunnelTimestamp(data, 'funnelCheckInAt');
     }
 
     match /growthTelemetry/{uid} {

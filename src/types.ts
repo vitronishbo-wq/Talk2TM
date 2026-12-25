@@ -507,6 +507,21 @@ export interface ReferralMetricsSummary {
 
 export type DiscreetNotificationKind = 'message' | 'match' | 'invite';
 
+export type FunnelMilestoneKey =
+  | 'onboarding'
+  | 'foto_aprovada'
+  | 'primeira_interacao'
+  | 'atividade_confirmada'
+  | 'checkin';
+
+export interface GrowthTelemetryFunnelSnapshot {
+  onboardingCount: number;
+  photoApprovedCount: number;
+  firstInteractionCount: number;
+  activityConfirmedCount: number;
+  checkInCount: number;
+}
+
 export interface GrowthTelemetryRecord {
   uid: string;
   lastActiveAt: string;
@@ -514,6 +529,11 @@ export interface GrowthTelemetryRecord {
   city?: string | null;
   cityKey?: string | null;
   countryCode?: string | null;
+  funnelOnboardingAt?: string | null;
+  funnelPhotoApprovedAt?: string | null;
+  funnelFirstInteractionAt?: string | null;
+  funnelActivityConfirmedAt?: string | null;
+  funnelCheckInAt?: string | null;
   updatedAt: string;
 }
 
@@ -541,6 +561,7 @@ export interface AdminGrowthMetricsSnapshot {
   avgMatchesPerUser: number;
   matchesWithChatStarted: number;
   postMatchConversationRatePercent: number;
+  funnel?: GrowthTelemetryFunnelSnapshot;
   cityDistribution: AdminCityDistributionRow[];
 }
 

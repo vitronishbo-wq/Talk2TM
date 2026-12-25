@@ -1360,3 +1360,99 @@ export function subscribeToUserActivities(
     }
   );
 }
+
+export const VERIFIED_PRESENCE_MIN_ACTIVITIES = 3;
+
+function getDistinctValidVerifiedUids(act: Activity): Set<string> {
+  const result = new Set<string>();
+  if (!act || !Array.isArray(act.participantIds) || !Array.isArray(act.checkIn?.verifiedBy)) {
+    return result;
+  }
+  const participants = new Set(
+    act.participantIds.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+  );
+  for (const uid of act.checkIn.verifiedBy) {
+    if (typeof uid === 'string' && participants.has(uid)) {
+      result.add(uid);
+    }
+  }
+  return result;
+}
+
+function getNormalizedCodeHash(act: Activity): string {
+  return typeof act?.checkIn?.codeHash === 'string' ? act.checkIn.codeHash.trim().toLowerCase() : '';
+}
+
+/**
+ * Valida se uma atividade individual foi CONCLUÍDA, possui código SHA-256 presente
+ * e foi bilateralmente verificada (>= 2 participantes reais distintos).
+ * Zero leitura extra e zero exposição de `privateFeedback/{uid}`.
+ */
+export function isActivityMutualCheckedIn(act: Activity): boolean {
+  if (!act || act.status !== 'completed') return false;
+  if (!getNormalizedCodeHash(act)) return false;
+  return getDistinctValidVerifiedUids(act).size >= 2;
+}
+
+export function hasVerifiedPresenceBadge(verifiedCount: number): boolean {
+  return Number.isFinite(verifiedCount) && verifiedCount >= VERIFIED_PRESENCE_MIN_ACTIVITIES;
+}
+
+export function countMutualCheckInsForPeer(
+  activities: Activity[],
+  myUid: string,
+  peerUid: string
+): number {
+  if (!myUid || !peerUid || myUid === peerUid || !Array.isArray(activities)) return 0;
+  const seenActivityIds = new Set<string>();
+  const seenCodeHashes = new Set<string>();
+  let count = 0;
+
+  for (const act of activities) {
+    if (!isActivityMutualCheckedIn(act)) continue;
+    const actId = typeof act.activityId === 'string' ? act.activityId.trim() : '';
+    const codeHash = getNormalizedCodeHash(act);
+    if (!actId || !codeHash) continue;
+    if (seenActivityIds.has(actId) || seenCodeHashes.has(codeHash)) continue;
+
+    const verified = getDistinctValidVerifiedUids(act);
+    if (verified.has(myUid) && verified.has(peerUid) && verified.size >= 2) {
+      seenActivityIds.add(actId);
+      seenCodeHashes.add(codeHash);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function hasMutualCheckInWithPeer(
+  activities: Activity[],
+  myUid: string,
+  peerUid: string
+): boolean {
+  return hasVerifiedPresenceBadge(countMutualCheckInsForPeer(activities, myUid, peerUid));
+}
+
+export function countOwnMutualCheckIns(activities: Activity[], myUid: string): number {
+  if (!myUid || !Array.isArray(activities)) return 0;
+  const seenActivityIds = new Set<string>();
+  const seenCodeHashes = new Set<string>();
+  let count = 0;
+
+  for (const act of activities) {
+    if (!isActivityMutualCheckedIn(act)) continue;
+    const actId = typeof act.activityId === 'string' ? act.activityId.trim() : '';
+    const codeHash = getNormalizedCodeHash(act);
+    if (!actId || !codeHash) continue;
+    if (seenActivityIds.has(actId) || seenCodeHashes.has(codeHash)) continue;
+
+    const verified = getDistinctValidVerifiedUids(act);
+    if (verified.has(myUid) && verified.size >= 2) {
+      seenActivityIds.add(actId);
+      seenCodeHashes.add(codeHash);
+      count += 1;
+    }
+  }
+  return count;
+}
+

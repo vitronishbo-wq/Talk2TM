@@ -105,7 +105,7 @@ import {
   validateDatingFilters,
 } from './dating';
 import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
-import { MediaExchangeCoordinator } from './media/engine';
+import { MediaExchangeCoordinator, type ProcessedMediaAsset } from './media/engine';
 import {
   canUseWebNotifications,
   dispatchDiscreetNotification,
@@ -116,7 +116,7 @@ import {
   shouldShowJitPermissionPrompt,
   syncAppBadge,
 } from './notifications';
-import { recordUserWeeklyActivityIfNeeded } from './growth';
+import { recordFunnelMilestoneIfNeeded, recordUserWeeklyActivityIfNeeded } from './growth';
 import {
   attributeRegistrationReferral,
   buildCanonicalReferralUrl,
@@ -533,6 +533,7 @@ export class Talk2TMApp {
         saveSession(session);
         this.ui.applyConnectSessionMeta(session);
         this.ui.syncRegistrationStatus(session, false);
+        void recordFunnelMilestoneIfNeeded(session.userId, 'onboarding');
         return { verificationEmailSent: res.verificationEmailSent };
       },
       onLoadPublicDirectory: async (cursorUpdatedAt?: string) => {
@@ -708,6 +709,25 @@ export class Talk2TMApp {
       onDeleteVaultMedia: async (transferId: string) => {
         await this.mediaCoordinator.deleteVaultMedia(transferId);
       },
+      onLoadOwnProfileIntro: async () => {
+        const uid = this.currentSession?.userId;
+        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+          return null;
+        }
+        return await this.mediaCoordinator.getOwnProfileMicroMedia(uid);
+      },
+      onSaveOwnProfileIntro: async (asset: ProcessedMediaAsset) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        if (isProtectedLegacyUid(uid)) {
+          throw new Error(t('err.contactUnavailable'));
+        }
+        return await this.mediaCoordinator.saveOwnProfileMicroMedia(uid, asset);
+      },
+      onDeleteOwnProfileIntro: async () => {
+        const uid = this.currentSession?.userId;
+        if (!uid || isProtectedLegacyUid(uid)) return;
+        await this.mediaCoordinator.deleteOwnProfileMicroMedia(uid);
+      },
       onCreateActivityProposal: async (input: ActivityProposalInput) => {
         const uid = await this.ensureActiveNonAnonUid();
         const { activity } = await createActivityProposal(uid, input);
@@ -718,6 +738,9 @@ export class Talk2TMApp {
         const uid = await this.ensureActiveNonAnonUid();
         const updated = await confirmActivityProposal(uid, activityId, decision);
         this.upsertLocalHubActivity(updated, uid);
+        if (updated.status === 'confirmed') {
+          void recordFunnelMilestoneIfNeeded(uid, 'atividade_confirmada');
+        }
         return updated;
       },
       onProposeActivityAlternative: async (
@@ -747,6 +770,7 @@ export class Talk2TMApp {
         const uid = await this.ensureActiveNonAnonUid();
         const verified = await verifyActivityCheckIn(uid, activityId, code);
         this.upsertLocalHubActivity(verified, uid);
+        void recordFunnelMilestoneIfNeeded(uid, 'checkin');
         return verified;
       },
       onSubmitActivityPrivateFeedback: async (
@@ -1262,6 +1286,12 @@ export class Talk2TMApp {
       this.hubActivities = [activity, ...this.hubActivities];
     }
     this.ui.updateActivities(this.hubActivities, uid);
+    if (activity.status === 'confirmed') {
+      void recordFunnelMilestoneIfNeeded(uid, 'atividade_confirmada');
+    }
+    if (activity.checkIn.verifiedBy.includes(uid)) {
+      void recordFunnelMilestoneIfNeeded(uid, 'checkin');
+    }
   }
 
   private stopActivitiesSubscription(): void {
@@ -1603,6 +1633,10 @@ export class Talk2TMApp {
     } catch (rateErr: any) {
       this.ui.showTemporaryNotice(rateErr?.message || t('safety.errRateLimitMessages'));
       return;
+    }
+
+    if (this.currentSession.conversationId) {
+      void recordFunnelMilestoneIfNeeded(effectiveSenderId, 'primeira_interacao');
     }
 
     const msg: Message = {
@@ -3050,6 +3084,7 @@ export class Talk2TMApp {
                   saveSession(this.currentSession);
                   this.ui.applyConnectSessionMeta(this.currentSession);
                 }
+                void recordFunnelMilestoneIfNeeded(updatedIdentity.uid, 'onboarding');
               },
             });
           }
@@ -4034,11 +4069,13 @@ export class Talk2TMApp {
 
     if (res.status === 'already_connected' && res.conversation) {
       this.ui.showConnectFeedback(t('connect.readyOpening'));
+      void recordFunnelMilestoneIfNeeded(myUid, 'primeira_interacao');
       await this.connectToConversation(res.conversation.conversationId);
     } else {
       if (res.invite?.inviteId && res.targetDisplayName) {
         this.ui.cacheOutgoingInviteTargetName(res.invite.inviteId, res.targetDisplayName);
       }
+      void recordFunnelMilestoneIfNeeded(myUid, 'primeira_interacao');
       this.ui.showConnectFeedback(t('connect.inviteSentTo', { name: res.targetDisplayName || '' }));
       this.maybePromptJitNotifications();
     }
@@ -4475,6 +4512,10 @@ export class Talk2TMApp {
         cityKey: profile.cityKey,
         countryCode: profile.countryCode,
       });
+      void recordFunnelMilestoneIfNeeded(uid, 'onboarding');
+      if (profile.photoStatus === 'approved') {
+        void recordFunnelMilestoneIfNeeded(uid, 'foto_aprovada');
+      }
     }
     const filters = loadSavedDatingFilters(
       uid,
@@ -4536,6 +4577,7 @@ export class Talk2TMApp {
       countryCode: profile.countryCode,
       forceCitySync: true,
     });
+    void recordFunnelMilestoneIfNeeded(uid, 'onboarding');
     const filters = loadSavedDatingFilters(uid, profile.seeking, profile.countryCode);
     saveLocalDatingFilters(uid, filters);
 
@@ -4654,6 +4696,7 @@ export class Talk2TMApp {
       throw new Error(t('dating.errProfileNotFound'));
     }
     const res = await sendSecretDatingLike({ viewerProfile, candidate });
+    void recordFunnelMilestoneIfNeeded(uid, 'primeira_interacao');
     if (res.matched && res.match) {
       this.notifiedUnseenMatchIds.add(res.match.matchId);
       const nextMatches = this.hubDatingMatches.some((m) => m.matchId === res.match!.matchId)
