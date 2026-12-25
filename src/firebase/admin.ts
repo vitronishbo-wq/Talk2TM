@@ -236,6 +236,15 @@ export async function signInAdminWithGoogle(options?: {
     throw authErr;
   }
 
+  if (auth.currentUser && auth.currentUser.emailVerified === false) {
+    await signOutAdmin();
+    const unverifiedErr = new Error(
+      'Acesso negado: esta conta Google não está autorizada ou o e-mail não está verificado nas regras.'
+    ) as Error & { code?: string };
+    unverifiedErr.code = 'permission-denied';
+    throw unverifiedErr;
+  }
+
   try {
     return await fetchAdminUsersPage({ filter: 'all', pageSize: ADMIN_PAGE_SIZE });
   } catch (err: any) {

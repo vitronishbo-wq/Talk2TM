@@ -57,6 +57,8 @@ export function mountAdminOverlay(
     onExit: () => void;
     initialPage?: AdminUsersPageResult;
     initialError?: string;
+    signInGoogle?: (options?: { allowAccountSelect?: boolean }) => Promise<AdminUsersPageResult>;
+    signOut?: () => Promise<void>;
   }
 ): AdminOverlayController {
   const rootEl = document.createElement('section');
@@ -130,15 +132,31 @@ export function mountAdminOverlay(
   const loginSub = document.createElement('div');
   loginSub.className = 'ttm-pass-sub';
   loginSub.textContent =
-    'Entre com a conta Google master ou, se não estiver sincronizada neste aparelho, use e-mail e senha.';
+    'Acesso exclusivo da conta master Google autenticada.';
+
+  const googleSignInBtn = document.createElement('button');
+  googleSignInBtn.type = 'button';
+  googleSignInBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-full ttm-admin-google-btn';
+
+  const googleIconEl = document.createElement('span');
+  googleIconEl.className = 'ttm-admin-google-icon';
+  googleIconEl.setAttribute('aria-hidden', 'true');
+  googleIconEl.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.05 3.02l3.31 2.57c1.93-1.78 3.04-4.4 3.04-7.5 0-.72-.06-1.41-.19-2.08H12z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.31-2.57c-.92.62-2.1.99-3.31.99-2.55 0-4.71-1.72-5.48-4.04H3.1v2.64A9.99 9.99 0 0 0 12 22z"/><path fill="#4A90E2" d="M6.52 13.95A5.99 5.99 0 0 1 6.2 12c0-.68.12-1.33.32-1.95V7.41H3.1A9.99 9.99 0 0 0 2 12c0 1.61.39 3.13 1.1 4.59l3.42-2.64z"/><path fill="#FBBC05" d="M12 6.01c1.47 0 2.79.5 3.83 1.5l2.87-2.87C16.95 2.98 14.7 2 12 2a9.99 9.99 0 0 0-8.9 5.41l3.42 2.64C7.29 7.73 9.45 6.01 12 6.01z"/></svg>';
+
+  const googleBtnLabelEl = document.createElement('span');
+  googleBtnLabelEl.className = 'ttm-admin-google-label';
+  googleBtnLabelEl.textContent = 'Entrar com Google';
+
+  googleSignInBtn.appendChild(googleIconEl);
+  googleSignInBtn.appendChild(googleBtnLabelEl);
 
   const loginErrorEl = document.createElement('div');
   loginErrorEl.className = 'ttm-error-text';
 
-  const googleSignInBtn = document.createElement('button');
-  googleSignInBtn.type = 'button';
-  googleSignInBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-full';
-  googleSignInBtn.textContent = '[entrar com Google]';
+  const fallbackFieldsWrap = document.createElement('div');
+  fallbackFieldsWrap.className = 'ttm-admin-fallback-fields';
+  fallbackFieldsWrap.style.display = 'none';
 
   const loginDivider = document.createElement('div');
   loginDivider.className = 'ttm-admin-divider';
@@ -165,14 +183,16 @@ export function mountAdminOverlay(
   loginSubmitBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-full';
   loginSubmitBtn.textContent = '[autenticar com e-mail]';
 
+  fallbackFieldsWrap.appendChild(loginDivider);
+  fallbackFieldsWrap.appendChild(emailInput);
+  fallbackFieldsWrap.appendChild(passInput);
+  fallbackFieldsWrap.appendChild(loginSubmitBtn);
+
   loginCard.appendChild(loginTitle);
   loginCard.appendChild(loginSub);
   loginCard.appendChild(googleSignInBtn);
   loginCard.appendChild(loginErrorEl);
-  loginCard.appendChild(loginDivider);
-  loginCard.appendChild(emailInput);
-  loginCard.appendChild(passInput);
-  loginCard.appendChild(loginSubmitBtn);
+  loginCard.appendChild(fallbackFieldsWrap);
 
   // Vista 2: Painel denso em coluna única
   const panelEl = document.createElement('div');
@@ -1288,18 +1308,27 @@ export function mountAdminOverlay(
     }
   });
 
+  const revealManualFallback = (): void => {
+    fallbackFieldsWrap.style.display = 'flex';
+  };
+
   googleSignInBtn.addEventListener('click', async () => {
     loginErrorEl.textContent = '';
     loginSubmitBtn.disabled = true;
     googleSignInBtn.disabled = true;
-    googleSignInBtn.textContent = '[a abrir Google...]';
+    googleBtnLabelEl.textContent = 'A sincronizar Google...';
+
+    const runGoogleSignIn = callbacks.signInGoogle ?? signInAdminWithGoogle;
+    const runAdminSignOut = callbacks.signOut ?? signOutAdmin;
 
     try {
-      const firstPage = await signInAdminWithGoogle({ allowAccountSelect: true });
+      const firstPage = await runGoogleSignIn({ allowAccountSelect: true });
       if (isDestroyed) return;
       showAuthenticatedPanel(firstPage);
     } catch (err: any) {
+      await runAdminSignOut().catch(() => {});
       if (!isDestroyed) {
+        revealManualFallback();
         const rawMsg = typeof err?.message === 'string' ? err.message.trim() : '';
         const errorCode = typeof err?.code === 'string' && err.code.trim() ? err.code.trim() : '';
         const baseMsg = rawMsg && !rawMsg.includes('Não foi possível autenticar via Google')
@@ -1312,7 +1341,7 @@ export function mountAdminOverlay(
       if (!isDestroyed) {
         loginSubmitBtn.disabled = false;
         googleSignInBtn.disabled = false;
-        googleSignInBtn.textContent = '[entrar com Google]';
+        googleBtnLabelEl.textContent = 'Entrar com Google';
       }
     }
   });

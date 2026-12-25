@@ -1795,7 +1795,13 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       adminFirebaseSrc.includes('signInAdminWithGoogle'),
       'Módulo admin deve oferecer Google Sign-In isolado em RAM com browserPopupRedirectResolver'
     );
-    assert(adminUiSrc.includes('signInAdminWithGoogle') && adminUiSrc.includes('[entrar com Google]'), 'UI admin deve exibir botão Google Sign-In junto ao formulário');
+    assert(
+      adminUiSrc.includes('signInAdminWithGoogle') &&
+        adminUiSrc.includes('Entrar com Google') &&
+        adminUiSrc.includes('ttm-admin-google-icon') &&
+        adminUiSrc.includes('ttm-admin-fallback-fields'),
+      'UI admin deve exibir botão oficial Entrar com Google por defeito e fallback e-mail+senha sob demanda'
+    );
     assert(adminFirebaseSrc.includes('Base Orgânico'), 'Plano fallback deve ser Base Orgânico');
     assert(!adminFirebaseSrc.includes("'conversationInvites'") && !adminFirebaseSrc.includes('"conversationInvites"'), 'Módulo admin não pode consultar conversationInvites nesta fase');
     assert(
@@ -8648,6 +8654,11 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           el.children.push(child);
           return child;
         },
+        removeChild: (child: any) => {
+          el.children = el.children.filter((c: any) => c !== child);
+          child.parentElement = null;
+          return child;
+        },
         set innerHTML(_v: string) {
           el.children = [];
         },
@@ -8723,7 +8734,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       await new Promise((r) => setTimeout(r, 10));
       assert(cameraCalls === 1, 'Clique no ponto de câmara deve disparar onOpenAdminCamera');
 
-      // c) Isolamento estrutural app.ts / admin.ts / firebase/admin.ts
+      // c) Isolamento estrutural app.ts / admin.ts / firebase/admin.ts + comportamento só-Google inicial & fallback sob demanda em #ttm-admin-view
       const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
       const adminFbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/admin.ts'), 'utf8');
       const adminUiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
@@ -8731,8 +8742,6 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         appSrc.indexOf('private async openAdminOverlay('),
         appSrc.indexOf('private async tryUnlockCustomPinFromCalculator(')
       );
-      const googleBtnIdx = adminUiSrc.indexOf('loginCard.appendChild(googleSignInBtn)');
-      const emailInputIdx = adminUiSrc.indexOf('loginCard.appendChild(emailInput)');
       assert(
         !openAdminSlice.includes('this.leaveSession()') &&
           !openAdminSlice.includes('stopBackgroundMonitor()') &&
@@ -8740,11 +8749,43 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           adminFbSrc.includes('inMemoryPersistence') &&
           adminFbSrc.includes('getFirestore(adminApp)') &&
           adminFbSrc.includes('if (options?.allowAccountSelect)') &&
-          adminUiSrc.includes('callbacks.initialError') &&
-          googleBtnIdx > 0 &&
-          emailInputIdx > googleBtnIdx,
-        'openAdminOverlay deve preservar sessão normal e admin deve priorizar Google 1-clique com fallback e-mail+senha abaixo'
+          adminUiSrc.includes('callbacks.initialError'),
+        'openAdminOverlay deve preservar sessão normal e usar App/Auth/Firestore secundários isolados'
       );
+
+      const { mountAdminOverlay } = await import('../src/ui/admin');
+      const adminHost = createMockEl('div');
+      let overlaySignOuts = 0;
+      const overlayCtrl = mountAdminOverlay(adminHost, {
+        initialError: 'Conta não autorizada.',
+        onExit: () => {},
+        signInGoogle: async () => {
+          const err = new Error('Conta diferente de master.') as Error & { code?: string };
+          err.code = 'permission-denied';
+          throw err;
+        },
+        signOut: async () => {
+          overlaySignOuts++;
+        },
+      });
+      const adminGoogleBtn = adminHost.querySelector('.ttm-admin-google-btn');
+      const adminGoogleIcon = adminHost.querySelector('.ttm-admin-google-icon');
+      const adminFallback = adminHost.querySelector('.ttm-admin-fallback-fields');
+      assert(
+        adminGoogleBtn !== null &&
+          adminGoogleIcon !== null &&
+          adminFallback !== null &&
+          adminFallback.style.display === 'none',
+        '#ttm-admin-view deve mostrar inicialmente apenas Entrar com Google (com ícone oficial) e ocultar e-mail/senha'
+      );
+
+      adminGoogleBtn.dispatchEvent({ type: 'click' });
+      await new Promise((r) => setTimeout(r, 10));
+      assert(
+        overlaySignOuts === 1 && adminFallback.style.display === 'flex',
+        'Falha/conta errada no botão Google deve executar signOut admin e revelar automaticamente os campos de e-mail e senha'
+      );
+      await overlayCtrl.destroy();
     } finally {
       globalThis.localStorage = origLs;
       if (origDoc === undefined) delete (globalThis as Record<string, unknown>).document;

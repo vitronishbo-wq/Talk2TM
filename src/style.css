@@ -2357,6 +2357,33 @@ html, body {
   border-radius: 8px;
 }
 
+.ttm-admin-google-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 46px;
+}
+
+.ttm-admin-google-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.ttm-admin-fallback-fields {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin-top: 2px;
+}
+
 .ttm-admin-divider {
   text-align: center;
   font-size: 0.72rem;
