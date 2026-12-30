@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   deploy_supabase:
-    name: Deploy Edge Function (dating-photo) & SQL Migrations
+    name: Deploy Edge Functions (dating-photo, activity-checkin) & SQL Migrations
     runs-on: ubuntu-latest
     if: ${{ github.repository != '' }}
 
@@ -60,6 +60,13 @@ jobs:
             --use-api \
             --yes
 
+          echo "Deploying Edge Function activity-checkin to project $PROJECT_REF..."
+          supabase functions deploy activity-checkin \
+            --project-ref "$PROJECT_REF" \
+            --no-verify-jwt \
+            --use-api \
+            --yes
+
       - name: Apply SQL Migrations (Optional Automatic Push)
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -69,7 +76,7 @@ jobs:
           RAW_PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
         run: |
           if [ -z "$SUPABASE_DB_PASSWORD" ]; then
-            echo "::notice::SUPABASE_DB_PASSWORD não configurado. Execute manualmente uma única vez o conteúdo de supabase/migrations/20261204_photo_storage_quota.sql no SQL Editor da Supabase."
+            echo "::notice::SUPABASE_DB_PASSWORD não configurado. Execute manualmente uma única vez os scripts em supabase/migrations/ (incl. 20261230_activity_checkin_ratelimit.sql) no SQL Editor da Supabase."
             exit 0
           fi
 

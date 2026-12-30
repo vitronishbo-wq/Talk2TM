@@ -3366,7 +3366,8 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // SEC-001-F07: check-in próprio ANTES da janela [scheduledAt - 15m, expiresAt] deve falhar
+      // SEC-001-F07: escrita direta do cliente em checkIn.verifiedBy DEVE falhar ANTES, DENTRO e APÓS a janela
+      // (a prova criptográfica ocorre exclusivamente na Edge Function activity-checkin via credencial de serviço).
       await assertFails(
         updateDoc(doc(dbB, 'activities', actId), {
           checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB] },
@@ -3374,15 +3375,15 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // Posiciona scheduledAt dentro da janela ativa [scheduledAt - 15m, expiresAt] para testar check-in válido
+      // Posiciona scheduledAt dentro da janela ativa [scheduledAt - 15m, expiresAt]
       await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
         await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
           scheduledAt: Timestamp.fromMillis(Date.now() - 5 * 60_000),
         });
       });
 
-      // B faz check-in próprio idempotente mantendo codeHash igual; depois A não pode remover B de verifiedBy
-      await assertSucceeds(
+      // Mesmo dentro da janela ativa, nem B nem A podem auto-escrever checkIn.verifiedBy diretamente no cliente
+      await assertFails(
         updateDoc(doc(dbB, 'activities', actId), {
           checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB] },
           updatedAt: Timestamp.now(),
@@ -3395,7 +3396,28 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      // SEC-001-F07: check-in próprio APÓS expiresAt deve falhar
+      // Escrita privilegiada do backend (Edge Function via service account) continua a funcionar;
+      // depois nenhum cliente pode remover B de verifiedBy nem adicionar A diretamente.
+      await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+        await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB] },
+          updatedAt: Timestamp.now(),
+        });
+      });
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidA] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB, uidA] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // SEC-001-F07: check-in direto pelo cliente APÓS expiresAt também deve falhar
       await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
         await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
           scheduledAt: Timestamp.fromMillis(Date.now() - 4 * 3600_000),

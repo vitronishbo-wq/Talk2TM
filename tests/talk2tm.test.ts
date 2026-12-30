@@ -264,12 +264,14 @@ import {
   clearLocalActivityCheckInCode,
   computeActivityCheckInHash,
   computeNextConfirmationState,
+  DEFAULT_ACTIVITY_CHECKIN_ENDPOINT,
   filterVisibleActivitiesForUser,
   findActiveActivityForConversation,
   findActiveActivityWithPeer,
   formatActivityCodeForDisplay,
   generateActivityCheckInCode,
   generateRandomInvalidationHash,
+  getActivityCheckInEndpoint,
   getLocalActivityCheckInCode,
   isActivityFeedbackPendingForUser,
   recordFailedActivityCheckInAttempt,
@@ -1876,17 +1878,20 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'SEC-001-F02: userRateLimits deve validar dayKey e contadores via isServerDayKey'
     );
 
-    // SEC-001-F07: auto-verificação de activities.checkIn limitada à janela [scheduledAt - 15m, expiresAt]
+    // SEC-001-F07: escrita direta do cliente em activities.checkIn.verifiedBy bloqueada
     const checkInFnStart = rulesSrc.indexOf('function isValidActivityCheckInSelfVerify(oldData, newData)');
     const checkInFnEnd = rulesSrc.indexOf('function isValidActivityInviteParticipantUpdate(');
     assert(checkInFnStart >= 0 && checkInFnEnd > checkInFnStart, 'Função isValidActivityCheckInSelfVerify deve existir');
     const checkInFn = rulesSrc.slice(checkInFnStart, checkInFnEnd);
     assert(
-      checkInFn.includes("request.time >= oldData.scheduledAt - duration.value(15, 'm')") &&
-      checkInFn.includes('request.time <= oldData.expiresAt') &&
-      checkInFn.includes('newData.checkIn.codeHash == oldData.checkIn.codeHash') &&
-      checkInFn.includes('newData.checkIn.verifiedBy.hasAll(oldData.checkIn.verifiedBy)'),
-      'SEC-001-F07: auto-verificação de checkIn deve exigir janela temporal [scheduledAt - 15m, expiresAt], codeHash imutável e verifiedBy append-only'
+      checkInFn.includes('return false;'),
+      'SEC-001-F07: isValidActivityCheckInSelfVerify deve retornar false para bloquear escrita direta do cliente'
+    );
+    const activitiesMatchStart = rulesSrc.indexOf('match /activities/{activityId}');
+    const activitiesAllowUpdate = rulesSrc.slice(activitiesMatchStart, rulesSrc.indexOf('allow delete: if false;', activitiesMatchStart));
+    assert(
+      !activitiesAllowUpdate.includes('isValidActivityCheckInSelfVerify('),
+      'SEC-001-F07: allow update em /activities não pode habilitar auto-verificação direta do cliente'
     );
   });
 
@@ -9336,6 +9341,101 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       unlockSlice.includes('const prevMonitor = getMonitorContext();\n    if (prevMonitor && prevMonitor.userId !== identity.uid)'),
       'unlockWithLocalIdentity() deve limpar MonitorContext de outro UID mesmo em sessão efémera'
+    );
+  });
+
+  await checkAsync('SEC-001-F07: Edge Function activity-checkin, rate limit Postgres RLS, bloqueio direto nas regras e cliente Bearer sem fallback', async () => {
+    const fnPath = path.resolve(process.cwd(), 'supabase/functions/activity-checkin/index.ts');
+    const sqlPath = path.resolve(process.cwd(), 'supabase/migrations/20261230_activity_checkin_ratelimit.sql');
+    const tomlPath = path.resolve(process.cwd(), 'supabase/config.toml');
+    const deployPath = path.resolve(process.cwd(), '.github/workflows/supabase-deploy.yml');
+    const activitiesPath = path.resolve(process.cwd(), 'src/activities.ts');
+
+    assert(fs.existsSync(fnPath), 'Edge Function activity-checkin deve existir');
+    assert(fs.existsSync(sqlPath), 'Migration 20261230_activity_checkin_ratelimit.sql deve existir');
+
+    const fnSrc = fs.readFileSync(fnPath, 'utf8');
+    assert(
+      fnSrc.includes("algorithms: ['RS256']") &&
+        fnSrc.includes("sign_in_provider === 'anonymous'") &&
+        fnSrc.includes('constantTimeEquals') &&
+        fnSrc.includes('talk2tm:activity-checkin:v1:') &&
+        fnSrc.includes('record_activity_checkin_failure') &&
+        fnSrc.includes('reset_activity_checkin_attempts') &&
+        fnSrc.includes('currentDocument.updateTime') &&
+        fnSrc.includes('updateMask.fieldPaths') &&
+        fnSrc.includes('checkIn.verifiedBy') &&
+        fnSrc.includes('FIREBASE_SERVICE_ACCOUNT_JSON') &&
+        fnSrc.includes('isAllowedOrigin(origin)') &&
+        !fnSrc.includes("'Access-Control-Allow-Origin': '*'"),
+      'activity-checkin deve validar JWT RS256 não-anónimo, rate limit persistente, hash v1 constante, PATCH com updateTime e CORS estrito'
+    );
+
+    // Paridade exata da fórmula de hash entre cliente e Edge Function
+    const sampleHash = await computeActivityCheckInHash('act_test_001', 'ab-23 cd 45');
+    assert(
+      /^[a-f0-9]{64}$/.test(sampleHash),
+      'computeActivityCheckInHash deve produzir SHA-256 hex lowercase de 64 chars'
+    );
+    const fnNormalized = 'ab-23 cd 45'.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const fnHashBuf = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`talk2tm:activity-checkin:v1:act_test_001:${fnNormalized}`)
+    );
+    const fnHash = Array.from(new Uint8Array(fnHashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    assert(sampleHash === fnHash, 'Hash da Edge Function deve coincidir bit-a-bit com computeActivityCheckInHash do cliente');
+
+    const sqlSrc = fs.readFileSync(sqlPath, 'utf8');
+    assert(
+      sqlSrc.includes('CREATE TABLE IF NOT EXISTS public.activity_checkin_attempts') &&
+        sqlSrc.includes('ALTER TABLE public.activity_checkin_attempts ENABLE ROW LEVEL SECURITY;') &&
+        sqlSrc.includes('SET search_path = public') &&
+        sqlSrc.includes('REVOKE ALL ON TABLE public.activity_checkin_attempts FROM anon, authenticated;') &&
+        sqlSrc.includes('GRANT EXECUTE ON FUNCTION public.record_activity_checkin_failure') &&
+        sqlSrc.includes('TO service_role;'),
+      'Migration de rate limit deve habilitar RLS e restringir tabela e RPCs apenas a service_role'
+    );
+
+    const tomlSrc = fs.readFileSync(tomlPath, 'utf8');
+    assert(
+      tomlSrc.includes('[functions.activity-checkin]') && tomlSrc.includes('verify_jwt = false'),
+      'supabase/config.toml deve declarar [functions.activity-checkin] com verify_jwt = false'
+    );
+
+    const deploySrc = fs.readFileSync(deployPath, 'utf8');
+    assert(
+      deploySrc.includes('supabase functions deploy activity-checkin'),
+      '.github/workflows/supabase-deploy.yml deve publicar activity-checkin'
+    );
+
+    // Helper de resolução de endpoint no cliente
+    assert(
+      getActivityCheckInEndpoint() === DEFAULT_ACTIVITY_CHECKIN_ENDPOINT,
+      'getActivityCheckInEndpoint sem env deve usar DEFAULT_ACTIVITY_CHECKIN_ENDPOINT'
+    );
+    assert(
+      getActivityCheckInEndpoint('https://meuproj.supabase.co') ===
+        'https://meuproj.supabase.co/functions/v1/activity-checkin',
+      'getActivityCheckInEndpoint deve normalizar URL base Supabase'
+    );
+    assert(
+      getActivityCheckInEndpoint('http://evil.example.com/hook') === '',
+      'getActivityCheckInEndpoint deve rejeitar HTTP não-local'
+    );
+
+    const actSrc = fs.readFileSync(activitiesPath, 'utf8');
+    const verifyStart = actSrc.indexOf('export async function verifyActivityCheckIn(');
+    const verifyEnd = actSrc.indexOf('export async function inviteActivityParticipant(');
+    assert(verifyStart > -1 && verifyEnd > verifyStart, 'Bloco verifyActivityCheckIn não localizado');
+    const verifySlice = actSrc.slice(verifyStart, verifyEnd);
+    assert(
+      verifySlice.includes('getActivityCheckInEndpoint()') &&
+        verifySlice.includes('Authorization: `Bearer ${idToken}`') &&
+        !verifySlice.includes('runTransaction(') &&
+        !verifySlice.includes('tx.update('),
+      'verifyActivityCheckIn deve chamar exclusivamente a Edge Function com Bearer token sem fallback de escrita direta no Firestore'
     );
   });
 

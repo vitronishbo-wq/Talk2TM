@@ -9,6 +9,7 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_APP_ID?: string;
   readonly VITE_SENTRY_DSN?: string;
   readonly VITE_PHOTO_STORAGE_ENDPOINT?: string;
+  readonly VITE_ACTIVITY_CHECKIN_ENDPOINT?: string;
 }
 
 interface ImportMeta {

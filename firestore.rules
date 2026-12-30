@@ -2126,20 +2126,11 @@ service cloud.firestore {
              request.time >= oldData.scheduledAt;
     }
 
-    // SEC-001-F07: restringe auto-verificação de check-in à janela temporal do encontro
+    // SEC-001-F07: escrita direta do cliente em checkIn.verifiedBy bloqueada.
+    // A prova criptográfica contra checkIn.codeHash ocorre exclusivamente na Edge Function activity-checkin
+    // (conta de serviço com bypass controlado de regras e rate limit persistente por (uid, activityId)).
     function isValidActivityCheckInSelfVerify(oldData, newData) {
-      return oldData.status == 'confirmed' &&
-             newData.status == 'confirmed' &&
-             request.time >= oldData.scheduledAt - duration.value(15, 'm') &&
-             request.time <= oldData.expiresAt &&
-             newData.diff(oldData).affectedKeys().hasOnly(['checkIn', 'updatedAt']) &&
-             newData.checkIn.codeHash == oldData.checkIn.codeHash &&
-             newData.checkIn.verifiedBy.hasAll(oldData.checkIn.verifiedBy) &&
-             request.auth.uid in newData.checkIn.verifiedBy &&
-             newData.checkIn.verifiedBy.size() == (
-               oldData.checkIn.verifiedBy.size() +
-               (request.auth.uid in oldData.checkIn.verifiedBy ? 0 : 1)
-             );
+      return false;
     }
 
     function isValidActivityInviteParticipantUpdate(oldData, newData) {
@@ -2220,7 +2211,6 @@ service cloud.firestore {
                          isValidActivityEditUpdate(resource.data, request.resource.data) ||
                          isValidActivityCancelUpdate(resource.data, request.resource.data) ||
                          isValidActivityCompleteUpdate(resource.data, request.resource.data) ||
-                         isValidActivityCheckInSelfVerify(resource.data, request.resource.data) ||
                          isValidActivityInviteParticipantUpdate(resource.data, request.resource.data) ||
                          isValidActivityLeaveUpdate(resource.data, request.resource.data)
                        ) &&

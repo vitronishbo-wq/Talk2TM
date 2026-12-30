@@ -15,6 +15,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -37,6 +38,7 @@ import {
   ActivityType,
 } from './types';
 import {
+  getCurrentAuthUser,
   getFirebaseDB,
   handleFirestoreError,
   initFirebase,
@@ -57,6 +59,83 @@ const ACTIVITY_CACHE_KEY_PREFIX = 'talk2tm_act_cache_v1_';
 const ACTIVITY_CODE_KEY_PREFIX = 'talk2tm_act_code_v1_';
 const ACTIVITY_FEEDBACK_KEY_PREFIX = 'talk2tm_act_fb_v1_';
 const ACTIVITY_RATE_LIMIT_KEY_PREFIX = 'talk2tm_act_rl_v1_';
+
+export const DEFAULT_ACTIVITY_CHECKIN_ENDPOINT =
+  'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/activity-checkin';
+
+function normalizeActivityCheckInEndpointUrl(raw: string): string {
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1'
+    ) {
+      if (
+        parsed.hostname.endsWith('.supabase.co') &&
+        (parsed.pathname === '' || parsed.pathname === '/')
+      ) {
+        return `${parsed.origin}/functions/v1/activity-checkin`;
+      }
+      return parsed.toString().replace(/\/+$/, '');
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function readPublicEnvVar(name: string): string {
+  let value = '';
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env) {
+    value = String((import.meta as any).env[name] || '').trim();
+  }
+  if (!value && typeof process !== 'undefined' && process.env) {
+    value = String(process.env[name] || '').trim();
+  }
+  return value;
+}
+
+export function getActivityCheckInEndpoint(override?: string | null): string {
+  if (typeof override === 'string') {
+    const trimmed = override.trim();
+    return trimmed ? normalizeActivityCheckInEndpointUrl(trimmed) : '';
+  }
+
+  const explicit = readPublicEnvVar('VITE_ACTIVITY_CHECKIN_ENDPOINT');
+  if (explicit) {
+    return normalizeActivityCheckInEndpointUrl(explicit);
+  }
+
+  const photoEndpoint = readPublicEnvVar('VITE_PHOTO_STORAGE_ENDPOINT');
+  if (photoEndpoint) {
+    try {
+      const parsed = new URL(photoEndpoint);
+      if (
+        parsed.hostname.endsWith('.supabase.co') &&
+        (parsed.protocol === 'https:' ||
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1')
+      ) {
+        return `${parsed.origin}/functions/v1/activity-checkin`;
+      }
+    } catch {
+      // Usa endpoint padrão abaixo
+    }
+  }
+
+  return DEFAULT_ACTIVITY_CHECKIN_ENDPOINT;
+}
+
+function syncLocalCooldownFromServer(uid: string, activityId: string, retryAfterSec: number): void {
+  const safeSec = Math.max(1, Math.floor(retryAfterSec));
+  const prev = loadRateLimitState(uid, activityId);
+  saveRateLimitState(uid, activityId, {
+    attempts: Math.max(prev.attempts, 5),
+    lockedUntilMs: Date.now() + safeSec * 1000,
+  });
+}
 
 const memoryCodes = new Map<string, string>();
 const memoryActivitiesCache = new Map<string, Activity[]>();
@@ -1150,66 +1229,147 @@ export async function verifyActivityCheckIn(
   }
 
   const normalized = normalizeActivityCheckInCode(rawCode);
-  if (normalized.length < 6) {
-    recordFailedActivityCheckInAttempt(myUid, activityId);
+  if (normalized.length < 6 || normalized.length > 32) {
+    const failInfo = recordFailedActivityCheckInAttempt(myUid, activityId);
+    if (failInfo.retryAfterSec > 0) {
+      throw new Error(`activity/checkin-cooldown:${failInfo.retryAfterSec}`);
+    }
     throw new Error('activity/checkin-invalid-code');
   }
 
-  const db = await requireReadyFirestore();
-  const docRef = doc(db, 'activities', activityId);
-  const candidateHash = await computeActivityCheckInHash(activityId, normalized);
+  const endpoint = getActivityCheckInEndpoint();
+  if (!endpoint) {
+    throw new Error('activity/backend-unavailable');
+  }
 
-  let verifiedActivity: Activity | null = null;
+  await requireReadyFirestore();
+  const user = getCurrentAuthUser();
+  if (!user || user.isAnonymous || user.uid !== myUid) {
+    throw new Error('activity/auth-required');
+  }
+
+  let idToken = '';
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) {
-        throw new Error('activity/not-found');
-      }
-      const current = normalizeActivityDoc(snap.id, snap.data() as Record<string, unknown>);
-      if (!current.participantIds.includes(myUid)) {
-        throw new Error('activity/not-participant');
-      }
-      if (current.status !== 'confirmed') {
-        throw new Error('activity/not-confirmed');
-      }
-      if (!timingSafeEqualHex(candidateHash, current.checkIn.codeHash)) {
-        const failInfo = recordFailedActivityCheckInAttempt(myUid, activityId);
-        if (failInfo.retryAfterSec > 0) {
-          throw new Error(`activity/checkin-cooldown:${failInfo.retryAfterSec}`);
-        }
-        throw new Error('activity/checkin-invalid-code');
-      }
+    idToken = await user.getIdToken();
+  } catch {
+    throw new Error('activity/auth-required');
+  }
+  if (!idToken) {
+    throw new Error('activity/auth-required');
+  }
 
-      const nextVerifiedBy = current.checkIn.verifiedBy.includes(myUid)
-        ? current.checkIn.verifiedBy
-        : [...current.checkIn.verifiedBy, myUid];
-
-      const nextCheckIn: ActivityCheckIn = {
-        codeHash: current.checkIn.codeHash,
-        verifiedBy: nextVerifiedBy,
-      };
-
-      tx.update(docRef, {
-        checkIn: nextCheckIn,
-        updatedAt: serverTimestamp(),
-      });
-
-      verifiedActivity = {
-        ...current,
-        checkIn: nextCheckIn,
-        updatedAt: new Date().toISOString(),
-      };
+  // SEC-001-F07: prova criptográfica exclusivamente no backend (sem fallback de escrita direta no cliente).
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        activityId,
+        code: normalized,
+      }),
     });
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('activity/')) {
-      throw err;
+  } catch {
+    throw new Error('activity/backend-unavailable');
+  }
+
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = await response.json();
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
     }
-    handleFirestoreError(err, OperationType.UPDATE, `activities/${activityId}`);
+  } catch {
+    payload = {};
+  }
+
+  if (!response.ok || payload.ok !== true) {
+    const code = typeof payload.code === 'string' ? payload.code : '';
+    const retryAfterSec =
+      typeof payload.retryAfterSec === 'number' && Number.isFinite(payload.retryAfterSec)
+        ? Math.max(1, Math.floor(payload.retryAfterSec))
+        : 60;
+
+    if (response.status === 429 || code === 'CHECKIN_COOLDOWN') {
+      syncLocalCooldownFromServer(myUid, activityId, retryAfterSec);
+      throw new Error(`activity/checkin-cooldown:${retryAfterSec}`);
+    }
+    if (response.status === 401 || code === 'AUTH_REQUIRED') {
+      throw new Error('activity/auth-required');
+    }
+    if (response.status === 404 || code === 'NOT_FOUND') {
+      throw new Error('activity/not-found');
+    }
+    if (code === 'NOT_PARTICIPANT') {
+      throw new Error('activity/not-participant');
+    }
+    if (code === 'NOT_CONFIRMED') {
+      throw new Error('activity/not-confirmed');
+    }
+    if (code === 'WINDOW_CLOSED') {
+      throw new Error('activity/checkin-window-closed');
+    }
+    if (code === 'CHECKIN_INVALID_CODE') {
+      const failInfo = recordFailedActivityCheckInAttempt(myUid, activityId);
+      if (failInfo.retryAfterSec > 0) {
+        throw new Error(`activity/checkin-cooldown:${failInfo.retryAfterSec}`);
+      }
+      throw new Error('activity/checkin-invalid-code');
+    }
+    throw new Error('activity/backend-unavailable');
   }
 
   resetActivityCheckInRateLimit(myUid, activityId);
-  return verifiedActivity!;
+
+  const serverVerifiedBy = Array.isArray(payload.verifiedBy)
+    ? payload.verifiedBy.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [myUid];
+
+  const db = await requireReadyFirestore();
+  const docRef = doc(db, 'activities', activityId);
+  try {
+    const snap = await getDocFromServer(docRef);
+    if (snap.exists()) {
+      return normalizeActivityDoc(snap.id, snap.data() as Record<string, unknown>);
+    }
+  } catch {
+    try {
+      const cached = await getDoc(docRef);
+      if (cached.exists()) {
+        const normalizedDoc = normalizeActivityDoc(cached.id, cached.data() as Record<string, unknown>);
+        const mergedVerifiedBy = Array.from(new Set([...normalizedDoc.checkIn.verifiedBy, ...serverVerifiedBy]));
+        return {
+          ...normalizedDoc,
+          checkIn: {
+            codeHash: normalizedDoc.checkIn.codeHash,
+            verifiedBy: mergedVerifiedBy,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fallback para o cache local abaixo caso o cliente fique momentaneamente offline após ACK do servidor.
+    }
+  }
+
+  const cachedList = loadCachedActivities(myUid);
+  const existing = cachedList.find((item) => item.activityId === activityId);
+  if (existing) {
+    return {
+      ...existing,
+      checkIn: {
+        codeHash: existing.checkIn.codeHash,
+        verifiedBy: Array.from(new Set([...existing.checkIn.verifiedBy, ...serverVerifiedBy])),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  throw new Error('activity/not-found');
 }
 
 export async function inviteActivityParticipant(

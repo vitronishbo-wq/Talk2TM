@@ -381,4 +381,41 @@
 - **`DAT-001-F01` (`QA-P1-FS04`):** promovido de `DONE (LOCAL) · AGUARDANDO CI` → **`DONE / PASS (CI & PRODUÇÃO)`**.
 - **`DAT-001`:** promovido de `PARTIAL` → **`DONE / PASS`** (reconciliação idempotente de ACK perdido validada no Firestore Emulator, regras em produção via `#112` e `#126`, e isolamento multi-conta E2E validado via `#119`/`#120`/`#121`).
 
+## 16. Confirmação `f381ccc` (`CI #123` / `Deploy #127`) & Implementação Local `SEC-001-F07` (`2026-12-30T21:08:00Z`)
 
+> **Fonte (`f381ccc`):** resultados do GitHub Actions reportados pelo operador humano.
+> **Gates preservados (zero promoção prematura):** `SEC-001: PARTIAL` *(implementação local concluída; promoção aguarda deploy da Edge Function `activity-checkin`, migration SQL, secret `FIREBASE_SERVICE_ACCOUNT_JSON` na Supabase e execução verde do CI Emulator/Deploy)* · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED` *(exceção `SEC-001-F07` autorizada pelo operador humano)*.
+
+### 16.1 Execuções Verdes (`f381ccc`)
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #123` | `f381ccc` | `2m 19s` | **`PASS`** | Documentação de `DAT-001` validada (`docs: update validation report and task backlog for DAT-001 pass`) |
+| `Deploy to Firebase #127` | `f381ccc` | `1m 34s` | **`PASS`** | Publicação concluída em produção |
+
+### 16.2 Arquitetura Implementada Localmente para `SEC-001-F07`
+
+- **Migration SQL (`supabase/migrations/20261230_activity_checkin_ratelimit.sql`):**
+  - Tabela `public.activity_checkin_attempts` com chave `(uid, activity_id)`, `ENABLE ROW LEVEL SECURITY` e zero políticas públicas/autenticadas (acesso exclusivo via `service_role`).
+  - RPCs atómicas `SECURITY DEFINER` (`SET search_path = public`): `record_activity_checkin_failure(...)` e `reset_activity_checkin_attempts(...)` com `REVOKE ALL` de `PUBLIC`/`anon`/`authenticated` e `GRANT EXECUTE` apenas para `service_role`.
+- **Edge Function (`supabase/functions/activity-checkin/index.ts`):**
+  - Validação criptográfica de Firebase Auth ID Token (`RS256`, JWKS Google, rejeição de sessões `anonymous`).
+  - Allowlist explícita de CORS (sem wildcard `*`), validação estrita de `activityId`/`code` e limite de corpo JSON (`2048` bytes).
+  - Consulta de bloqueio persistente por `(uid, activityId)` antes de validar o código e antes de aceder ao Firestore (`fail-closed` com `503` se o rate limit estiver indisponível).
+  - Leitura de `activities/{activityId}` via Firestore REST API usando OAuth2 minted da conta de serviço (`FIREBASE_SERVICE_ACCOUNT_JSON` nos Secrets do servidor, cacheado em RAM).
+  - Verificação de participação, estado `confirmed`, janela temporal `[scheduledAt - 15m, expiresAt]`, hash exato `talk2tm:activity-checkin:v1:<activityId>:<normalizedCode>` (SHA-256 hex) e comparação em tempo constante (`constantTimeEquals`).
+  - Escrita privilegiada exclusiva de `checkIn.verifiedBy` e `updatedAt` via `PATCH` com `updateMask.fieldPaths` e pré-condição otimista `currentDocument.updateTime`.
+- **Regras Firestore (`firestore.rules`):**
+  - `isValidActivityCheckInSelfVerify` bloqueado (`return false;`) e removido de `allow update` em `/activities/{activityId}` — nenhum cliente pode auto-escrever `checkIn.verifiedBy`.
+- **Cliente (`src/activities.ts`, `.env.example`, `render.yaml`, `src/vite-env.d.ts`):**
+  - `getActivityCheckInEndpoint()` suporta `VITE_ACTIVITY_CHECKIN_ENDPOINT`, derivação automática de `VITE_PHOTO_STORAGE_ENDPOINT` e fallback padrão `https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/activity-checkin`.
+  - `verifyActivityCheckIn()` envia `POST` com `Authorization: Bearer <idToken>` sem fallback de escrita direta no Firestore.
+- **Deploy (`supabase/config.toml`, `.github/workflows/supabase-deploy.yml`):**
+  - Registo `[functions.activity-checkin]` (`verify_jwt = false`) e deploy automático junto com `dating-photo`.
+- **Testes:**
+  - `tests/firestore.rules.test.ts`: escrita direta do cliente em `checkIn.verifiedBy` deve falhar antes, dentro e após a janela; escrita privilegiada via `withSecurityRulesDisabled` funciona e permanece imutável aos clientes.
+  - `tests/talk2tm.test.ts`: invariantes de bloqueio em `firestore.rules`, paridade exata do hash `v1`, RLS/RPC `service_role`, CORS sem wildcard, `getActivityCheckInEndpoint()` e ausência de `runTransaction`/`tx.update` em `verifyActivityCheckIn()`.
+- **Passos humanos obrigatórios para ativação e fecho de `SEC-001`:**
+  1. Configurar o secret `FIREBASE_SERVICE_ACCOUNT_JSON` (JSON da conta de serviço com permissão de leitura/escrita em Firestore) nos Secrets das Edge Functions da Supabase.
+  2. Aplicar a migration `supabase/migrations/20261230_activity_checkin_ratelimit.sql` (automático via `supabase-deploy.yml` se `SUPABASE_DB_PASSWORD` estiver configurado, ou manualmente no SQL Editor).
+  3. Efetuar `git push` para disparar `supabase-deploy.yml`, `ci.yml` (`npm run test:rules` com Java Emulator) e `firebase-deploy.yml`.
