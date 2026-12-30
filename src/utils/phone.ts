@@ -243,6 +243,7 @@ const TIMEZONE_TO_ISO: Record<string, string> = {
   'America/Anchorage': 'US',
   'Pacific/Honolulu': 'US',
   'America/Toronto': 'CA',
+  'America/Montreal': 'CA',
   'America/Vancouver': 'CA',
   'America/Edmonton': 'CA',
   'America/Winnipeg': 'CA',
@@ -300,6 +301,24 @@ const TIMEZONE_TO_ISO: Record<string, string> = {
   'Pacific/Auckland': 'NZ',
   'Pacific/Norfolk': 'NF',
 };
+
+const NEUTRAL_TIMEZONES = new Set(['UTC', 'GMT', 'ETC/UTC', 'ETC/GMT', 'ETC/UNIVERSAL', 'ETC/ZULU']);
+
+export function resolveIsoFromTimeZone(timeZone?: string): string | undefined {
+  try {
+    const raw =
+      timeZone !== undefined
+        ? timeZone
+        : typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : undefined;
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean || NEUTRAL_TIMEZONES.has(clean.toUpperCase())) return undefined;
+    return TIMEZONE_TO_ISO[clean];
+  } catch {
+    return undefined;
+  }
+}
 
 export function getCountryByIso(iso?: string): PhoneCountry {
   if (iso) {

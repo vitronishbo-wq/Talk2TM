@@ -1,0 +1,143 @@
+# TREE — Estrutura Real em Disco (Talk2TM)
+
+> **Gerada do disco (`find . -maxdepth 4 -not -path '*/node_modules*' -not -path '*/.aistudio*'`) em `2026-12-30`**.
+> **`.git`:** `AUSENTE` | **Localização:** `doc/architecture/TREE.md` | **Referência estável:** artefactos com hash em `dist/assets/` são omitidos nominalmente por volatilidade entre builds.
+
+```text
+.
+├── .env.example
+├── .firebaserc
+├── .github/
+│   ├── copilot-instructions.md
+│   └── workflows/
+│       ├── ci.yml
+│       ├── firebase-deploy.yml
+│       ├── reset-accounts.yml
+│       ├── supabase-deploy.yml
+│       └── supabase-keepalive.yml
+├── .gitignore
+├── AGENTS.md
+├── README.md
+├── app.ts
+├── bun.lock
+├── dist/ (saída de build gerada pelo Vite; nomes com hash omitidos por volatilidade)
+│   ├── assets/ (bundles JS/CSS com content-hash + aistudio/ + lock-bg-editorial.webp)
+│   ├── firebase-applet-config.json
+│   ├── icon-talk2tm.svg
+│   ├── index.html
+│   ├── manifest.json
+│   └── sw.js
+├── doc/
+│   ├── architecture/
+│   │   ├── ARCHITECTURE.md
+│   │   ├── DEPENDENCY-MAP.md
+│   │   └── TREE.md
+│   ├── audits/
+│   │   └── VALIDATION.md
+│   ├── execution/
+│   │   └── CHANGELOG.md
+│   ├── governance/
+│   │   └── DECISIONS.md
+│   └── planning/
+│       ├── MASTER-PLAN.md
+│       └── TASKS.md
+├── eliminar.tsx
+├── firebase-applet-config.json
+├── firebase-blueprint.json
+├── firebase.json
+├── firestore.indexes.json
+├── firestore.rules
+├── index.html
+├── metadata.json
+├── package-lock.json
+├── package.json
+├── public/
+│   ├── assets/
+│   │   ├── aistudio/ (31 ficheiros estáticos + .gitignore)
+│   │   └── lock-bg-editorial.webp
+│   ├── firebase-applet-config.json
+│   ├── icon-talk2tm.svg
+│   ├── manifest.json
+│   └── sw.js
+├── render.yaml
+├── scripts/
+│   ├── reset-accounts.mjs
+│   └── sync-phone-metadata.mjs
+├── src/
+│   ├── activities.ts
+│   ├── app.ts
+│   ├── config.ts
+│   ├── conversation.ts
+│   ├── dating.ts
+│   ├── firebase/
+│   │   ├── admin.ts
+│   │   ├── diagnostic.ts
+│   │   └── firestore.ts
+│   ├── growth.ts
+│   ├── i18n/
+│   │   ├── index.ts
+│   │   ├── locales/
+│   │   │   ├── en.ts
+│   │   │   ├── es.ts
+│   │   │   ├── fr.ts
+│   │   │   └── pt.ts
+│   │   └── types.ts
+│   ├── identity.ts
+│   ├── main.ts
+│   ├── media/
+│   │   ├── engine/
+│   │   │   ├── capture.ts
+│   │   │   ├── coordinator.ts
+│   │   │   ├── crypto.ts
+│   │   │   ├── index.ts
+│   │   │   ├── processor.ts
+│   │   │   ├── transport.ts
+│   │   │   ├── types.ts
+│   │   │   └── vault.ts
+│   │   └── photo.ts
+│   ├── notifications.ts
+│   ├── observability.ts
+│   ├── privacy.ts
+│   ├── referral.ts
+│   ├── safety.ts
+│   ├── storage/
+│   │   └── indexeddb.ts
+│   ├── style.css
+│   ├── types.ts
+│   ├── ui/
+│   │   ├── admin.ts
+│   │   ├── dating-panel.ts
+│   │   ├── dom.ts
+│   │   ├── google-onboarding-wizard.ts
+│   │   ├── lockscreen.ts
+│   │   ├── media-exchange-modal.ts
+│   │   ├── phone-input.ts
+│   │   └── pwa-prompt.ts
+│   ├── utils/
+│   │   ├── build-info.ts
+│   │   ├── color.ts
+│   │   ├── phone-metadata.ts
+│   │   ├── phone.ts
+│   │   ├── sanitize.ts
+│   │   └── unread.ts
+│   └── vite-env.d.ts
+├── storage.rules
+├── supabase/
+│   ├── README.md
+│   ├── config.toml
+│   ├── functions/
+│   │   └── dating-photo/
+│   │       └── index.ts
+│   └── migrations/
+│       ├── 20261204_photo_storage_quota.sql
+│       └── 20261211_universal_media_relay.sql
+├── tests/
+│   ├── firestore.rules.test.ts
+│   ├── media-engine.test.ts
+│   ├── talk2tm.test.ts
+│   ├── test-diagnostic.ts
+│   ├── test-realtime.ts
+│   └── verify-live-authz.ts
+├── tsconfig.json
+└── vite.config.ts
+```

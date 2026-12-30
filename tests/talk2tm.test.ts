@@ -53,7 +53,12 @@ import {
   executeSendInvitePairTransaction,
   executeAcceptInviteTransaction,
   InvitePairTransactionAdapter,
+  writeMessageIdempotentlyOnLostAck,
 } from '../src/firebase/firestore';
+import {
+  clearMediaVaultMemoryForTests,
+  LocalMediaVault,
+} from '../src/media/engine/vault';
 import {
   PWA_PROMPT_VERSION,
   PWA_STORAGE_KEY,
@@ -191,6 +196,7 @@ import {
   getLocalizedCountryName,
   initI18n,
   loadLocaleDictionary,
+  registerLocaleDictionary,
   resolveEffectiveLocale,
   setAppLocale,
   setAppLocaleSync,
@@ -2006,44 +2012,66 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     );
   });
 
-  // 66. Internacionalização Ultraleve: prioridade manual > sistema > fallback, Intl.DisplayNames/RelativeTimeFormat com fallbacks e integridade
-  check('i18n Ultraleve: prioridade absoluta, fallback en, Intl com fallbacks seguros, persistência local e integridade', () => {
+  // 66. Internacionalização Ultraleve: prioridade manual > fuso IANA/localização > navegador > fallback pt
+  check('i18n Ultraleve: prioridade absoluta, localização IANA, fallback pt, Intl com fallbacks seguros e persistência local', () => {
     assert(
-      SUPPORTED_LOCALES.join(',') === 'pt,en,fr,es' && GLOBAL_FALLBACK_LOCALE === 'en',
-      'Idiomas iniciais devem ser pt, en, fr, es com fallback global en'
+      SUPPORTED_LOCALES.join(',') === 'pt,en,fr,es' && GLOBAL_FALLBACK_LOCALE === 'pt',
+      'Idiomas iniciais devem ser pt, en, fr, es com fallback global pt'
     );
     assert(DEFAULT_SETTINGS.language === 'auto', 'Preferência padrão de idioma deve ser auto');
     assert(normalizeSettingsLanguage('fr') === 'fr' && normalizeSettingsLanguage('de') === 'auto', 'Preferência não suportada deve normalizar para auto');
 
-    // Prioridade: navigator.languages -> navigator.language -> fallback global en
+    // Localização IANA prevalece sobre 'en-US' genérico
     assert(
-      detectSystemLocale({ languages: ['fr-FR', 'pt-PT'], language: 'es-ES' }) === 'fr',
-      'navigator.languages deve ter prioridade sobre navigator.language'
+      detectSystemLocale({ timeZone: 'Africa/Luanda', languages: ['en-US'], language: 'en-US' }) === 'pt',
+      'en-US em Africa/Luanda deve resolver automaticamente para pt'
     );
     assert(
-      detectSystemLocale({ languages: ['ja-JP', 'es-MX'], language: 'en-US' }) === 'es',
-      'Deve percorrer navigator.languages até encontrar idioma suportado'
+      detectSystemLocale({ timeZone: 'Europe/Paris', languages: ['en-US'], language: 'en-US' }) === 'fr',
+      'en-US em Europe/Paris deve resolver automaticamente para fr'
     );
     assert(
-      detectSystemLocale({ languages: [], language: 'pt-BR' }) === 'pt',
-      'Deve usar navigator.language quando navigator.languages estiver vazio'
-    );
-    assert(
-      detectSystemLocale({ languages: ['de-DE', 'zh-CN'], language: 'ja-JP' }) === 'en',
-      'Idioma sem tradução deve cair no fallback global en'
+      detectSystemLocale({ timeZone: 'America/Mexico_City', languages: ['en-US'], language: 'en-US' }) === 'es',
+      'en-US em America/Mexico_City deve resolver automaticamente para es'
     );
 
-    // Prioridade absoluta: preferência manual > sistema
+    // Desempate de países multilíngues e tags regionais
     assert(
-      resolveEffectiveLocale('es', { languages: ['fr-FR'], language: 'pt-PT' }) === 'es',
-      'Preferência manual explícita deve sobrepor-se sempre ao idioma do sistema'
-    );
-    assert(
-      resolveEffectiveLocale('auto', { languages: ['fr-FR'], language: 'pt-PT' }) === 'fr',
-      'Modo automático deve resolver pelo sistema'
+      detectSystemLocale({ timeZone: 'America/Toronto', languages: ['fr-CA'], language: 'fr-CA' }) === 'fr' &&
+        detectSystemLocale({ languages: ['fr-CA'], language: 'fr-CA' }) === 'fr' &&
+        detectSystemLocale({ timeZone: 'America/Toronto', languages: ['en-CA'], language: 'en-CA' }) === 'en' &&
+        detectSystemLocale({ timeZone: 'Europe/Brussels', languages: ['fr-BE'], language: 'fr-BE' }) === 'fr' &&
+        detectSystemLocale({ timeZone: 'Europe/Zurich', languages: ['fr-CH'], language: 'fr-CH' }) === 'fr' &&
+        detectSystemLocale({ timeZone: 'Europe/Zurich', languages: ['de-CH'], language: 'de-CH' }) === 'pt',
+      'Países multilíngues (CA, BE, CH) devem desempatar pelo idioma do navegador e cair em pt quando não suportado'
     );
 
-    // Persistência local exclusiva de language em ttm_settings (sem escritas no Firestore)
+    // UTC / fuso inválido / país fora das 4 línguas + fallback final pt
+    assert(
+      detectSystemLocale({ timeZone: 'UTC', languages: ['de-DE'], language: 'de-DE' }) === 'pt' &&
+        detectSystemLocale({ timeZone: 'Invalid/Zone', languages: ['de-DE', 'zh-CN'], language: 'ja-JP' }) === 'pt' &&
+        detectSystemLocale({ timeZone: 'Europe/Berlin', languages: ['de-DE'], language: 'de-DE' }) === 'pt' &&
+        detectSystemLocale({ languages: ['de-DE', 'zh-CN'], language: 'ja-JP' }) === 'pt',
+      'UTC, fuso inválido ou idioma/país sem tradução devem cair no fallback global pt'
+    );
+
+    // Múltiplos idiomas no navegador
+    assert(
+      detectSystemLocale({ languages: ['fr-FR', 'pt-PT'], language: 'es-ES' }) === 'fr' &&
+        detectSystemLocale({ languages: ['ja-JP', 'es-MX'], language: 'en-US' }) === 'es' &&
+        detectSystemLocale({ timeZone: 'Europe/Berlin', languages: ['de-DE', 'fr-FR'], language: 'en-US' }) === 'fr' &&
+        detectSystemLocale({ languages: [], language: 'pt-BR' }) === 'pt',
+      'Múltiplos idiomas devem respeitar a ordem do navegador quando não há língua regional única'
+    );
+
+    // Prioridade absoluta: preferência manual > localização/sistema
+    assert(
+      resolveEffectiveLocale('es', { timeZone: 'Africa/Luanda', languages: ['fr-FR'], language: 'pt-PT' }) === 'es' &&
+        resolveEffectiveLocale('auto', { languages: ['fr-FR'], language: 'pt-PT' }) === 'fr',
+      'Preferência manual explícita deve sobrepor-se sempre ao fuso e ao idioma do sistema'
+    );
+
+    // Persistência local exclusiva de language em ttm_settings preservada após reload e mudança de fuso
     const fakeStorage: Record<string, string> = {};
     const originalLocalStorage = globalThis.localStorage;
     globalThis.localStorage = {
@@ -2055,9 +2083,14 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       length: 0,
     } as unknown as Storage;
     try {
-      saveSettings({ sessionTimeoutMinutes: 5, inactivityLockSeconds: 300, appearance: 'talk2tm', language: 'fr' });
+      saveSettings({ sessionTimeoutMinutes: 5, inactivityLockSeconds: 300, appearance: 'talk2tm', language: 'en' });
       const reloaded = loadSettings();
-      assert(reloaded.language === 'fr', 'Preferência manual de idioma deve persistir localmente em ttm_settings');
+      assert(
+        reloaded.language === 'en' &&
+          resolveEffectiveLocale(reloaded.language, { timeZone: 'Africa/Luanda', languages: ['pt-AO'], language: 'pt-AO' }) === 'en' &&
+          resolveEffectiveLocale(reloaded.language, { timeZone: 'Europe/Paris', languages: ['fr-FR'], language: 'fr-FR' }) === 'en',
+        'Preferência manual de idioma deve persistir após reload e permanecer imune a mudança de fuso horário'
+      );
     } finally {
       globalThis.localStorage = originalLocalStorage;
     }
@@ -2078,6 +2111,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
         getLocalizedCountryName('XY', 'fr', 'FallbackLand') === 'FallbackLand',
         'Deve usar fallback nativo quando Intl.DisplayNames estiver ausente'
       );
+      registerLocaleDictionary('en', en);
       const refNow = new Date(2026, 10, 15, 12, 0, 0);
       const todayIso = new Date(2026, 10, 15, 9, 5, 0).toISOString();
       const sepEn = formatDateSeparatorLabel(todayIso, refNow, 'en');
@@ -9067,6 +9101,173 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         adminSrc.includes('Funil de Produto (sem PII)'),
       'Atividades devem liderar Matches/Descoberta no Hub, selo deve exigir 3+ (hasVerifiedPresenceBadge) e Admin deve expor funil sem PII'
     );
+  });
+
+  await checkAsync('Regressão AEG (QA-P1-ISO-02 / DAT-001-F03 / SEC-001-F09): forgetAccountFromDevice limpa caches de Dating, Atividades, Privacidade e cofre RAM da conta sem afetar Conta B', async () => {
+    const uidA = 'uid_iso_reg_a';
+    const uidB = 'uid_iso_reg_b';
+    const backing = new Map<string, string>();
+    const mockStorage: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      key: (i: number) => Array.from(backing.keys())[i] ?? null,
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    const origLs = (globalThis as { localStorage?: Storage }).localStorage;
+    (globalThis as { localStorage: Storage }).localStorage = mockStorage;
+    clearDatingMemoryFallbackForTests();
+    clearActivityCheckInMemoryForTests();
+    clearMediaVaultMemoryForTests();
+    const vault = new LocalMediaVault();
+
+    try {
+      // Semente Conta A (caches globais, dinâmicos, scoped e RAM de cofre)
+      mockStorage.setItem(
+        'talk2tm_vault_v2',
+        JSON.stringify({
+          activeUid: uidA,
+          accounts: [
+            { uid: uidA, displayName: 'ContaA', username: 'contaa', talk2tmId: 'TM-1111-1111', internalEmail: 'a@test.local', createdAt: '2026-12-30T00:00:00Z' },
+            { uid: uidB, displayName: 'ContaB', username: 'contab', talk2tmId: 'TM-2222-2222', internalEmail: 'b@test.local', createdAt: '2026-12-30T00:00:00Z' },
+          ],
+        })
+      );
+      cacheCandidatePhotoUrl('partner_secret_a', 'https://cdn.example/secret-a.webp');
+      mockStorage.setItem(`talk2tm_dating_passed_v1_${uidA}`, JSON.stringify(['p1']));
+      mockStorage.setItem(`talk2tm_privacy_v1_${uidA}`, JSON.stringify({ showLastSeen: false }));
+      mockStorage.setItem(`talk2tm_act_cache_v1_${uidA}`, JSON.stringify([]));
+      saveLocalActivityCheckInCode(uidA, 'act_a1', 'ABCD1234EF');
+      mockStorage.setItem(`talk2tm_act_fb_v1_${uidA}_act_a1`, JSON.stringify({ attended: true }));
+      mockStorage.setItem(`talk2tm_act_rl_v1_${uidA}_act_a1`, JSON.stringify({ attempts: 2, lockedUntilMs: 0 }));
+
+      // Semente Conta B (deve permanecer intacta)
+      mockStorage.setItem(`talk2tm_dating_profile_v1_${uidB}`, JSON.stringify({ uid: uidB }));
+      saveLocalActivityCheckInCode(uidB, 'act_b1', 'WXYZ5678GH');
+
+      await vault.putManifest({
+        transferId: 'tr_a1',
+        ownerUid: uidA,
+        peerUid: 'peer_1',
+        context: 'chat',
+        kind: 'photo',
+        mimeType: 'image/webp',
+        captureSource: 'gallery',
+        totalBytes: 128,
+        encryptedBytes: 144,
+        chunkCount: 1,
+        viewOnce: false,
+        createdAt: '2026-12-30T00:00:00Z',
+        lastAccessedAt: '2026-12-30T00:00:00Z',
+        expiresAt: '2026-12-31T00:00:00Z',
+      });
+      await vault.putManifest({
+        transferId: 'tr_b1',
+        ownerUid: uidB,
+        peerUid: 'peer_2',
+        context: 'chat',
+        kind: 'photo',
+        mimeType: 'image/webp',
+        captureSource: 'gallery',
+        totalBytes: 128,
+        encryptedBytes: 144,
+        chunkCount: 1,
+        viewOnce: false,
+        createdAt: '2026-12-30T00:00:00Z',
+        lastAccessedAt: '2026-12-30T00:00:00Z',
+        expiresAt: '2026-12-31T00:00:00Z',
+      });
+
+      await forgetAccountFromDevice(uidA, [], mockStorage);
+
+      assert(
+        getCachedCandidatePhotoUrl('partner_secret_a') === undefined &&
+          !backing.has('talk2tm_partner_photos_v1') &&
+          !backing.has(`talk2tm_dating_passed_v1_${uidA}`) &&
+          !backing.has(`talk2tm_privacy_v1_${uidA}`) &&
+          !backing.has(`talk2tm_act_cache_v1_${uidA}`) &&
+          !backing.has(`talk2tm_act_code_v1_${uidA}_act_a1`) &&
+          !backing.has(`talk2tm_act_fb_v1_${uidA}_act_a1`) &&
+          !backing.has(`talk2tm_act_rl_v1_${uidA}_act_a1`) &&
+          getLocalActivityCheckInCode(uidA, 'act_a1') === null &&
+          (await vault.getManifest('tr_a1')) === null,
+        'forgetAccountFromDevice deve remover caches de Dating, Atividades, Privacidade e cofre RAM de Conta A'
+      );
+
+      assert(
+        backing.has(`talk2tm_dating_profile_v1_${uidB}`) &&
+          getLocalActivityCheckInCode(uidB, 'act_b1') === 'WXYZ5678GH' &&
+          (await vault.getManifest('tr_b1'))?.ownerUid === uidB,
+        'forgetAccountFromDevice deve preservar integralmente os dados locais e RAM da Conta B'
+      );
+    } finally {
+      clearDatingMemoryFallbackForTests();
+      clearActivityCheckInMemoryForTests();
+      clearMediaVaultMemoryForTests();
+      if (origLs) {
+        (globalThis as { localStorage: Storage }).localStorage = origLs;
+      } else {
+        delete (globalThis as { localStorage?: Storage }).localStorage;
+      }
+    }
+  });
+
+  await checkAsync('Regressão AEG (DAT-001-F01): writeMessageIdempotentlyOnLostAck reconcilia ACK perdido sem loop infinito e rejeita permission-denied real', async () => {
+    const resWritten = await writeMessageIdempotentlyOnLostAck({
+      writeDoc: async () => {},
+      checkRemoteExistsOwnedBySender: async () => false,
+    });
+    assert(resWritten === 'written', 'Escrita normal deve retornar written');
+
+    const resAckLost = await writeMessageIdempotentlyOnLostAck({
+      writeDoc: async () => {
+        const err = new Error('Missing or insufficient permissions') as Error & { code?: string };
+        err.code = 'permission-denied';
+        throw err;
+      },
+      checkRemoteExistsOwnedBySender: async () => true,
+    });
+    assert(
+      resAckLost === 'already_synced',
+      'permission-denied quando documento já existe para o remetente deve reconciliar como already_synced'
+    );
+
+    let realDeniedThrew = false;
+    try {
+      await writeMessageIdempotentlyOnLostAck({
+        writeDoc: async () => {
+          const err = new Error('Missing or insufficient permissions') as Error & { code?: string };
+          err.code = 'permission-denied';
+          throw err;
+        },
+        checkRemoteExistsOwnedBySender: async () => false,
+      });
+    } catch {
+      realDeniedThrew = true;
+    }
+    assert(realDeniedThrew, 'permission-denied real (doc inexistente) deve continuar a lançar erro');
+
+    let transientThrew = false;
+    try {
+      await writeMessageIdempotentlyOnLostAck({
+        writeDoc: async () => {
+          const err = new Error('Network unavailable') as Error & { code?: string };
+          err.code = 'unavailable';
+          throw err;
+        },
+        checkRemoteExistsOwnedBySender: async () => true,
+      });
+    } catch {
+      transientThrew = true;
+    }
+    assert(transientThrew, 'Erro transitório de rede deve continuar a lançar erro para manter retry no outbox');
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

@@ -17,7 +17,7 @@ export const LOCALE_REGISTRY: Record<SupportedLocale, LocaleDescriptor> = {
   es: { code: 'es', nativeLabel: 'Español', intlTag: 'es' },
 };
 
-export const GLOBAL_FALLBACK_LOCALE: SupportedLocale = 'en';
+export const GLOBAL_FALLBACK_LOCALE: SupportedLocale = 'pt';
 
 export type TranslationKey = keyof typeof en;
 export type TranslationDictionary = Record<TranslationKey, string>;

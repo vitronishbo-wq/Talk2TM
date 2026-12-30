@@ -2262,7 +2262,10 @@ export async function findProfileByPhone(rawPhone: string): Promise<PhoneDirecto
 export function removeAccountFromLocalVault(
   uid: string,
   conversationIds: string[] = [],
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+    length?: number;
+    key?: (index: number) => string | null;
+  }
 ): void {
   const storeRef = storage || (typeof localStorage !== 'undefined' ? localStorage : undefined);
   if (!storeRef || !uid || PROTECTED_LEGACY_UIDS.has(uid)) return;
@@ -2331,6 +2334,10 @@ export function removeAccountFromLocalVault(
     `talk2tm_dating_evals_v1_${uid}`,
     `talk2tm_dating_blocks_v1_${uid}`,
     `talk2tm_dating_matches_v1_${uid}`,
+    `talk2tm_dating_passed_v1_${uid}`,
+    `talk2tm_partner_photos_v1`,
+    `talk2tm_privacy_v1_${uid}`,
+    `talk2tm_act_cache_v1_${uid}`,
     `talk2tm_blocks_v1_${uid}`,
     `talk2tm_ratelimit_v1_${uid}`,
     `talk2tm_ref_summary_v1_${uid}`,
@@ -2341,6 +2348,32 @@ export function removeAccountFromLocalVault(
       storeRef.removeItem(key);
     } catch {
       // ignora
+    }
+  }
+
+  const dynamicPrefixes = [
+    `talk2tm_act_code_v1_${uid}_`,
+    `talk2tm_act_fb_v1_${uid}_`,
+    `talk2tm_act_rl_v1_${uid}_`,
+  ];
+  const enumeratedKeys: string[] = [];
+  if (typeof storeRef.length === 'number' && typeof storeRef.key === 'function') {
+    for (let i = 0; i < storeRef.length; i++) {
+      const k = storeRef.key(i);
+      if (k) enumeratedKeys.push(k);
+    }
+  } else {
+    for (const k of Object.keys(storeRef)) {
+      enumeratedKeys.push(k);
+    }
+  }
+  for (const key of enumeratedKeys) {
+    if (dynamicPrefixes.some((prefix) => key.startsWith(prefix))) {
+      try {
+        storeRef.removeItem(key);
+      } catch {
+        // ignora
+      }
     }
   }
 
@@ -2368,7 +2401,10 @@ export function removeAccountFromLocalVault(
 export async function forgetAccountFromDevice(
   uid: string,
   conversationIds: string[] = [],
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+    length?: number;
+    key?: (index: number) => string | null;
+  }
 ): Promise<void> {
   if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return;
 
@@ -2384,8 +2420,15 @@ export async function forgetAccountFromDevice(
   }
   const exclusiveConvIds = conversationIds.filter((cid) => !sharedConvIds.has(cid));
 
+  clearLocalCachedUserPrivacy(uid);
   removeAccountFromLocalVault(uid, exclusiveConvIds, storage);
   clearLocalOnboardingProgress(uid, storage);
+  const { deleteAccountVaultMemory } = await import('./media/engine/vault');
+  deleteAccountVaultMemory(uid);
+  const { clearLocalActivitiesForUser } = await import('./activities');
+  clearLocalActivitiesForUser(uid, storage);
+  const { clearLocalDatingCachesForUser } = await import('./dating');
+  clearLocalDatingCachesForUser(uid, storage);
   await clearAccountScopedIndexedDBData(exclusiveConvIds, uid);
 }
 
@@ -2647,6 +2690,10 @@ export async function deleteOwnAccountCompletely(params: {
   removeAccountFromLocalVault(uid, deletedList);
   const { deleteAccountVaultMemory } = await import('./media/engine/vault');
   deleteAccountVaultMemory(uid);
+  const { clearLocalActivitiesForUser } = await import('./activities');
+  clearLocalActivitiesForUser(uid);
+  const { clearLocalDatingCachesForUser } = await import('./dating');
+  clearLocalDatingCachesForUser(uid);
   await clearAccountScopedIndexedDBData(deletedList, uid);
 
   return { deletedConversationIds: deletedList };

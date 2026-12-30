@@ -126,6 +126,40 @@ export function clearDatingMemoryFallbackForTests(): void {
   partnerPhotoMemoryCache.clear();
 }
 
+export function clearDatingSessionMemory(): void {
+  memoryStorageFallback.clear();
+  partnerPhotoMemoryCache.clear();
+}
+
+export function clearLocalDatingCachesForUser(
+  uid: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): void {
+  const cleanUid = (uid || '').trim();
+  clearDatingSessionMemory();
+  const storeRef = storage || (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  if (!storeRef) return;
+
+  const keys = [DATING_PARTNER_PHOTOS_CACHE_KEY];
+  if (cleanUid) {
+    keys.push(
+      `${DATING_PROFILE_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_FILTERS_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_EVALUATIONS_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_BLOCKS_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_MATCHES_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`
+    );
+  }
+  for (const key of keys) {
+    try {
+      storeRef.removeItem(key);
+    } catch {
+      // ignora erro de quota/privacidade no navegador
+    }
+  }
+}
+
 function hydratePartnerPhotoCacheFromStorage(): void {
   if (partnerPhotoMemoryCache.size > 0) return;
   const raw = readStorageItem(DATING_PARTNER_PHOTOS_CACHE_KEY);

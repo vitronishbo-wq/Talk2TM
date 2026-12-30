@@ -77,6 +77,7 @@ import {
 import {
   buildDatingMatchId,
   cacheCandidatePhotoUrl,
+  clearDatingSessionMemory,
   discoverDatingProfiles,
   ensureConversationForDatingMatch,
   getDatingMatchPartner,
@@ -1437,6 +1438,7 @@ export class Talk2TMApp {
     this.currentRoom = null;
     clearSession();
     clearInMemoryHiddenMessageCache();
+    clearDatingSessionMemory();
     this.ui.resetSessionCaches();
     this.syncUnifiedAppBadge?.();
   }

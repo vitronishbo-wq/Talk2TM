@@ -1,4 +1,5 @@
-import { en } from './locales/en';
+import { pt } from './locales/pt';
+import { resolveIsoFromTimeZone } from '../utils/phone';
 import {
   GLOBAL_FALLBACK_LOCALE,
   LOCALE_REGISTRY,
@@ -23,7 +24,7 @@ export {
 } from './types';
 
 const dictionaries: Partial<Record<SupportedLocale, TranslationDictionary>> = {
-  en,
+  pt,
 };
 
 const pendingLoads = new Map<SupportedLocale, Promise<TranslationDictionary>>();
@@ -33,6 +34,34 @@ const listeners = new Set<(locale: SupportedLocale) => void>();
 let currentPreference: LanguagePreference = 'auto';
 let activeLocale: SupportedLocale = GLOBAL_FALLBACK_LOCALE;
 let prefetchScheduled = false;
+
+const COUNTRY_ISO_TO_LOCALE: Record<string, SupportedLocale> = {
+  // Lusófonos
+  AO: 'pt', PT: 'pt', BR: 'pt', MZ: 'pt', CV: 'pt', ST: 'pt', GW: 'pt', TL: 'pt', MO: 'pt',
+  // Francófonos
+  FR: 'fr', SN: 'fr', CI: 'fr', CD: 'fr', CG: 'fr', GA: 'fr', GN: 'fr', ML: 'fr', BF: 'fr',
+  NE: 'fr', TG: 'fr', BJ: 'fr', TD: 'fr', CF: 'fr', BI: 'fr', RW: 'fr', DJ: 'fr', KM: 'fr',
+  MG: 'fr', MC: 'fr', MA: 'fr', DZ: 'fr', TN: 'fr', HT: 'fr', RE: 'fr', YT: 'fr', GP: 'fr',
+  MQ: 'fr', GF: 'fr', NC: 'fr', PF: 'fr',
+  // Hispanófonos
+  ES: 'es', MX: 'es', AR: 'es', CO: 'es', CL: 'es', PE: 'es', VE: 'es', EC: 'es', GT: 'es',
+  CU: 'es', BO: 'es', DO: 'es', HN: 'es', PY: 'es', SV: 'es', NI: 'es', CR: 'es', PA: 'es',
+  UY: 'es', GQ: 'es', PR: 'es',
+  // Anglófonos
+  US: 'en', GB: 'en', IE: 'en', AU: 'en', NZ: 'en', ZA: 'en', NG: 'en', KE: 'en', GH: 'en',
+  UG: 'en', TZ: 'en', ZM: 'en', ZW: 'en', BW: 'en', NA: 'en', MW: 'en', JM: 'en', TT: 'en',
+  BB: 'en', BS: 'en', BM: 'en', SG: 'en', IN: 'en', PH: 'en', HK: 'en', NF: 'en',
+  GG: 'en', JE: 'en', IM: 'en', SH: 'en',
+};
+
+const MULTILINGUAL_COUNTRY_LOCALES: Record<string, { allowed: readonly SupportedLocale[]; fallback?: SupportedLocale }> = {
+  CA: { allowed: ['fr', 'en'], fallback: 'en' },
+  BE: { allowed: ['fr', 'en'], fallback: 'fr' },
+  CH: { allowed: ['fr', 'en'] },
+  LU: { allowed: ['fr', 'pt', 'en'], fallback: 'fr' },
+  CM: { allowed: ['fr', 'en'], fallback: 'fr' },
+  MU: { allowed: ['fr', 'en'], fallback: 'en' },
+};
 
 export function isSupportedLocale(value: unknown): value is SupportedLocale {
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
@@ -52,11 +81,29 @@ export function matchSupportedLocaleTag(tag: unknown): SupportedLocale | null {
   return isSupportedLocale(base) ? base : null;
 }
 
+function extractRegionFromLocaleTag(tag: unknown): string | null {
+  if (typeof tag !== 'string') return null;
+  const match = tag.trim().match(/[-_]([A-Za-z]{2})\b/);
+  return match ? match[1].toUpperCase() : null;
+}
+
+function resolveCandidateTag(tag: string): SupportedLocale | null {
+  const base = matchSupportedLocaleTag(tag);
+  if (base === 'en') {
+    const region = extractRegionFromLocaleTag(tag);
+    if (region && COUNTRY_ISO_TO_LOCALE[region] && COUNTRY_ISO_TO_LOCALE[region] !== 'en') {
+      return COUNTRY_ISO_TO_LOCALE[region];
+    }
+  }
+  return base;
+}
+
 /**
- * Detecta o idioma preferido do sistema seguindo a ordem:
- * navigator.languages -> navigator.language -> fallback global ('en').
+ * Detecta o idioma padrão pela localização IANA (sem GPS/custos) + idioma/subtag do navegador,
+ * com fallback global final em Português ('pt').
  */
 export function detectSystemLocale(overrides?: {
+  timeZone?: string;
   languages?: readonly string[];
   language?: string;
 }): SupportedLocale {
@@ -70,8 +117,28 @@ export function detectSystemLocale(overrides?: {
     if (navigator.language) candidates.push(navigator.language);
   }
 
+  // 1. Fuso IANA explícito (ou do sistema em runtime): resolve região física antes de 'en-US' genérico
+  const timeZone = overrides ? overrides.timeZone : undefined;
+  const tzIso = overrides ? (timeZone ? resolveIsoFromTimeZone(timeZone) : undefined) : resolveIsoFromTimeZone();
+
+  if (tzIso) {
+    const multi = MULTILINGUAL_COUNTRY_LOCALES[tzIso];
+    if (multi) {
+      for (const tag of candidates) {
+        const matched = matchSupportedLocaleTag(tag);
+        if (matched && multi.allowed.includes(matched)) {
+          return matched;
+        }
+      }
+      if (multi.fallback) return multi.fallback;
+    } else if (COUNTRY_ISO_TO_LOCALE[tzIso]) {
+      return COUNTRY_ISO_TO_LOCALE[tzIso];
+    }
+  }
+
+  // 2. Desempate por idioma/subtag do navegador (UTC, inválido, países fora das 4 línguas ou testes sem fuso)
   for (const tag of candidates) {
-    const matched = matchSupportedLocaleTag(tag);
+    const matched = resolveCandidateTag(tag);
     if (matched) return matched;
   }
 
@@ -80,11 +147,11 @@ export function detectSystemLocale(overrides?: {
 
 /**
  * Resolve o idioma efetivo com prioridade absoluta:
- * preferência manual explícita > idioma do sistema > fallback global ('en').
+ * preferência manual explícita > localização/sistema > fallback global ('pt').
  */
 export function resolveEffectiveLocale(
   preference: LanguagePreference = 'auto',
-  overrides?: { languages?: readonly string[]; language?: string }
+  overrides?: { timeZone?: string; languages?: readonly string[]; language?: string }
 ): SupportedLocale {
   if (preference !== 'auto' && isSupportedLocale(preference)) {
     return preference;
@@ -107,9 +174,9 @@ export async function loadLocaleDictionary(locale: SupportedLocale): Promise<Tra
     try {
       let loaded: TranslationDictionary;
       switch (locale) {
-        case 'pt': {
-          const mod = await import('./locales/pt');
-          loaded = mod.pt;
+        case 'en': {
+          const mod = await import('./locales/en');
+          loaded = mod.en;
           break;
         }
         case 'fr': {
@@ -122,17 +189,17 @@ export async function loadLocaleDictionary(locale: SupportedLocale): Promise<Tra
           loaded = mod.es;
           break;
         }
-        case 'en':
+        case 'pt':
         default: {
-          loaded = en;
+          loaded = pt;
           break;
         }
       }
       dictionaries[locale] = loaded;
       return loaded;
     } catch (err) {
-      console.warn(`[i18n] Falha ao carregar dicionário "${locale}", usando fallback "en":`, err);
-      return en;
+      console.warn(`[i18n] Falha ao carregar dicionário "${locale}", usando fallback "pt":`, err);
+      return pt;
     } finally {
       pendingLoads.delete(locale);
     }
@@ -150,7 +217,7 @@ function syncDocumentLang(locale: SupportedLocale): void {
 
 export async function initI18n(
   preference: LanguagePreference = 'auto',
-  overrides?: { languages?: readonly string[]; language?: string }
+  overrides?: { timeZone?: string; languages?: readonly string[]; language?: string }
 ): Promise<SupportedLocale> {
   currentPreference = normalizeLanguagePreference(preference);
   const resolved = resolveEffectiveLocale(currentPreference, overrides);
@@ -212,7 +279,7 @@ function interpolate(template: string, params?: TranslationParams): string {
 export function t(key: TranslationKey, params?: TranslationParams, localeOverride?: SupportedLocale): string {
   const targetLocale = localeOverride ?? activeLocale;
   const dict = dictionaries[targetLocale];
-  const raw = (dict && dict[key]) || en[key] || String(key);
+  const raw = (dict && dict[key]) || pt[key] || String(key);
   return interpolate(raw, params);
 }
 

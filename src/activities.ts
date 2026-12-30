@@ -90,6 +90,71 @@ function safeStorageRemove(key: string): void {
   }
 }
 
+export function clearLocalActivitiesForUser(
+  uid: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+    length?: number;
+    key?: (index: number) => string | null;
+  }
+): void {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return;
+
+  const uidScopedInfix = `${cleanUid}_`;
+  for (const k of Array.from(memoryCodes.keys())) {
+    if (k.startsWith(`${ACTIVITY_CODE_KEY_PREFIX}${uidScopedInfix}`) || k.startsWith(uidScopedInfix)) {
+      memoryCodes.delete(k);
+    }
+  }
+  memoryActivitiesCache.delete(`${ACTIVITY_CACHE_KEY_PREFIX}${cleanUid}`);
+  for (const k of Array.from(memoryFeedbackFlags.keys())) {
+    if (k.startsWith(`${ACTIVITY_FEEDBACK_KEY_PREFIX}${uidScopedInfix}`)) {
+      memoryFeedbackFlags.delete(k);
+    }
+  }
+  for (const k of Array.from(memoryRateLimits.keys())) {
+    if (k.startsWith(`${ACTIVITY_RATE_LIMIT_KEY_PREFIX}${uidScopedInfix}`)) {
+      memoryRateLimits.delete(k);
+    }
+  }
+
+  const storeRef = storage || (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  if (!storeRef) return;
+
+  const prefixes = [
+    `${ACTIVITY_CODE_KEY_PREFIX}${uidScopedInfix}`,
+    `${ACTIVITY_FEEDBACK_KEY_PREFIX}${uidScopedInfix}`,
+    `${ACTIVITY_RATE_LIMIT_KEY_PREFIX}${uidScopedInfix}`,
+  ];
+  const exactCacheKey = `${ACTIVITY_CACHE_KEY_PREFIX}${cleanUid}`;
+  try {
+    storeRef.removeItem(exactCacheKey);
+  } catch {
+    // ignora
+  }
+
+  const candidateKeys: string[] = [];
+  if (typeof storeRef.length === 'number' && typeof storeRef.key === 'function') {
+    for (let i = 0; i < storeRef.length; i++) {
+      const k = storeRef.key(i);
+      if (k) candidateKeys.push(k);
+    }
+  } else {
+    for (const k of Object.keys(storeRef)) {
+      candidateKeys.push(k);
+    }
+  }
+  for (const k of candidateKeys) {
+    if (k === exactCacheKey || prefixes.some((p) => k.startsWith(p))) {
+      try {
+        storeRef.removeItem(k);
+      } catch {
+        // ignora
+      }
+    }
+  }
+}
+
 function sanitizeShortText(raw: string, maxLen: number): string {
   if (!raw) return '';
   return raw

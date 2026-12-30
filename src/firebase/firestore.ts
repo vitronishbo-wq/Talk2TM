@@ -668,6 +668,48 @@ export async function joinFirestoreRoom(
  * Envia mensagem para o Firestore com ID determinístico para idempotência (Camada 09).
  * Layer 2: Procede APENAS com usuário autenticado e não-anônimo.
  */
+export interface IdempotentMessageWriteAdapter {
+  writeDoc: () => Promise<void>;
+  checkRemoteExistsOwnedBySender: () => Promise<boolean>;
+}
+
+export function isPermissionDeniedFirestoreError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    const msg = String(error || '').toLowerCase();
+    return msg.includes('permission-denied') || msg.includes('insufficient permissions');
+  }
+  const code = 'code' in error ? String((error as { code?: unknown }).code || '').toLowerCase() : '';
+  const msg = 'message' in error ? String((error as { message?: unknown }).message || '').toLowerCase() : '';
+  return (
+    code === 'permission-denied' ||
+    code.endsWith('/permission-denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('insufficient permissions')
+  );
+}
+
+/**
+ * Reconcilia escrita idempotente de mensagem quando o ACK de rede foi perdido após commit remoto:
+ * se o segundo `setDoc` receber `permission-denied`, verifica se o documento já existe no servidor
+ * com o mesmo `senderId` antes de propagar erro de permissão (evita loop infinito no outbox).
+ */
+export async function writeMessageIdempotentlyOnLostAck(
+  adapter: IdempotentMessageWriteAdapter
+): Promise<'written' | 'already_synced'> {
+  try {
+    await adapter.writeDoc();
+    return 'written';
+  } catch (error) {
+    if (isPermissionDeniedFirestoreError(error)) {
+      const existsRemotely = await adapter.checkRemoteExistsOwnedBySender().catch(() => false);
+      if (existsRemotely) {
+        return 'already_synced';
+      }
+    }
+    throw error;
+  }
+}
+
 export async function sendFirestoreMessage(msg: Message): Promise<void> {
   const { db } = await initFirebase();
   if (!db) return;
@@ -694,7 +736,15 @@ export async function sendFirestoreMessage(msg: Message): Promise<void> {
   };
 
   try {
-    await setDoc(docRef, payload);
+    await writeMessageIdempotentlyOnLostAck({
+      writeDoc: () => setDoc(docRef, payload),
+      checkRemoteExistsOwnedBySender: async () => {
+        const snap = await getDocFromServer(docRef);
+        if (!snap.exists()) return false;
+        const data = snap.data() as { senderId?: unknown; messageId?: unknown } | undefined;
+        return data?.senderId === effectiveSenderId && (data?.messageId || snap.id) === msg.messageId;
+      },
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `messages/${msg.messageId}`);
   }
@@ -924,7 +974,15 @@ export async function sendFirestoreConversationMessage(msg: Message | Conversati
   };
 
   try {
-    await setDoc(docRef, payload);
+    await writeMessageIdempotentlyOnLostAck({
+      writeDoc: () => setDoc(docRef, payload),
+      checkRemoteExistsOwnedBySender: async () => {
+        const snap = await getDocFromServer(docRef);
+        if (!snap.exists()) return false;
+        const data = snap.data() as { senderId?: unknown; messageId?: unknown } | undefined;
+        return data?.senderId === effectiveSenderId && (data?.messageId || snap.id) === msg.messageId;
+      },
+    });
     // Atualiza updatedAt na conversa em segundo plano
     try {
       const convDocRef = doc(db, 'conversations', conversationId);
