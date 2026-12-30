@@ -146,11 +146,13 @@ export async function readEmulatorDocAsUser(
 ): Promise<{ status: number; bodyText: string; denied: boolean }> {
   const cleanPath = docPath.replace(/^\/+/, '');
   const url = `${cfg.firestoreOrigin}/v1/projects/${cfg.projectId}/databases/(default)/documents/${cleanPath}`;
+  const headers: Record<string, string> = {};
+  if (idToken.trim().length > 0) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
   const res = await fetch(url, {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers,
   });
   const bodyText = await res.text();
   const denied =
@@ -187,17 +189,21 @@ async function createEmulatorAuthUser(
   account: { uid: string; email: string; displayName: string; password: string },
   cfg: EmulatorConfig
 ): Promise<void> {
-  const url = `${cfg.authOrigin}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(cfg.apiKey)}`;
+  // Public accounts:signUp rejects localId (UNEXPECTED_PARAMETER: User ID).
+  // Use the emulator Admin accounts endpoint with Bearer owner to preserve deterministic UID & emailVerified.
+  const url = `${cfg.authOrigin}/identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/accounts`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer owner',
+    },
     body: JSON.stringify({
       localId: account.uid,
       email: account.email,
       password: account.password,
       displayName: account.displayName,
       emailVerified: true,
-      returnSecureToken: false,
     }),
   });
   if (!res.ok) {
