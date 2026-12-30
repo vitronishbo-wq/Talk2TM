@@ -5,15 +5,37 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_run:
+    workflows: ['Sync package-lock.json']
+    types: [completed]
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     name: Validation, Rules Emulator & Build
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
+    outputs:
+      checked_out_sha: ${{ steps.resolve_sha.outputs.sha }}
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && 'refs/heads/main' || '' }}
+
+      - name: Record Checked-Out Commit SHA
+        id: resolve_sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -53,6 +75,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.validate.outputs.checked_out_sha }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5

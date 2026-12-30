@@ -14,7 +14,8 @@
 │       ├── firebase-deploy.yml
 │       ├── reset-accounts.yml
 │       ├── supabase-deploy.yml
-│       └── supabase-keepalive.yml
+│       ├── supabase-keepalive.yml
+│       └── sync-lockfile.yml
 ├── .gitignore
 ├── AGENTS.md
 ├── README.md
