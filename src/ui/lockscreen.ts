@@ -6,10 +6,9 @@
  * - Cartão central em vidro fumado com logótipo Talk2TM, conta selecionada neste dispositivo,
  *   identificador, palavra-passe/PIN e ações secundárias
  * - Três pilares de confiança discretos no rodapé
- * Preserva 100% os códigos legados (852456, 135790) com acesso administrativo discreto via ícone de câmara.
+ * - Acesso administrativo discreto via ícone de câmara.
  */
 
-import { AllowedUser, getUserByPin } from '../config';
 import {
   LocalIdentity,
   getAllLocalIdentities,
@@ -34,7 +33,6 @@ export function resolveLocalProfileIdentifier(acc: LocalIdentity): string {
 }
 
 export interface Talk2TMLockCallbacks {
-  onUnlock: (user: AllowedUser, pin: string) => void;
   onCheckCustomPin?: (
     displayValue: string,
     inputSequence: string,
@@ -1062,12 +1060,6 @@ export class Talk2TMLockScreen {
     if (!/^\d{6}$/.test(pin6)) return;
 
     this.clearFeedback();
-    if (
-      (!this.identifierInput.value.trim() || this.isSelectedMigratedOriginForPin(pin6)) &&
-      this.tryLegacyPinUnlock(pin6)
-    ) {
-      return;
-    }
 
     const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
     if (blockState?.blocked) {
@@ -1338,11 +1330,6 @@ export class Talk2TMLockScreen {
     const rawPin = this.getPinValue();
 
     const cleanPin = rawPin.trim();
-    const identifier = this.identifierInput.value.trim();
-
-    if ((!identifier || this.isSelectedMigratedOriginForPin(cleanPin)) && this.tryLegacyPinUnlock(cleanPin)) {
-      return;
-    }
 
     if (this.selectedUid && /^\d{6,}$/.test(cleanPin)) {
       const acc = getAllLocalIdentities().find((a) => a.uid === this.selectedUid);
@@ -1351,42 +1338,6 @@ export class Talk2TMLockScreen {
         void this.trySilentLocalUnlock(cleanPin, this.selectedUid);
       }
     }
-  }
-
-  private isSelectedMigratedOriginForPin(pin: string): boolean {
-    if (!this.selectedUid) return false;
-    const expected = getUserByPin(pin);
-    if (!expected) return false;
-    const acc = getAllLocalIdentities().find((a) => a.uid === this.selectedUid);
-    if (!acc) return false;
-    return (
-      acc.legacyOrigin === expected ||
-      (expected === 'Truman' && (acc.internalEmail === 'truman@talk2tm.internal' || acc.talk2tmId === 'TM-TRMN-8524')) ||
-      (expected === 'Mãezinha' && (acc.internalEmail === 'maezinha@talk2tm.internal' || acc.talk2tmId === 'TM-MAEZ-1357'))
-    );
-  }
-
-  private tryLegacyPinUnlock(pin: string): boolean {
-    if (this.callbacks.onCheckPinAttemptBlocked?.()?.blocked) {
-      return false;
-    }
-    const exactUser = getUserByPin(pin);
-    if (exactUser) {
-      this.clear();
-      this.callbacks.onUnlock(exactUser, pin);
-      return true;
-    }
-    if (pin === '852456') {
-      this.clear();
-      this.callbacks.onUnlock('Truman', '852456');
-      return true;
-    }
-    if (pin === '135790') {
-      this.clear();
-      this.callbacks.onUnlock('Mãezinha', '135790');
-      return true;
-    }
-    return false;
   }
 
   private async trySilentLocalUnlock(pin: string, uid: string): Promise<void> {
@@ -1477,10 +1428,6 @@ export class Talk2TMLockScreen {
     const identifier = this.identifierInput.value.trim();
     const pin = this.getPinValue().trim();
 
-    if ((!identifier || this.isSelectedMigratedOriginForPin(pin)) && (pin === '852456' || pin === '135790')) {
-      if (this.tryLegacyPinUnlock(pin)) return;
-    }
-
     const blockState = this.callbacks.onCheckPinAttemptBlocked?.();
     if (blockState?.blocked) {
       this.showBlockedFeedback(blockState.remainingMs);
@@ -1510,9 +1457,9 @@ export class Talk2TMLockScreen {
             return;
           }
 
-          const isLegacy = localMatch.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+          const isInternalEmail = localMatch.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-          if (!isOnline || isLegacy || !identifier || !this.callbacks.onLoginWithIdentifier) {
+          if (!isOnline || isInternalEmail || !identifier || !this.callbacks.onLoginWithIdentifier) {
             const failState = this.callbacks.onRecordFailedPinAttempt?.();
             if (failState?.blocked) {
               this.showBlockedFeedback(failState.remainingMs);

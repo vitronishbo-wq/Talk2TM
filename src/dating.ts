@@ -52,7 +52,6 @@ import {
   OperationType,
 } from './firebase/firestore';
 import { buildUidConversationId } from './conversation';
-import { isProtectedLegacyUid } from './identity';
 import { sanitizeName } from './utils/sanitize';
 import { normalizeSearchText, PHONE_COUNTRIES } from './utils/phone';
 import { t } from './i18n';
@@ -290,7 +289,7 @@ export function isConfirmedNonHumanAccount(
 ): boolean {
   if (!candidate || typeof candidate !== 'object') return true;
   const uid = typeof candidate.uid === 'string' ? candidate.uid.trim() : '';
-  if (!uid || isProtectedLegacyUid(uid) || uid === 'uid_admin_legacy') {
+  if (!uid || uid === 'uid_admin_legacy') {
     return true;
   }
   const talk2tmId = typeof candidate.talk2tmId === 'string' ? candidate.talk2tmId.trim() : '';

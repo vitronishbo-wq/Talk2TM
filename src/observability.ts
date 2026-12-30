@@ -15,12 +15,10 @@ import * as Sentry from '@sentry/browser';
 
 let sentryInitialized = false;
 
-// Padrões sensíveis para sanitização antes do envio a provedores externos
+// Padrões genéricos para sanitização antes do envio a provedores externos (sem credenciais literais no código)
 const SENSITIVE_PATTERNS = [
-  /852456/g,
-  /135790/g,
-  /Truman#852456!Sec/g,
-  /Maezinha#135790!Sec/g,
+  /\b(pin|password|pass|senha|secret|token)\s*[:=]\s*[^\s,;]+/gi,
+  /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
 ];
 
 function sanitizeString(str: string): string {

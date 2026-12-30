@@ -3,8 +3,8 @@
  *
  * Valida a propagação instantânea de mensagens entre clientes via Firestore:
  * 1. Inicializa o cliente do Firestore com as credenciais do projeto.
- * 2. Registra o Listener em tempo real do Cliente B (Mãezinha) na coleção 'messages'.
- * 3. Insere uma nova mensagem no Firestore pelo Cliente A (Truman).
+ * 2. Registra o Listener em tempo real do Cliente B na coleção 'messages'.
+ * 3. Insere uma nova mensagem no Firestore pelo Cliente A.
  * 4. Captura a mensagem no listener do Cliente B e calcula a latência ponta a ponta.
  * 5. Conclui com sucesso quando a mensagem chega instantaneamente.
  */
@@ -35,13 +35,27 @@ function getFirebaseConfig() {
     }
   }
 
+  const requiredVars = [
+    'VITE_FIREBASE_API_KEY',
+    'VITE_FIREBASE_AUTH_DOMAIN',
+    'VITE_FIREBASE_PROJECT_ID',
+    'VITE_FIREBASE_STORAGE_BUCKET',
+    'VITE_FIREBASE_MESSAGING_SENDER_ID',
+    'VITE_FIREBASE_APP_ID',
+  ] as const;
+  for (const name of requiredVars) {
+    if (!process.env[name]?.trim()) {
+      throw new Error(`Configuração Firebase ausente: forneça firebase-applet-config.json ou ${name}`);
+    }
+  }
+
   return {
-    apiKey: process.env.VITE_FIREBASE_API_KEY || 'AIzaSyCfwTvVhyrRZHk4zzzRweShyVdMnimnzm0',
-    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || 'gen-lang-client-0618196986.firebaseapp.com',
-    projectId: process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0618196986',
-    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || 'gen-lang-client-0618196986.firebasestorage.app',
-    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '511328922010',
-    appId: process.env.VITE_FIREBASE_APP_ID || '1:511328922010:web:58c5982b1ab704d93f3223',
+    apiKey: process.env.VITE_FIREBASE_API_KEY!.trim(),
+    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN!.trim(),
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID!.trim(),
+    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET!.trim(),
+    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID!.trim(),
+    appId: process.env.VITE_FIREBASE_APP_ID!.trim(),
   };
 }
 
@@ -56,10 +70,10 @@ async function runRealtimeTest(): Promise<void> {
   const app = getApps().length ? getApps()[0] : initializeApp(config);
   const db = getFirestore(app);
 
-  const testRoomId = 'truman-maezinha';
+  const testRoomId = process.env.LIVE_RT_ROOM?.trim() || 'diagnostic-room';
   const testClientId = `test_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const testMessageId = `${testRoomId}_${testClientId}`;
-  const testPayloadText = `[TESTE_A_B] Olá Mãezinha, teste de sincronização ${testClientId}`;
+  const testPayloadText = `[TESTE_A_B] Mensagem de sincronização ${testClientId}`;
 
   console.log(`[2/4] Sala de teste: "${testRoomId}" | ID: "${testMessageId}"`);
 
@@ -74,7 +88,7 @@ async function runRealtimeTest(): Promise<void> {
       reject(new Error(`TIMEOUT (${timeoutMs}ms): O listener do Cliente B não detectou o documento a tempo.`));
     }, timeoutMs);
 
-    console.log('[3/4] Conectando listener em tempo real do Cliente B (Mãezinha)...');
+    console.log('[3/4] Conectando listener em tempo real do Cliente B...');
 
     const q = query(
       collection(db, 'messages'),
@@ -110,15 +124,15 @@ async function runRealtimeTest(): Promise<void> {
   // Aguarda 150ms para garantir conexão do listener
   await new Promise((resolve) => setTimeout(resolve, 150));
 
-  console.log('[4/4] Inserindo mensagem pelo Cliente A (Truman) no Firestore...');
+  console.log('[4/4] Inserindo mensagem pelo Cliente A no Firestore...');
   const docRef = doc(db, 'messages', testMessageId);
 
   try {
     await setDoc(docRef, {
       messageId: testMessageId,
       room: testRoomId,
-      sender: 'Truman',
-      senderId: 'usr_truman',
+      sender: 'Cliente A',
+      senderId: process.env.LIVE_RT_SENDER_ID?.trim() || 'usr_a',
       text: testPayloadText,
       clientId: testClientId,
       createdAt: new Date().toISOString(),

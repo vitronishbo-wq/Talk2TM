@@ -45,7 +45,6 @@ import {
 } from '../types';
 import { t } from '../i18n';
 import { addBlockedUidLocally, isLocallyBlockedPair, recordInviteRateLimitAttempt } from '../safety';
-import { AllowedUser, USER_AUTH_CREDENTIALS } from '../config';
 import { maxIsoDate, selectLatestMessages } from '../utils/unread';
 import { hashPhoneNumber, normalizePhoneNumber } from '../utils/phone';
 
@@ -273,112 +272,6 @@ export async function restoreAuthSession(timeoutMs: number = 1500): Promise<User
       }
     }
   });
-}
-
-/**
- * Autenticação silenciosa e não-bloqueante no Firebase Auth mapeada aos PINs de entrada.
- * Executa signInWithEmailAndPassword() utilizando as credenciais pré-provisionadas
- * sem exibir NENHUM elemento de login visual na interface da calculadora (Camadas 1, 2 e 3).
- *
- * Regras estritas:
- * - Não cria contas automaticamente no cliente (1.6)
- * - Não utiliza criação de contas dentro de blocos catch (1.7)
- * - Não exibe erro através de telas de login (1.8)
- */
-export async function silentAuthenticateWithEmail(
-  userType: AllowedUser,
-  emailHints: string[] = []
-): Promise<User | null> {
-  const { configured } = await initFirebase();
-  if (!configured || !firebaseAuth) {
-    currentAuthState = AuthState.FAILED;
-    return null;
-  }
-
-  // Purga sessão anônima residual herdada de versões anteriores
-  if (firebaseAuth.currentUser && firebaseAuth.currentUser.isAnonymous) {
-    try {
-      await signOut(firebaseAuth);
-    } catch {
-      // continua
-    }
-  }
-
-  const creds = USER_AUTH_CREDENTIALS[userType];
-  const candidateEmails = Array.from(
-    new Set(
-      [creds.email, ...emailHints]
-        .map((e) => (e || '').trim().toLowerCase())
-        .filter(Boolean)
-    )
-  );
-  const current = firebaseAuth.currentUser;
-  if (current && !current.isAnonymous && candidateEmails.includes((current.email || '').toLowerCase())) {
-    activeAuthUser = current;
-    currentAuthState = AuthState.AUTHENTICATED_NON_ANONYMOUS;
-    return current;
-  }
-
-  currentAuthState = AuthState.AUTHENTICATING;
-
-  const authPromise = (async () => {
-    try {
-      try {
-        await setPersistence(firebaseAuth!, browserLocalPersistence);
-      } catch {
-        // continua se persistência já ativa
-      }
-
-      let result: any = null;
-      let lastErr: any = null;
-      for (const emailCandidate of candidateEmails) {
-        try {
-          result = await signInWithEmailAndPassword(firebaseAuth!, emailCandidate, creds.pinPass);
-          break;
-        } catch (pinErr: any) {
-          if (
-            pinErr?.code === 'auth/invalid-credential' ||
-            pinErr?.code === 'auth/wrong-password' ||
-            pinErr?.code === 'auth/user-not-found' ||
-            String(pinErr?.message || '').includes('INVALID_LOGIN_CREDENTIALS') ||
-            String(pinErr).includes('INVALID_LOGIN_CREDENTIALS')
-          ) {
-            try {
-              result = await signInWithEmailAndPassword(firebaseAuth!, emailCandidate, creds.pass);
-              break;
-            } catch (passErr: any) {
-              lastErr = passErr;
-            }
-          } else {
-            throw pinErr;
-          }
-        }
-      }
-      if (!result) {
-        throw lastErr || new Error('AUTH_FAILED');
-      }
-      activeAuthUser = result.user;
-      currentAuthState = AuthState.AUTHENTICATED_NON_ANONYMOUS;
-      console.info(`Talk2TM [Layer 1]: Autenticação silenciosa ativa para ${userType} (UID: ${result.user.uid}).`);
-      return result.user;
-    } catch (err: any) {
-      currentAuthState = AuthState.FAILED;
-      if (err?.code === 'auth/operation-not-allowed') {
-        console.error(
-          'Talk2TM [Layer 1]: Provedor "E-mail/senha" desativado no Firebase Console. Ative em Authentication > Sign-in method > E-mail/senha.'
-        );
-      } else {
-        console.debug('Talk2TM [Layer 1]: Autenticação remota retornou:', err?.code || err?.message);
-      }
-      return null;
-    } finally {
-      ongoingAuthPromise = null;
-    }
-  })();
-
-  ongoingAuthPromise = authPromise;
-  const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500));
-  return await Promise.race([authPromise, timeoutPromise]);
 }
 
 /**
@@ -1193,58 +1086,6 @@ export async function getOrCreateConversation(
     createdAt: now,
     updatedAt: now,
   };
-}
-
-/**
- * Garante a criação direta (sem convite prévio) da conversa bilateral canónica entre Truman e Mãezinha
- * assim que ambos possuem UIDs reais no Firebase Auth e perfis gerais criados.
- */
-export async function getOrCreateLegacyPairConversation(
-  selfUser: { uid: string; talk2tmId: string; displayName: string },
-  partnerTalk2tmId: string
-): Promise<Conversation | null> {
-  const { db, configured } = await initFirebase();
-  if (!configured || !db || !isAuthValidAndNonAnonymous()) return null;
-  if (!selfUser.uid || !selfUser.talk2tmId || !partnerTalk2tmId) return null;
-
-  try {
-    const partnerSnap = await getDoc(doc(db, 'userProfiles', partnerTalk2tmId));
-    if (!partnerSnap.exists()) return null;
-    const partnerProfile = partnerSnap.data() as UserProfile;
-    if (!partnerProfile?.uid || partnerProfile.uid === selfUser.uid) return null;
-
-    const { conversationId, participantA } = buildCanonicalPairIds(selfUser.uid, partnerProfile.uid);
-    const convRef = doc(db, 'conversations', conversationId);
-    const existingSnap = await getDoc(convRef).catch(() => null);
-    if (existingSnap && existingSnap.exists()) {
-      return existingSnap.data() as Conversation;
-    }
-
-    const pA =
-      selfUser.uid === participantA
-        ? selfUser
-        : {
-            uid: partnerProfile.uid,
-            talk2tmId: partnerProfile.talk2tmId,
-            displayName: partnerProfile.displayName || 'Contato',
-          };
-    const pB =
-      selfUser.uid === participantA
-        ? {
-            uid: partnerProfile.uid,
-            talk2tmId: partnerProfile.talk2tmId,
-            displayName: partnerProfile.displayName || 'Contato',
-          }
-        : selfUser;
-
-    const now = new Date().toISOString();
-    const convDoc = buildCanonicalConversationDoc(pA, pB, now);
-    await setDoc(convRef, convDoc);
-    return convDoc;
-  } catch (err) {
-    console.debug('Talk2TM [LegacyBridge]: ponte bilateral adiou até parceiro consolidar:', err);
-    return null;
-  }
 }
 
 /**

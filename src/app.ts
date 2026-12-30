@@ -1,20 +1,11 @@
 /**
  * Talk2TM — Orquestrador da Aplicação (app.ts)
- * 
- * Lógica central de verificação de senha em campo único:
- * - '852456' -> Truman
- * - '135790' -> Mãezinha
- * 
- * Trata a entrada como um campo único de senha que desbloqueia a interface do chat.
  */
 
 import {
   CONFIG,
-  ACCESS_CONFIG,
   AppSettings,
-  LEGACY_MIGRATION_CONFIG,
   applyThemeToDocument,
-  getLegacyOriginForEmail,
   loadSettings,
   normalizeSettingsLanguage,
   normalizeThemeMode,
@@ -180,7 +171,6 @@ import {
   subscribeToRoom,
   subscribeToConversation,
   restoreAuthSession,
-  silentAuthenticateWithEmail,
   isAuthValidAndNonAnonymous,
   waitForAuthCompletion,
   getCurrentAuthUser,
@@ -204,7 +194,6 @@ import {
   subscribeToOutgoingInvites,
   subscribeToUserConversations,
   subscribeToOwnUserProfile,
-  getOrCreateLegacyPairConversation,
 } from './firebase/firestore';
 import {
   attemptAdminCameraAccess,
@@ -237,7 +226,6 @@ import {
   getLocalIdentity,
   getLocalOnboardingProgress,
   getPinAttemptStatus,
-  isProtectedLegacyUid,
   loginWithIdentifierAndPin,
   recordFailedPinAttempt,
   registerAccountWithEmail,
@@ -250,66 +238,9 @@ import {
   unsealAuthSecretWithPin,
   updateLocalPinForAccount,
   verifyInAppPasswordResetCode,
-  ensureMigratedGeneralAccountDocs,
   linkCurrentUserWithGoogle,
-  completeMigratedRegistration,
-  isMigratedAccountIncomplete,
   LocalIdentity,
 } from './identity';
-
-/**
- * Mapeamento estrito de senhas únicas por usuário
- */
-export const PASSWORDS = {
-  TRUMAN: '852456',
-  MAEZINHA: '135790',
-} as const;
-
-export type AuthenticatedUser = 'Truman' | 'Mãezinha';
-
-export interface AuthVerificationResult {
-  valid: boolean;
-  user?: AuthenticatedUser;
-  userId?: string;
-  error?: string;
-}
-
-/**
- * Verifica a senha digitada no campo único e determina automaticamente o usuário correspondente:
- * - '852456' -> Truman (usr_truman)
- * - '135790' -> Mãezinha (usr_maezinha)
- */
-export function verifyPassword(inputPassword: string): AuthVerificationResult {
-  const cleanPassword = (inputPassword || '').trim();
-
-  if (!cleanPassword) {
-    return {
-      valid: false,
-      error: t('app.authEmpty'),
-    };
-  }
-
-  if (cleanPassword === PASSWORDS.TRUMAN) {
-    return {
-      valid: true,
-      user: 'Truman',
-      userId: 'usr_truman',
-    };
-  }
-
-  if (cleanPassword === PASSWORDS.MAEZINHA) {
-    return {
-      valid: true,
-      user: 'Mãezinha',
-      userId: 'usr_maezinha',
-    };
-  }
-
-  return {
-    valid: false,
-    error: t('app.authInvalid'),
-  };
-}
 
 /**
  * Filtra mensagens da fila offline (outbox) pertencentes estritamente ao utilizador autenticado atual,
@@ -318,23 +249,10 @@ export function verifyPassword(inputPassword: string): AuthVerificationResult {
 export function filterOutboxMessagesForAuthUser(
   messages: Message[],
   authUid?: string | null,
-  authEmail?: string | null
+  _authEmail?: string | null
 ): Message[] {
   if (!authUid || !Array.isArray(messages)) return [];
-  const cleanEmail = (authEmail || '').trim().toLowerCase();
-  return messages.filter((msg) => {
-    if (!msg) return false;
-    if (msg.senderId === authUid) return true;
-    if (!msg.conversationId && msg.room === ACCESS_CONFIG.DEFAULT_ROOM) {
-      if (cleanEmail === 'truman@talk2tm.internal' && msg.senderId === 'usr_truman') {
-        return true;
-      }
-      if (cleanEmail === 'maezinha@talk2tm.internal' && msg.senderId === 'usr_maezinha') {
-        return true;
-      }
-    }
-    return false;
-  });
+  return messages.filter((msg) => Boolean(msg && msg.senderId === authUid));
 }
 
 export class Talk2TMApp {
@@ -454,9 +372,6 @@ export class Talk2TMApp {
 
         // 1. Marca tombstone no armazenamento local/IndexedDB para o canal ativo
         hideMessagesLocally(channelId, messageIds);
-        if (this.currentSession.legacyOrigin && channelId !== ACCESS_CONFIG.DEFAULT_ROOM) {
-          hideMessagesLocally(ACCESS_CONFIG.DEFAULT_ROOM, messageIds);
-        }
         // 2. Remove do IndexedDB local
         await deleteLocalMessages(messageIds);
         // 3. Se houver mensagens no outbox ainda pendentes, remove para não enviar após apagadas
@@ -509,33 +424,6 @@ export class Talk2TMApp {
           this.ui.applyConnectSessionMeta(this.currentSession);
         }
         return res;
-      },
-      onCompleteMigratedRegistration: async (params) => {
-        const session = this.currentSession;
-        if (!session || !session.legacyOrigin || !session.userId) {
-          throw new Error(t('err.identityNeededInvite'));
-        }
-        const res = await completeMigratedRegistration({
-          uid: session.userId,
-          legacyOrigin: session.legacyOrigin,
-          username: params.username,
-          phone: params.phone,
-          email: params.email,
-          newPin: params.newPin,
-          currentPin: this.activeUnlockPin || undefined,
-        });
-        session.username = res.identity.username;
-        session.phoneMasked = res.identity.phoneMasked;
-        session.email = res.identity.internalEmail;
-        session.emailVerified = res.identity.emailVerified;
-        session.registrationCompleted = true;
-        session.googleLinked = res.identity.googleLinked;
-        session.googleEmail = res.identity.googleEmail;
-        saveSession(session);
-        this.ui.applyConnectSessionMeta(session);
-        this.ui.syncRegistrationStatus(session, false);
-        void recordFunnelMilestoneIfNeeded(session.userId, 'onboarding');
-        return { verificationEmailSent: res.verificationEmailSent };
       },
       onLoadPublicDirectory: async (cursorUpdatedAt?: string) => {
         return await this.handleLoadPublicDirectory(cursorUpdatedAt);
@@ -642,9 +530,6 @@ export class Talk2TMApp {
       },
       onRequestPreMatchMedia: async ({ peerUid, kind, viewOnce }) => {
         const uid = await this.ensureActiveNonAnonUid();
-        if (isProtectedLegacyUid(uid) || isProtectedLegacyUid(peerUid)) {
-          throw new Error(t('err.contactUnavailable'));
-        }
         this.startMediaCoordinatorIfEligible(this.currentSession);
         await this.mediaCoordinator.requestPreMatchMedia({
           myUid: uid,
@@ -655,9 +540,6 @@ export class Talk2TMApp {
       },
       onRespondPreMatchRequest: async ({ requestDoc, asset, viewOnce, signal, onProgress }) => {
         const uid = await this.ensureActiveNonAnonUid();
-        if (isProtectedLegacyUid(uid)) {
-          throw new Error(t('err.contactUnavailable'));
-        }
         this.startMediaCoordinatorIfEligible(this.currentSession);
         await this.mediaCoordinator.respondToPreMatchRequest({
           myUid: uid,
@@ -674,9 +556,6 @@ export class Talk2TMApp {
       },
       onSendChatMedia: async ({ conversationId, peerUid, asset, viewOnce, signal, onProgress }) => {
         const uid = await this.ensureActiveNonAnonUid();
-        if (isProtectedLegacyUid(uid) || isProtectedLegacyUid(peerUid)) {
-          throw new Error(t('err.contactUnavailable'));
-        }
         this.startMediaCoordinatorIfEligible(this.currentSession);
         await this.mediaCoordinator.sendChatMedia({
           conversationId,
@@ -690,14 +569,14 @@ export class Talk2TMApp {
       },
       onLoadPeerPreMatchMedia: async (peerUid: string) => {
         const uid = this.currentSession?.userId;
-        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+        if (!uid || !this.currentSession?.talk2tmId) {
           return [];
         }
         return await this.mediaCoordinator.listPreMatchMediaForPeer(uid, peerUid);
       },
       onLoadChatMedia: async (conversationId: string) => {
         const uid = this.currentSession?.userId;
-        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+        if (!uid || !this.currentSession?.talk2tmId) {
           return [];
         }
         return await this.mediaCoordinator.listChatMedia(uid, conversationId);
@@ -712,21 +591,18 @@ export class Talk2TMApp {
       },
       onLoadOwnProfileIntro: async () => {
         const uid = this.currentSession?.userId;
-        if (!uid || !this.currentSession?.talk2tmId || isProtectedLegacyUid(uid)) {
+        if (!uid || !this.currentSession?.talk2tmId) {
           return null;
         }
         return await this.mediaCoordinator.getOwnProfileMicroMedia(uid);
       },
       onSaveOwnProfileIntro: async (asset: ProcessedMediaAsset) => {
         const uid = await this.ensureActiveNonAnonUid();
-        if (isProtectedLegacyUid(uid)) {
-          throw new Error(t('err.contactUnavailable'));
-        }
         return await this.mediaCoordinator.saveOwnProfileMicroMedia(uid, asset);
       },
       onDeleteOwnProfileIntro: async () => {
         const uid = this.currentSession?.userId;
-        if (!uid || isProtectedLegacyUid(uid)) return;
+        if (!uid) return;
         await this.mediaCoordinator.deleteOwnProfileMicroMedia(uid);
       },
       onCreateActivityProposal: async (input: ActivityProposalInput) => {
@@ -929,129 +805,50 @@ export class Talk2TMApp {
     }
 
     const cleanInput = (password || '').trim();
-    const verification = verifyPassword(cleanInput);
-
-    if (!verification.valid || !verification.user || !verification.userId) {
-      const vaultMatches = await findLocalIdentitiesByPin(cleanInput);
-      if (vaultMatches.length === 1) {
-        resetPinAttemptGuard();
-        return await this.unlockWithLocalIdentity(vaultMatches[0], cleanInput);
-      }
-      if (vaultMatches.length >= 2) {
-        resetPinAttemptGuard();
-        this.ui.clearLockAndCalculatorInputs();
-        this.ui.openAccountPickerModal(
-          vaultMatches,
-          async (selected) => {
-            await this.unlockWithLocalIdentity(selected, cleanInput);
-          },
-          () => this.ui.clearLockAndCalculatorInputs()
-        );
-        return true;
-      }
-
-      const legacyIdentity = getLocalIdentity();
-      if (
-        legacyIdentity &&
-        !legacyIdentity.pinFastHash &&
-        cleanInput.toUpperCase() === legacyIdentity.talk2tmId.toUpperCase()
-      ) {
-        resetPinAttemptGuard();
-        return await this.unlockWithLocalIdentity(legacyIdentity);
-      }
-
-      const failStatus = recordFailedPinAttempt();
-      const isTmInput = /^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleanInput);
-      const hasSavedVault = getAllLocalIdentities().length > 0;
-      let errMsg: string;
-      if (!failStatus.allowed) {
-        errMsg = formatPinLockoutError(failStatus.remainingMs);
-      } else if (isTmInput) {
-        errMsg = t('pass.errNeedNumericPin');
-      } else if (!hasSavedVault) {
-        errMsg = t('pass.errNoSavedVault');
-      } else {
-        errMsg = t('pass.errWrongPin');
-      }
-      this.ui.showPassError(errMsg);
-      this.ui.showTemporaryNotice(errMsg);
-      return false;
+    const vaultMatches = await findLocalIdentitiesByPin(cleanInput);
+    if (vaultMatches.length === 1) {
+      resetPinAttemptGuard();
+      return await this.unlockWithLocalIdentity(vaultMatches[0], cleanInput);
+    }
+    if (vaultMatches.length >= 2) {
+      resetPinAttemptGuard();
+      this.ui.clearLockAndCalculatorInputs();
+      this.ui.openAccountPickerModal(
+        vaultMatches,
+        async (selected) => {
+          await this.unlockWithLocalIdentity(selected, cleanInput);
+        },
+        () => this.ui.clearLockAndCalculatorInputs()
+      );
+      return true;
     }
 
-    resetPinAttemptGuard();
-    this.resetSessionStateForSwitch();
-    const switchNonce = this.activeSwitchNonce;
-
-    const { user, userId } = verification;
-    const meta = LEGACY_MIGRATION_CONFIG[user];
-    const existingLocal = getAllLocalIdentities().find(
-      (a) => a.legacyOrigin === user || a.talk2tmId === meta.talk2tmId
-    );
-    const emailHints = [existingLocal?.internalEmail, existingLocal?.pendingEmail]
-      .map((e) => (e || '').trim().toLowerCase())
-      .filter(Boolean);
-    const allowedAuthEmails = new Set([meta.legacyEmail.toLowerCase(), ...emailHints]);
-
-    const currentAuth = getCurrentAuthUser();
-    if (currentAuth && !allowedAuthEmails.has((currentAuth.email || '').toLowerCase())) {
-      const auth = getFirebaseAuth();
-      if (auth) {
-        await signOut(auth).catch(() => {});
-      }
-      syncAuthState(null);
+    const savedIdentity = getLocalIdentity();
+    if (
+      savedIdentity &&
+      !savedIdentity.pinFastHash &&
+      cleanInput.toUpperCase() === savedIdentity.talk2tmId.toUpperCase()
+    ) {
+      resetPinAttemptGuard();
+      return await this.unlockWithLocalIdentity(savedIdentity);
     }
 
-    const authUser = await silentAuthenticateWithEmail(user, emailHints);
-    if (this.activeSwitchNonce !== switchNonce) return false;
-    const effectiveUid = authUser?.uid || existingLocal?.uid || userId;
-
-    const migratedIdentity = await ensureMigratedGeneralAccountDocs({
-      legacyOrigin: user,
-      authUser:
-        authUser ||
-        ({
-          uid: effectiveUid,
-          email: existingLocal?.internalEmail || meta.legacyEmail,
-          emailVerified: true,
-        } as any),
-      pin: cleanInput,
-    });
-    if (this.activeSwitchNonce !== switchNonce) return false;
-
-    const session: UserSession = {
-      userId: effectiveUid,
-      displayName: migratedIdentity.displayName || user,
-      roomId: '',
-      talk2tmId: meta.talk2tmId,
-      legacyOrigin: user,
-      registrationCompleted: migratedIdentity.registrationCompleted,
-      googleLinked: migratedIdentity.googleLinked,
-      googleEmail: migratedIdentity.googleEmail,
-      username: migratedIdentity.username,
-      phoneMasked: migratedIdentity.phoneMasked,
-      email: migratedIdentity.internalEmail,
-      emailVerified: migratedIdentity.emailVerified,
-    };
-
-    this.activeUnlockPin = cleanInput;
-    this.currentSession = session;
-    if (!this.isEphemeralSession) {
-      saveSession(session);
+    const failStatus = recordFailedPinAttempt();
+    const isTmInput = /^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleanInput);
+    const hasSavedVault = getAllLocalIdentities().length > 0;
+    let errMsg: string;
+    if (!failStatus.allowed) {
+      errMsg = formatPinLockoutError(failStatus.remainingMs);
+    } else if (isTmInput) {
+      errMsg = t('pass.errNeedNumericPin');
+    } else if (!hasSavedVault) {
+      errMsg = t('pass.errNoSavedVault');
+    } else {
+      errMsg = t('pass.errWrongPin');
     }
-    this.startSessionTimeout();
-    this.resetInactivityTimer();
-
-    await this.openBilateralHub(session);
-    const isIncomplete = isMigratedAccountIncomplete(migratedIdentity);
-    this.ui.syncRegistrationStatus(session, isIncomplete);
-    if (isIncomplete) {
-      this.maybePresentRegistrationPill(session);
-    }
-
-    // Bridge bilateral automático sem convite em background
-    void this.ensureAndSurfaceLegacyPairConversation(session);
-
-    return true;
+    this.ui.showPassError(errMsg);
+    this.ui.showTemporaryNotice(errMsg);
+    return false;
   }
 
   /**
@@ -1308,7 +1105,7 @@ export class Talk2TMApp {
   }
 
   private attachActivitiesSubscription(uid?: string): void {
-    if (!uid || isProtectedLegacyUid(uid)) return;
+    if (!uid) return;
     if (this.unsubscribeActivities && this.activitiesSubscribedUid === uid) {
       this.ui.updateActivities(this.hubActivities, uid);
       return;
@@ -2312,7 +2109,8 @@ export class Talk2TMApp {
       this.currentSession?.conversationId ||
       this.currentSession?.roomId ||
       ctx?.channelId ||
-      ACCESS_CONFIG.DEFAULT_ROOM;
+      '';
+    if (!channelId) return;
 
     const myUid = getCurrentAuthUser()?.uid || this.currentSession?.userId || ctx?.userId || '';
     const myDisplayName = this.currentSession?.displayName || ctx?.displayName || '';
@@ -2615,28 +2413,6 @@ export class Talk2TMApp {
     this.currentRoom = null;
     this.ui.clearMessages();
 
-    // Migração silenciosa: se o aparelho já esteve autenticado anteriormente no Firebase Auth
-    // mas ainda não tem MonitorContext salvo, reconstrói o contexto passivo sem desbloquear o chat.
-    if (!getMonitorContext() && isAuthValidAndNonAnonymous()) {
-      const authUser = getCurrentAuthUser();
-      const email = authUser?.email || '';
-      if (authUser && email === 'truman@talk2tm.internal') {
-        saveMonitorContext({
-          channelId: ACCESS_CONFIG.DEFAULT_ROOM,
-          isConversation: false,
-          userId: authUser.uid,
-          displayName: 'Truman',
-        });
-      } else if (authUser && email === 'maezinha@talk2tm.internal') {
-        saveMonitorContext({
-          channelId: ACCESS_CONFIG.DEFAULT_ROOM,
-          isConversation: false,
-          userId: authUser.uid,
-          displayName: 'Mãezinha',
-        });
-      }
-    }
-
     // Limpa contexto legado de sala pessoal individual (modelo anterior substituído por conversa bilateral)
     const existingCtx = getMonitorContext();
     if (existingCtx && !existingCtx.isConversation && existingCtx.channelId.startsWith('room_tm_')) {
@@ -2830,14 +2606,12 @@ export class Talk2TMApp {
       if (this.activeSwitchNonce !== switchNonce) return false;
     }
 
-    const legacyOrigin =
-      identity.legacyOrigin || getLegacyOriginForEmail(identity.internalEmail) || undefined;
-    const isInternalLegacyEmail = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
+    const isInternalEmail = identity.internalEmail.toLowerCase().endsWith('@talk2tm.internal');
     const isSameAuthedUser = Boolean(
       options?.skipPinCheckIfAuthed && getCurrentAuthUser()?.uid === identity.uid
     );
     // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
-    if (!isInternalLegacyEmail && !isSameAuthedUser) {
+    if (!isInternalEmail && !isSameAuthedUser) {
       if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
         try {
           await unsealAuthSecretWithPin(identity, pin);
@@ -2863,16 +2637,8 @@ export class Talk2TMApp {
       roomId: '',
       talk2tmId: identity.talk2tmId,
       phoneMasked: identity.phoneMasked,
-      email: isInternalLegacyEmail ? undefined : identity.internalEmail,
-      emailVerified: isInternalLegacyEmail ? true : Boolean(identity.emailVerified),
-      ...(legacyOrigin ? { legacyOrigin } : {}),
-      ...(legacyOrigin
-        ? {
-            registrationCompleted: Boolean(identity.registrationCompleted),
-            googleLinked: Boolean(identity.googleLinked),
-            googleEmail: identity.googleEmail,
-          }
-        : {}),
+      email: isInternalEmail ? undefined : identity.internalEmail,
+      emailVerified: isInternalEmail ? true : Boolean(identity.emailVerified),
     };
 
     this.currentSession = session;
@@ -2966,15 +2732,7 @@ export class Talk2TMApp {
       this.renderConnectHubData();
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
 
-      if (legacyOrigin) {
-        const localIncomplete = isMigratedAccountIncomplete(identity);
-        this.ui.syncRegistrationStatus(session, localIncomplete);
-        if (localIncomplete) {
-          this.maybePresentRegistrationPill(session);
-        }
-      }
-
-      if (!legacyOrigin && !session.emailVerified) {
+      if (!session.emailVerified) {
         this.pendingActivationIdentity = identity;
         this.pendingActivationPin = pin || null;
         this.ui.showEmailActivationGate(
@@ -2995,23 +2753,7 @@ export class Talk2TMApp {
         return false;
       }
       if (authRes) {
-        let resolvedIdentity = authRes.identity;
-        if (legacyOrigin) {
-          resolvedIdentity = await ensureMigratedGeneralAccountDocs({
-            legacyOrigin,
-            authUser:
-              authRes.user ||
-              ({
-                uid: identity.uid,
-                email: authRes.identity.internalEmail,
-                emailVerified: true,
-              } as any),
-            pin,
-          });
-          if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
-            return false;
-          }
-        }
+        const resolvedIdentity = authRes.identity;
         let changed = false;
         if (resolvedIdentity.displayName && resolvedIdentity.displayName !== session.displayName) {
           session.displayName = resolvedIdentity.displayName;
@@ -3036,12 +2778,6 @@ export class Talk2TMApp {
           session.emailVerified = syncedVerified;
           changed = true;
         }
-        if (legacyOrigin) {
-          session.registrationCompleted = resolvedIdentity.registrationCompleted;
-          session.googleLinked = resolvedIdentity.googleLinked;
-          session.googleEmail = resolvedIdentity.googleEmail;
-          changed = true;
-        }
         if (syncedVerified) {
           this.pendingActivationIdentity = null;
           this.pendingActivationPin = null;
@@ -3050,7 +2786,7 @@ export class Talk2TMApp {
         if (changed && !isEphemeral) {
           saveSession(session);
         }
-        if (!isEphemeral && pin && !legacyOrigin && (!resolvedIdentity.portableAuthSynced || resolvedIdentity.pendingAuthSync)) {
+        if (!isEphemeral && pin && (!resolvedIdentity.portableAuthSynced || resolvedIdentity.pendingAuthSync)) {
           void syncPortableAuthInBackground(resolvedIdentity, pin);
         }
       }
@@ -3059,22 +2795,7 @@ export class Talk2TMApp {
         this.attachUserBlocksSubscription(identity.uid);
         this.syncWeeklyActivityTelemetry(identity.uid);
         await this.openBilateralHub(session);
-        if (legacyOrigin) {
-          const incomplete = isMigratedAccountIncomplete({
-            ...identity,
-            legacyOrigin,
-            username: session.username,
-            phoneHash: identity.phoneHash || (session.phoneMasked ? 'present' : undefined),
-            googleLinked: session.googleLinked,
-            internalEmail: session.email || identity.internalEmail,
-            registrationCompleted: session.registrationCompleted,
-          });
-          this.ui.syncRegistrationStatus(session, incomplete);
-          if (incomplete) {
-            this.maybePresentRegistrationPill(session);
-          }
-          void this.ensureAndSurfaceLegacyPairConversation(session);
-        } else if (identity.googleLinked) {
+        if (identity.googleLinked) {
           const wizardProg = getLocalOnboardingProgress(identity.uid);
           if (wizardProg && !wizardProg.completed) {
             this.ui.openGoogleOnboardingResume(identity, pin, {
@@ -3196,9 +2917,6 @@ export class Talk2TMApp {
    * Remove uma conta apenas deste dispositivo, mantendo intacta a conta na nuvem e os dados de outros perfis.
    */
   public async handleForgetDeviceAccount(uid: string): Promise<void> {
-    if (isProtectedLegacyUid(uid)) {
-      throw new Error(t('safety.errCannotDeleteLegacy'));
-    }
     const isRemovingCurrent =
       Boolean(this.currentSession && this.currentSession.userId === uid) &&
       !this.isEphemeralSession;
@@ -3406,53 +3124,6 @@ export class Talk2TMApp {
     }
   }
 
-  private getLegacyPartnerMeta(
-    session?: UserSession | null
-  ): { partnerTalk2tmId: string; partnerName: string } | null {
-    const s = session ?? this.currentSession;
-    if (!s) return null;
-    if (s.legacyOrigin === 'Truman' || s.talk2tmId === 'TM-TRMN-8524') {
-      return { partnerTalk2tmId: 'TM-MAEZ-1357', partnerName: 'Mãezinha' };
-    }
-    if (s.legacyOrigin === 'Mãezinha' || s.talk2tmId === 'TM-MAEZ-1357') {
-      return { partnerTalk2tmId: 'TM-TRMN-8524', partnerName: 'Truman' };
-    }
-    return null;
-  }
-
-  private isLegacyPairConversation(
-    convOrRoom: { talk2tmIdA?: string; talk2tmIdB?: string | null } | null | undefined,
-    session?: UserSession | null
-  ): boolean {
-    const partnerMeta = this.getLegacyPartnerMeta(session);
-    if (!partnerMeta || !convOrRoom) return false;
-    return (
-      convOrRoom.talk2tmIdA === partnerMeta.partnerTalk2tmId ||
-      convOrRoom.talk2tmIdB === partnerMeta.partnerTalk2tmId
-    );
-  }
-
-  private async ensureAndSurfaceLegacyPairConversation(session: UserSession): Promise<void> {
-    const partnerMeta = this.getLegacyPartnerMeta(session);
-    if (!partnerMeta || !session.talk2tmId) return;
-    const conv = await getOrCreateLegacyPairConversation(
-      {
-        uid: session.userId,
-        talk2tmId: session.talk2tmId,
-        displayName: session.displayName,
-      },
-      partnerMeta.partnerTalk2tmId
-    );
-    if (!conv || this.currentSession?.userId !== session.userId) return;
-    await saveLocalConversation(conv).catch(() => {});
-    if (!this.hubConversations.some((c) => c.conversationId === conv.conversationId)) {
-      this.hubConversations = [conv, ...this.hubConversations];
-      if (this.ui.isConnectViewActive()) {
-        this.renderConnectHubData();
-      }
-    }
-  }
-
   private renderConnectHubData(): void {
     const myUid = getCurrentAuthUser()?.uid || this.currentSession?.userId || '';
     const unmatchedIds = getUnmatchedConversationIds(this.hubDatingMatches);
@@ -3461,29 +3132,6 @@ export class Talk2TMApp {
       const partnerUid = this.getConversationPartnerUid(c, myUid);
       return !this.isPeerBlocked(myUid, partnerUid);
     });
-
-    const partnerMeta = this.getLegacyPartnerMeta(this.currentSession);
-    if (partnerMeta && this.currentSession?.talk2tmId) {
-      const hasCanonicalPair = filteredConvs.some(
-        (c) =>
-          c.conversationId !== ACCESS_CONFIG.DEFAULT_ROOM &&
-          (c.talk2tmIdA === partnerMeta.partnerTalk2tmId ||
-            c.talk2tmIdB === partnerMeta.partnerTalk2tmId)
-      );
-      if (!hasCanonicalPair && !filteredConvs.some((c) => c.conversationId === ACCESS_CONFIG.DEFAULT_ROOM)) {
-        filteredConvs.push({
-          conversationId: ACCESS_CONFIG.DEFAULT_ROOM,
-          participantA: myUid,
-          participantB: '',
-          talk2tmIdA: this.currentSession.talk2tmId,
-          talk2tmIdB: partnerMeta.partnerTalk2tmId,
-          displayNameA: this.currentSession.displayName,
-          displayNameB: partnerMeta.partnerName,
-          createdAt: '1970-01-01T00:00:00.000Z',
-          updatedAt: '1970-01-01T00:00:00.000Z',
-        });
-      }
-    }
 
     this.ui.updateConnectHubData({
       incoming: this.hubIncomingInvites.filter((inv) => !this.isPeerBlocked(myUid, inv.fromUid)),
@@ -3576,7 +3224,7 @@ export class Talk2TMApp {
         await this.connectToConversation(msg.room);
       },
       onInspect:
-        msg.senderId && !isProtectedLegacyUid(msg.senderId)
+        msg.senderId
           ? () => {
               this.ui.openUniversalProfileSheet({
                 uid: msg.senderId,
@@ -3599,24 +3247,6 @@ export class Talk2TMApp {
       this.maybePresentIncomingInvitePill(firstPending);
     }
     void this.maybeOpenPendingDirectInviteSheet(this.currentSession);
-  }
-
-  private maybePresentRegistrationPill(session: UserSession): void {
-    const key = `reg:${session.userId}`;
-    if (this.notifiedLivePillKeys.has(key)) return;
-    this.notifiedLivePillKeys.add(key);
-    const isTruman = session.legacyOrigin === 'Truman';
-    this.ui.showLiveNotificationPill({
-      key,
-      kind: 'jit',
-      title: t('reg.pillTitle'),
-      subtitle: isTruman ? t('reg.pillSubtitleTruman') : t('reg.pillSubtitleMaezinha'),
-      actionLabel: t('reg.pillAction'),
-      durationMs: 14_000,
-      onAction: () => {
-        this.ui.showCompleteRegistrationModal(session);
-      },
-    });
   }
 
   private maybePromptJitNotifications(): void {
@@ -3768,7 +3398,7 @@ export class Talk2TMApp {
     }
     if (isAuthValidAndNonAnonymous()) {
       void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
-      if (hubSession.talk2tmId && !isProtectedLegacyUid(effectiveUid)) {
+      if (hubSession.talk2tmId) {
         void ensureInitialPublicDirectorySync({
           uid: effectiveUid,
           talk2tmId: hubSession.talk2tmId,
@@ -3803,7 +3433,7 @@ export class Talk2TMApp {
   private refreshDirectProfileLinkState(uid: string, privacy: UserPrivacySettings): void {
     if (!this.ui) return;
     const username = this.currentSession?.username || '';
-    if (!username || privacy.visibility === 'private' || isProtectedLegacyUid(uid)) {
+    if (!username || privacy.visibility === 'private') {
       this.ui.updateDirectProfileLink(null);
       return;
     }
@@ -4251,7 +3881,6 @@ export class Talk2TMApp {
       !session ||
       !session.userId ||
       !session.talk2tmId ||
-      isProtectedLegacyUid(session.userId) ||
       !session.emailVerified
     ) {
       return;
@@ -4854,86 +4483,6 @@ export class Talk2TMApp {
     const effectiveUid = this.currentSession.userId;
     this.currentSession.userId = effectiveUid;
 
-    if (conversationId === ACCESS_CONFIG.DEFAULT_ROOM) {
-      this.currentSession.conversationId = undefined;
-      this.currentSession.roomId = ACCESS_CONFIG.DEFAULT_ROOM;
-      if (!this.isEphemeralSession) {
-        saveSession(this.currentSession);
-        this.persistMonitorContext(this.currentSession);
-      }
-      this.stopBackgroundMonitor();
-
-      if (!isAuthValidAndNonAnonymous()) {
-        await waitForAuthCompletion(3000);
-      }
-
-      if (this.currentSession?.talk2tmId && isAuthValidAndNonAnonymous()) {
-        this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
-      }
-      const partnerMeta = this.getLegacyPartnerMeta(this.currentSession);
-      const nowIso = new Date().toISOString();
-      const localLegacyRoom: Room =
-        (await getLocalRoom(ACCESS_CONFIG.DEFAULT_ROOM).catch(() => null)) || {
-          roomId: ACCESS_CONFIG.DEFAULT_ROOM,
-          participantA: effectiveUid,
-          participantB: '',
-          participantAName: this.currentSession.displayName,
-          participantBName: partnerMeta?.partnerName || 'Contato',
-          createdAt: nowIso,
-          lastActivity: nowIso,
-          lastRead: {},
-        };
-      this.currentRoom = localLegacyRoom;
-      this.ui.showChatView(this.currentSession, localLegacyRoom);
-      this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
-      this.startSessionTimeout();
-      this.resetInactivityTimer();
-      this.startActiveChatSyncLoop();
-
-      let latestLegacyIso: string | null = null;
-      try {
-        await loadHiddenMessagesFromDB(ACCESS_CONFIG.DEFAULT_ROOM);
-        const localHistory = await getLocalMessages(ACCESS_CONFIG.DEFAULT_ROOM, CONFIG.HISTORY_LIMIT);
-        const normalized = normalizeAndDeduplicateMessages(localHistory, effectiveUid, (id) =>
-          isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, id)
-        );
-        this.ui.clearMessages();
-        for (const msg of normalized) {
-          this.ui.appendOrUpdateMessage(msg, this.isOwnMessage(msg, this.currentSession));
-          if (!latestLegacyIso || msg.createdAt > latestLegacyIso) {
-            latestLegacyIso = msg.createdAt;
-          }
-        }
-        if (normalized.length >= CONFIG.HISTORY_LIMIT) {
-          this.ui.setHasOlderMessages(true);
-        }
-      } catch (err) {
-        console.warn('Erro ao carregar mensagens locais do canal legado:', err);
-      }
-
-      if (isAuthValidAndNonAnonymous()) {
-        const joinResult = await joinFirestoreRoom(
-          ACCESS_CONFIG.DEFAULT_ROOM,
-          effectiveUid,
-          this.currentSession.displayName
-        ).catch(() => null);
-        if (joinResult?.success && joinResult.room && this.currentSession) {
-          this.currentRoom = joinResult.room;
-          await saveLocalRoom(joinResult.room).catch(() => {});
-          this.ui.updateRoomInfo(joinResult.room, this.currentSession);
-          this.ui.updateReadReceipts(joinResult.room, this.currentSession);
-        }
-      }
-      this.setupRealtimeListeners(ACCESS_CONFIG.DEFAULT_ROOM);
-      await this.refreshLatestChannelFromServer(ACCESS_CONFIG.DEFAULT_ROOM, false, effectiveUid);
-      if (this.ui.isChatActive() && document.visibilityState === 'visible') {
-        await this.markChatAsRead(true, latestLegacyIso || undefined);
-      }
-      await this.syncPendingOutbox();
-      this.setConnectionState(navigator.onLine ? 'online' : 'offline');
-      return;
-    }
-
     this.currentSession.conversationId = conversationId;
     this.currentSession.roomId = conversationId;
     if (!this.isEphemeralSession) {
@@ -4999,22 +4548,13 @@ export class Talk2TMApp {
     this.resetInactivityTimer();
     this.startActiveChatSyncLoop();
 
-    const includeLegacyHistory = this.isLegacyPairConversation(resolvedConv, this.currentSession);
-
-    // Carrega mensagens locais do IndexedDB para a conversa respeitando tombstones (incluindo histórico legado para o par Truman <-> Mãezinha)
+    // Carrega mensagens locais do IndexedDB para a conversa respeitando tombstones
     let latestLocalIso: string | null = null;
     try {
       await loadHiddenMessagesFromDB(conversationId);
       const localHistory = await getLocalMessages(conversationId, CONFIG.HISTORY_LIMIT);
-      let combinedHistory = localHistory;
-      if (includeLegacyHistory) {
-        await loadHiddenMessagesFromDB(ACCESS_CONFIG.DEFAULT_ROOM).catch(() => {});
-        const legacyLocal = await getLocalMessages(ACCESS_CONFIG.DEFAULT_ROOM, CONFIG.HISTORY_LIMIT).catch(() => []);
-        combinedHistory = [...legacyLocal, ...localHistory];
-      }
-      const normalized = normalizeAndDeduplicateMessages(combinedHistory, effectiveUid, (id) =>
-        isMessageHiddenLocally(conversationId, id) ||
-        (includeLegacyHistory && isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, id))
+      const normalized = normalizeAndDeduplicateMessages(localHistory, effectiveUid, (id) =>
+        isMessageHiddenLocally(conversationId, id)
       );
       this.ui.clearMessages();
       for (const msg of normalized) {
@@ -5031,7 +4571,7 @@ export class Talk2TMApp {
       console.warn('Erro ao carregar mensagens locais da conversa:', err);
     }
 
-    if (this.currentSession?.talk2tmId && !isProtectedLegacyUid(effectiveUid)) {
+    if (this.currentSession?.talk2tmId) {
       void this.mediaCoordinator
         .listChatMedia(effectiveUid, conversationId)
         .then((items) => {
@@ -5051,33 +4591,6 @@ export class Talk2TMApp {
 
     // Configura listeners em tempo real para conversations/{conversationId} e sincroniza do servidor
     this.setupRealtimeListeners(conversationId);
-    if (includeLegacyHistory && navigator.onLine && isAuthValidAndNonAnonymous()) {
-      void fetchLatestMessagesFromServer(ACCESS_CONFIG.DEFAULT_ROOM, false, effectiveUid)
-        .then(async (legacyRemote) => {
-          if (!this.currentSession || this.currentSession.conversationId !== conversationId) return;
-          for (const msg of legacyRemote) {
-            if (msg.deletedFor && Array.isArray(msg.deletedFor) && msg.deletedFor.includes(effectiveUid)) {
-              hideMessagesLocally(ACCESS_CONFIG.DEFAULT_ROOM, [msg.messageId]);
-              continue;
-            }
-            if (
-              isMessageHiddenLocally(conversationId, msg.messageId) ||
-              isMessageHiddenLocally(ACCESS_CONFIG.DEFAULT_ROOM, msg.messageId)
-            ) {
-              continue;
-            }
-            await saveLocalMessage(msg).catch(() => {});
-            const resolvedMsg = this.resolveConversationSenderName(msg, convRoom);
-            if (this.ui.isChatActive()) {
-              this.ui.appendOrUpdateMessage(
-                resolvedMsg,
-                this.isOwnMessage(resolvedMsg, this.currentSession)
-              );
-            }
-          }
-        })
-        .catch(() => {});
-    }
     await this.refreshLatestChannelFromServer(conversationId, true, effectiveUid);
     if (this.ui.isChatActive() && document.visibilityState === 'visible') {
       await this.markChatAsRead(true);

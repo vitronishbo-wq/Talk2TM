@@ -1,12 +1,17 @@
-name: Reset Seletivo de Contas (Preserva Truman x Maezinha)
+name: Reset Seletivo de Contas (Auth + Firestore)
 
 on:
   workflow_dispatch:
     inputs:
       confirmacao:
-        description: 'Digite RESETAR_CONTAS para confirmar a limpeza de todas as contas novas (mantém Truman x Mãezinha)'
+        description: 'Digite RESETAR_CONTAS para confirmar a limpeza de contas no ambiente alvo'
         required: true
         type: string
+      preserved_emails:
+        description: 'Opcional: e-mails a preservar no Auth (separados por vírgula)'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: firebase-production-reset
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   reset_accounts:
-    name: Limpar Contas Novas (Auth + Firestore)
+    name: Limpar Contas (Auth + Firestore)
     runs-on: ubuntu-latest
     if: ${{ github.repository != '' }}
 
@@ -34,9 +39,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Reset Firebase Auth (Preserva truman@ e maezinha@) e Coleções de Contas Novas no Firestore
+      - name: Reset Firebase Auth e Coleções no Firestore
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          RESET_PRESERVED_EMAILS: ${{ github.event.inputs.preserved_emails }}
         run: |
           if [ -z "$FIREBASE_SA_JSON" ]; then
             echo "::error::Secret FIREBASE_SERVICE_ACCOUNT não configurado em Settings > Secrets and variables > Actions."
@@ -48,10 +54,10 @@ jobs:
           chmod 600 "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
 
-          echo "=== 1/2: Limpando utilizadores extras no Firebase Auth ==="
+          echo "=== 1/2: Limpando utilizadores no Firebase Auth ==="
           node scripts/reset-accounts.mjs --confirm-reset
 
-          echo "=== 2/2: Limpando coleções de expansão no Firestore (preserva rooms e messages de truman-maezinha) ==="
+          echo "=== 2/2: Limpando coleções no Firestore ==="
           for col in users userProfiles phoneLookup conversationInvites conversations; do
             echo "Limpando coleção: $col"
             npx -y firebase-tools@latest firestore:delete "$col" \
@@ -59,4 +65,4 @@ jobs:
               --force \
               --project gen-lang-client-0618196986
           done
-          echo "✔ Reset seletivo concluído com sucesso. Truman (852456) e Mãezinha (135790) preservados."
+          echo "✔ Reset seletivo concluído com sucesso."

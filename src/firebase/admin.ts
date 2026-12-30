@@ -3,8 +3,7 @@
  *
  * Isolamento estrito de sessão:
  * - Usa uma instância secundária nomeada ('talk2tm-admin') com inMemoryPersistence.
- * - Nunca toca no Firebase Auth padrão, IndexedDB local ou MonitorContext de utilizadores comuns
- *   (nem de Truman / Mãezinha).
+ * - Nunca toca no Firebase Auth padrão, IndexedDB local ou MonitorContext de utilizadores comuns.
  * - Consulta apenas metadados de contas (paginado, 20 por página) e nunca lê conversas, mensagens ou convites.
  */
 
@@ -62,7 +61,6 @@ import { computeGrowthMetricsSummary } from '../growth';
 
 const ADMIN_APP_NAME = 'talk2tm-admin';
 const DEFAULT_PLAN_NAME = 'Base Orgânico';
-const PROTECTED_LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 
 export const ADMIN_PAGE_SIZE = 20;
 
@@ -352,7 +350,7 @@ export async function fetchAdminUsersPage(params: {
   const rawDocs = snap.docs;
   const profiles = rawDocs
     .map((d) => d.data() as UserProfile)
-    .filter((p) => p && p.uid && p.talk2tmId && !PROTECTED_LEGACY_UIDS.has(p.uid));
+    .filter((p) => p && p.uid && p.talk2tmId);
 
   const rows = await Promise.all(profiles.map((p) => hydrateProfileRow(db, p)));
   const lastCursor = rawDocs.length > 0 ? rawDocs[rawDocs.length - 1] : null;
@@ -385,9 +383,6 @@ export async function lookupAdminUserByPhone(rawPhone: string): Promise<AdminUse
   }
 
   const entry = lookupSnap.data() as PhoneDirectoryEntry;
-  if (PROTECTED_LEGACY_UIDS.has(entry.uid)) {
-    return null;
-  }
 
   const profileSnap = await getDoc(doc(db, 'userProfiles', entry.talk2tmId));
   if (!profileSnap.exists()) {
@@ -409,9 +404,6 @@ export async function setAdminUserActiveState(params: {
   const { auth, db } = await ensureIsolatedAdminClient();
   if (!auth.currentUser) {
     throw new Error('Sessão administrativa não autenticada.');
-  }
-  if (PROTECTED_LEGACY_UIDS.has(params.uid)) {
-    throw new Error('Contas protegidas do sistema não podem ser desactivadas.');
   }
 
   const [publicDirSnap, datingSnap] = await Promise.all([
@@ -528,9 +520,6 @@ export async function suspendReportedAccountAndResolve(params: {
   if (!auth.currentUser) {
     throw new Error('Sessão administrativa não autenticada.');
   }
-  if (PROTECTED_LEGACY_UIDS.has(params.targetUid)) {
-    throw new Error('Contas protegidas do sistema não podem ser suspensas.');
-  }
 
   const [userSnap, datingSnap, publicDirSnap] = await Promise.all([
     getDoc(doc(db, 'users', params.targetUid)),
@@ -629,7 +618,6 @@ export async function fetchAdminDatingPhotosPage(params: {
       if (
         (rep.sourceType === 'dating_profile' || rep.sourceType === 'dating_match') &&
         rep.targetUid &&
-        !PROTECTED_LEGACY_UIDS.has(rep.targetUid) &&
         !byTarget.has(rep.targetUid)
       ) {
         byTarget.set(rep.targetUid, {
@@ -669,7 +657,7 @@ export async function fetchAdminDatingPhotosPage(params: {
   const rawDocs = snap.docs;
   const rows = rawDocs
     .map((d) => d.data() as DatingProfile)
-    .filter((p) => p && p.uid && !PROTECTED_LEGACY_UIDS.has(p.uid))
+    .filter((p) => p && p.uid)
     .map((p) => mapDatingProfileToPhotoQueueItem(p));
 
   const lastCursor = rawDocs.length > 0 ? rawDocs[rawDocs.length - 1] : null;
@@ -693,7 +681,7 @@ export async function moderateAdminDatingPhoto(params: {
   if (!auth.currentUser) {
     throw new Error('Sessão administrativa não autenticada.');
   }
-  if (!params.targetUid || PROTECTED_LEGACY_UIDS.has(params.targetUid)) {
+  if (!params.targetUid) {
     throw new Error('Perfil inválido para moderação de fotografia.');
   }
 

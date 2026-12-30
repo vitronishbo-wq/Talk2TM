@@ -33,13 +33,7 @@ import {
 export const PUBLIC_NOTE_MAX_LENGTH = 100;
 export const EXPLORABLE_PROFILE_CACHE_TTL_MS = 120_000;
 const PRIVACY_STORAGE_PREFIX = 'talk2tm_privacy_v1_';
-const LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
-
 const memoryPrivacyCache = new Map<string, UserPrivacySettings>();
-
-function isLegacyUid(uid?: string | null): boolean {
-  return Boolean(uid && LEGACY_UIDS.has(uid));
-}
 
 export function sanitizePublicNote(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
@@ -53,16 +47,6 @@ export function sanitizePublicNote(raw?: string | null): string {
 
 export function getDefaultUserPrivacy(uid: string): UserPrivacySettings {
   const now = new Date().toISOString();
-  if (isLegacyUid(uid)) {
-    return {
-      uid,
-      visibility: 'private',
-      showUsername: false,
-      showPhoto: false,
-      publicNote: '',
-      updatedAt: now,
-    };
-  }
   return {
     uid,
     visibility: 'public',
@@ -88,12 +72,6 @@ export function normalizeUserPrivacySettings(
   raw?: Partial<UserPrivacySettings> | null
 ): UserPrivacySettings {
   const defaults = getDefaultUserPrivacy(uid);
-  if (isLegacyUid(uid)) {
-    return {
-      ...defaults,
-      updatedAt: typeof raw?.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : defaults.updatedAt,
-    };
-  }
   return {
     uid,
     visibility: normalizeVisibilityLevel(raw?.visibility, defaults.visibility),
@@ -116,7 +94,7 @@ export function buildPublicDirectoryEntryPayload(params: {
   privacy: UserPrivacySettings;
   nowIso?: string;
 }): PublicDirectoryEntry | null {
-  if (!params.uid || !params.talk2tmId || isLegacyUid(params.uid)) {
+  if (!params.uid || !params.talk2tmId) {
     return null;
   }
   if (params.privacy.visibility !== 'public') {
@@ -208,9 +186,6 @@ export function clearPrivacyMemoryForTests(): void {
 
 export async function loadUserPrivacySettings(uid: string): Promise<UserPrivacySettings> {
   if (!uid) return getDefaultUserPrivacy('');
-  if (isLegacyUid(uid)) {
-    return saveLocalCachedUserPrivacy(getDefaultUserPrivacy(uid));
-  }
 
   const localCached = loadLocalCachedUserPrivacy(uid);
   await initFirebase();
@@ -293,10 +268,6 @@ export async function saveAndSyncUserPrivacy(params: {
   });
   saveLocalCachedUserPrivacy(cleanPrivacy);
 
-  if (isLegacyUid(params.uid)) {
-    return cleanPrivacy;
-  }
-
   await initFirebase();
   const db = getFirebaseDB();
   if (!db || !isAuthValidAndNonAnonymous() || getCurrentAuthUser()?.uid !== params.uid) {
@@ -359,7 +330,7 @@ export async function ensureInitialPublicDirectorySync(params: {
   displayName: string;
   username?: string;
 }): Promise<UserPrivacySettings> {
-  if (!params.uid || !params.talk2tmId || isLegacyUid(params.uid)) {
+  if (!params.uid || !params.talk2tmId) {
     return getDefaultUserPrivacy(params.uid);
   }
 
@@ -432,7 +403,7 @@ export async function syncPublicDirectoryPhotoIfEnabled(params: {
   photoUrl: string | null;
   photoStatus?: DatingPhotoStatus | null;
 }): Promise<void> {
-  if (!params.uid || !params.talk2tmId || isLegacyUid(params.uid)) return;
+  if (!params.uid || !params.talk2tmId) return;
   try {
     const currentPrivacy = await loadUserPrivacySettings(params.uid);
     if (currentPrivacy.visibility !== 'public' || !currentPrivacy.showPhoto) {
@@ -463,7 +434,6 @@ export function filterDirectoryEntriesForViewer(
   for (const entry of entries) {
     if (!entry || !entry.uid || !entry.talk2tmId || !entry.displayName) continue;
     if (entry.uid === viewerUid) continue;
-    if (isLegacyUid(entry.uid)) continue;
     if (isConfirmedNonHumanAccount(entry as unknown as Partial<DatingProfile> & Record<string, unknown>)) {
       continue;
     }
@@ -640,7 +610,7 @@ export async function fetchExplorableProfileDetails(
   uid: string,
   opts?: { force?: boolean }
 ): Promise<Partial<ExplorableProfileTarget> | null> {
-  if (!uid || isLegacyUid(uid)) return null;
+  if (!uid) return null;
 
   const cached = memoryExplorableCache.get(uid);
   if (
@@ -748,7 +718,7 @@ export async function resolveUsernameToProfileTarget(
     ]);
     if (!dirSnap || !dirSnap.exists()) return null;
     const dir = dirSnap.data() as UsernameDirectoryEntry;
-    if (!dir.uid || dir.visibility === 'private' || isLegacyUid(dir.uid)) {
+    if (!dir.uid || dir.visibility === 'private') {
       return null;
     }
 

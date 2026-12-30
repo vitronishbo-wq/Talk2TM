@@ -7,18 +7,13 @@ import * as path from 'path';
 import { runMediaEnginePhase1Tests } from './media-engine.test';
 import {
   CONFIG,
-  ACCESS_CONFIG,
-  getUserByPin,
   DEFAULT_SETTINGS,
-  USER_AUTH_CREDENTIALS,
-  getCredentialsByUser,
   loadSettings,
   saveSettings,
   normalizeAppearanceMode,
   normalizeThemeMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
-  getLegacyOriginForEmail,
 } from '../src/config';
 import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../src/utils/color';
 import { getTalk2TMIconSvg, resolveLocalProfileIdentifier, Talk2TMLockScreen } from '../src/ui/lockscreen';
@@ -32,13 +27,12 @@ import {
   formatDateSeparatorLabel,
   formatFullDateTime,
 } from '../src/utils/sanitize';
-import { verifyPassword, PASSWORDS, filterOutboxMessagesForAuthUser, Talk2TMApp } from '../src/app';
+import { filterOutboxMessagesForAuthUser, Talk2TMApp } from '../src/app';
 import { Room } from '../src/types';
 import { testRealtimeSyncAtoB } from '../src/firebase/diagnostic';
 import {
   ensureFirebaseAuth,
   getFirebaseAuth,
-  silentAuthenticateWithEmail,
   restoreAuthSession,
   isAuthValidAndNonAnonymous,
   getPartnerLastRead,
@@ -140,7 +134,6 @@ import {
   unsealLoginDirectoryEmail,
   sealPhoneForVault,
   unsealPhoneFromVault,
-  isMigratedAccountIncomplete,
   getLocalOnboardingProgress,
   saveLocalOnboardingProgress,
   clearLocalOnboardingProgress,
@@ -482,33 +475,20 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(!thirdAttempt.success, 'Rejeita terceiro participante');
   });
 
-  // 7. Determinação de Usuário por Senha Única
-  check('Determinação automática de conta pela senha', () => {
-    assert(getUserByPin('852456') === 'Truman', 'Senha 852456 deve entrar como Truman');
-    assert(getUserByPin('135790') === 'Mãezinha', 'Senha 135790 deve entrar como Mãezinha');
-    assert(getUserByPin('000000') === null, 'Senha desconhecida deve retornar null');
-    assert(ACCESS_CONFIG.USERS.length === 2, 'Exatamente dois usuários no sistema');
+  // 7. Configurações padrão de sessão e inatividade
+  check('Configurações padrão de sessão e inatividade', () => {
     assert(DEFAULT_SETTINGS.inactivityLockSeconds === 300, 'Inatividade padrão de 5 minutos (300 segundos)');
     assert(DEFAULT_SETTINGS.sessionTimeoutMinutes === 5, 'Tempo de sessão padrão de 5 minutos');
   });
 
-  // 8. Verificação de Senha em app.ts ('852456' -> Truman, '135790' -> Mãezinha)
-  check('app.ts: verificação de senha com campo único', () => {
-    const trumanAuth = verifyPassword(PASSWORDS.TRUMAN);
-    assert(trumanAuth.valid === true, 'Senha Truman deve ser válida');
-    assert(trumanAuth.user === 'Truman', 'Usuário autenticado deve ser Truman');
-    assert(trumanAuth.userId === 'usr_truman', 'ID deve ser usr_truman');
-
-    const maezinhaAuth = verifyPassword(PASSWORDS.MAEZINHA);
-    assert(maezinhaAuth.valid === true, 'Senha Mãezinha deve ser válida');
-    assert(maezinhaAuth.user === 'Mãezinha', 'Usuário autenticado deve ser Mãezinha');
-    assert(maezinhaAuth.userId === 'usr_maezinha', 'ID deve ser usr_maezinha');
-
-    const invalidAuth = verifyPassword('999999');
-    assert(invalidAuth.valid === false, 'Senha incorreta deve ser rejeitada');
-
-    const emptyAuth = verifyPassword('   ');
-    assert(emptyAuth.valid === false, 'Senha em branco deve ser rejeitada');
+  // 8. Expurgo de verificação legada de senha fixa em app.ts (SEC-001-F06)
+  check('app.ts: credenciais e fluxos de login legados removidos', () => {
+    const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/config.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    assert(!cfgSrc.includes('USER_AUTH_CREDENTIALS'), 'USER_AUTH_CREDENTIALS deve estar ausente em src/config.ts');
+    assert(!cfgSrc.includes('LEGACY_MIGRATION_CONFIG'), 'LEGACY_MIGRATION_CONFIG deve estar ausente em src/config.ts');
+    assert(!appSrc.includes('verifyPassword'), 'verifyPassword deve estar ausente em src/app.ts');
+    assert(typeof filterOutboxMessagesForAuthUser === 'function', 'filterOutboxMessagesForAuthUser permanece exportada');
   });
 
   // 9. Diagnóstico de Sincronização A <-> B
@@ -516,30 +496,20 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(typeof testRealtimeSyncAtoB === 'function', 'testRealtimeSyncAtoB deve ser uma função exportada');
   });
 
-  // 10. Autenticação Anônima do Firebase
+  // 10. Autenticação do Firebase
   check('Firebase Auth: assinatura e contrato de ensureFirebaseAuth e getFirebaseAuth', () => {
     assert(typeof ensureFirebaseAuth === 'function', 'ensureFirebaseAuth deve ser uma função exportada');
     assert(typeof getFirebaseAuth === 'function', 'getFirebaseAuth deve ser uma função exportada');
   });
 
-  // 11. Credenciais Pré-Provisionadas mapeadas aos PINs
-  check('Auth: Mapeamento seguro de credenciais por usuário', () => {
-    const trumanCred = getCredentialsByUser('Truman');
-    assert(trumanCred !== undefined, 'Credencial de Truman deve existir');
-    assert(trumanCred.email === 'truman@talk2tm.internal', 'Email de Truman mapeado');
-    assert(trumanCred.pass.length > 8, 'Senha forte pré-provisionada');
-    assert(trumanCred.fallbackUid === 'uid_truman_852456', 'UID determinístico para Truman');
-
-    const maezinhaCred = getCredentialsByUser('Mãezinha');
-    assert(maezinhaCred !== undefined, 'Credencial de Mãezinha deve existir');
-    assert(maezinhaCred.email === 'maezinha@talk2tm.internal', 'Email de Mãezinha mapeado');
-    assert(maezinhaCred.pass.length > 8, 'Senha forte pré-provisionada');
-    assert(maezinhaCred.fallbackUid === 'uid_maezinha_135790', 'UID determinístico para Mãezinha');
+  // 11. Ausência de credenciais pré-provisionadas no cliente (SEC-001-F06)
+  check('Auth: Ausência de credenciais estáticas no bundle cliente', () => {
+    const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
+    assert(!fsSrc.includes('silentAuthenticateWithEmail'), 'silentAuthenticateWithEmail deve estar removido');
   });
 
-  // 12. Funções de Autenticação Transparente e Restauração de Sessão
-  check('Auth: Assinatura das funções de autenticação transparente e guarda de outbox', () => {
-    assert(typeof silentAuthenticateWithEmail === 'function', 'silentAuthenticateWithEmail deve ser uma função exportada');
+  // 12. Funções de Restauração de Sessão
+  check('Auth: Assinatura das funções de restauração de sessão e guarda de outbox', () => {
     assert(typeof restoreAuthSession === 'function', 'restoreAuthSession deve ser uma função exportada');
     assert(typeof isAuthValidAndNonAnonymous === 'function', 'isAuthValidAndNonAnonymous deve ser uma função exportada');
     // Em ambiente de teste sem login ativo, isAuthValidAndNonAnonymous deve retornar falso
@@ -922,8 +892,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     // Funções de captura devem ser no-op seguras sem DSN
     let erroCaptura = false;
     try {
-      captureException(new Error('Erro de teste com PIN 852456'), { context: 'unit_test' });
-      captureMessage('Mensagem com senha 135790 para auditoria', 'info');
+      captureException(new Error('Erro de teste com pin=000000'), { context: 'unit_test' });
+      captureMessage('Mensagem com senha=exemplo para auditoria', 'info');
     } catch {
       erroCaptura = true;
     }
@@ -1379,7 +1349,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     assert(convAB === convBA, 'Conversa bilateral deve gerar mesmo ID canônico independente da ordem (A,B vs B,A)');
     assert(convAB === `conv_${uidA}_${uidB}`, 'ID canônico deve ordenar lexicograficamente participantA < participantB');
-    assert(convAB !== ACCESS_CONFIG.DEFAULT_ROOM, 'Conversa bilateral nunca colide com truman-maezinha');
+    assert(convAB !== 'truman-maezinha', 'Conversa bilateral nunca colide com truman-maezinha');
 
     const inviteId = convAB;
     assert(/^conv_[a-zA-Z0-9_-]+_[a-zA-Z0-9_-]+$/.test(inviteId), 'Convite deve seguir formato determinístico canônico por par de UIDs');
@@ -1494,8 +1464,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     );
   });
 
-  // 51. Requisito 5: Utilizador não consegue falsificar o remetente de mensagens
-  check('AuthZ 5: senderId deve corresponder ao request.auth.uid e deletedFor respeita eliminação individual', () => {
+  // 51. Requisito 5: /messages de topo fechado e mensagens bilaterais exigem senderId == request.auth.uid
+  check('AuthZ 5: /messages de topo encerrado, senderId bilateral corresponde ao request.auth.uid e deletedFor respeita eliminação individual', () => {
     const legacyMsgSection = firestoreRules.slice(
       firestoreRules.indexOf('match /messages/{messageId}'),
       firestoreRules.indexOf('// EXPANSION V1:')
@@ -1506,8 +1476,9 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     );
 
     assert(
-      legacyMsgSection.includes('request.resource.data.senderId == request.auth.uid'),
-      'Mensagens legadas em /messages devem exigir senderId == request.auth.uid'
+      legacyMsgSection.includes('allow read, write: if false;') &&
+      !legacyMsgSection.includes('isAuthenticated()'),
+      '/messages de topo legado deve permanecer fechado (allow read, write: if false;)'
     );
     assert(
       bilateralMsgSection.includes('request.resource.data.senderId == request.auth.uid'),
@@ -1522,25 +1493,17 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     );
   });
 
-  // 52. Requisito 6: Truman e Mãezinha continuam a comunicar normalmente
-  check('AuthZ 6: Truman (852456) e Mãezinha (135790) mantêm acesso normal isolado a truman-maezinha', () => {
-    const resT = verifyPassword(PASSWORDS.TRUMAN);
-    const resM = verifyPassword(PASSWORDS.MAEZINHA);
-    assert(resT.valid === true && resT.user === 'Truman' && getUserByPin(PASSWORDS.TRUMAN) === 'Truman', 'PIN de Truman intacto');
-    assert(resM.valid === true && resM.user === 'Mãezinha' && getUserByPin(PASSWORDS.MAEZINHA) === 'Mãezinha', 'PIN de Mãezinha intacto');
-    assert(USER_AUTH_CREDENTIALS.Truman.email === 'truman@talk2tm.internal', 'E-mail interno de Truman preservado');
-    assert(USER_AUTH_CREDENTIALS['Mãezinha'].email === 'maezinha@talk2tm.internal', 'E-mail interno de Mãezinha preservado');
-    assert(ACCESS_CONFIG.DEFAULT_ROOM === 'truman-maezinha', 'Sala padrão do par preservada');
-
+  // 52. Requisito 6: /rooms de topo permanece encerrada em firestore.rules
+  check('AuthZ 6: /rooms de topo permanece encerrada em firestore.rules (allow read, write: if false)', () => {
     const roomsSection = firestoreRules.slice(
       firestoreRules.indexOf('match /rooms/{roomId}'),
       firestoreRules.indexOf('match /messages/{messageId}')
     );
     assert(
-      roomsSection.includes("roomId == 'truman-maezinha'") &&
-      roomsSection.includes('isLegacyPairEmail()') &&
-      !roomsSection.includes('allow read, create, update: if isAuthenticated()'),
-      '/rooms deve manter acesso para truman@talk2tm.internal e maezinha@talk2tm.internal sem ficar aberta a qualquer conta'
+      roomsSection.includes('allow read, write: if false;') &&
+      !roomsSection.includes('isAuthenticated()') &&
+      !roomsSection.includes('allow read, create, update:'),
+      '/rooms de topo deve permanecer fechada a qualquer conta'
     );
   });
 
@@ -1591,9 +1554,9 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       usersSection.includes('allow list: if false;') &&
       usersSection.includes('allow create: if isUser(uid)') &&
       usersSection.includes("request.resource.data.accountStatus == 'deleting'") &&
-      usersSection.includes('!isProtectedLegacyUid(uid)') &&
+      !usersSection.includes('isProtectedLegacyUid') &&
       usersSection.includes('isValidTalk2tmId(request.resource.data.talk2tmId)'),
-      'users/{uid} deve permitir leitura get apenas ao próprio UID ou Admin explícito, bloquear list e restringir update ao fluxo de eliminação protegendo legado'
+      'users/{uid} deve permitir leitura get apenas ao próprio UID ou Admin explícito, bloquear list, restringir update ao fluxo de eliminação e não conter isProtectedLegacyUid'
     );
   });
 
@@ -1746,27 +1709,28 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(res2.cleared === false && res2.shouldSignOutAuth === false, 'Não deve limpar novamente após época v2 gravada');
     assert(storeMap['talk2tm_identities_v2'] !== undefined, 'Nova conta criada após reset deve permanecer intacta');
 
-    // Sessão legada de Truman não sofre signOut na migração
-    const trumanStore: Record<string, string> = {
-      talk2tm_monitor_v1: JSON.stringify({ channelId: 'truman-maezinha', isConversation: false, userId: 'uid_t', displayName: 'Truman' }),
+    // Reset de época aplica-se uniformemente sem exceções por e-mail legado (SEC-001-F06)
+    const uniformStore: Record<string, string> = {
+      talk2tm_monitor_v1: JSON.stringify({ channelId: 'conv_a_b', isConversation: true, userId: 'uid_t', displayName: 'Conta' }),
     };
-    const trumanMock = {
-      getItem: (k: string) => trumanStore[k] ?? null,
-      setItem: (k: string, v: string) => { trumanStore[k] = v; },
-      removeItem: (k: string) => { delete trumanStore[k]; },
-      get length() { return Object.keys(trumanStore).length; },
-      key: (i: number) => Object.keys(trumanStore)[i] ?? null,
+    const uniformMock = {
+      getItem: (k: string) => uniformStore[k] ?? null,
+      setItem: (k: string, v: string) => { uniformStore[k] = v; },
+      removeItem: (k: string) => { delete uniformStore[k]; },
+      get length() { return Object.keys(uniformStore).length; },
+      key: (i: number) => Object.keys(uniformStore)[i] ?? null,
     };
-    const resTruman = applyLocalResetEpochIfNeeded(trumanMock, 'truman@talk2tm.internal');
-    assert(resTruman.cleared === true && resTruman.shouldSignOutAuth === false, 'Truman nunca deve ser desconectado no reset');
-    assert(trumanStore['talk2tm_monitor_v1'] !== undefined, 'MonitorContext de truman-maezinha deve permanecer intacto');
+    const resUniform = applyLocalResetEpochIfNeeded(uniformMock, 'u_other@talk2tm.internal');
+    assert(resUniform.cleared === true && resUniform.shouldSignOutAuth === true, 'Reset de época deve aplicar-se uniformemente sem bypass de e-mail legado');
+    assert(uniformStore['talk2tm_monitor_v1'] === undefined, 'MonitorContext bilateral antigo deve ser limpo no reset');
 
     const resetScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts/reset-accounts.mjs'), 'utf8');
     assert(
-      resetScript.includes("'truman@talk2tm.internal'") &&
-      resetScript.includes("'maezinha@talk2tm.internal'") &&
+      resetScript.includes('RESET_PRESERVED_EMAILS') &&
+      !resetScript.includes("'truman@talk2tm.internal'") &&
+      !resetScript.includes("'maezinha@talk2tm.internal'") &&
       resetScript.includes('--confirm-reset'),
-      'Script de reset na nuvem deve preservar Truman/Mãezinha e exigir --confirm-reset'
+      'Script de reset na nuvem deve usar RESET_PRESERVED_EMAILS sem e-mails legados fixos e exigir --confirm-reset'
     );
   });
 
@@ -1833,13 +1797,13 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(!adminUiSrc.includes('@talk2tm') && !adminFirebaseSrc.includes('password123') && !adminUiSrc.includes('vitronis.hbo'), 'Nenhuma credencial administrativa pode existir no JS');
   });
 
-  // 62. Auditoria Estática de firestore.rules: isAdmin() por e-mail verificado, isCallerActive() e isolamento
-  check('Firestore Rules Audit: autorização Admin por e-mail master verificado, suspensão real e proteção do legado', () => {
+  // 62. Auditoria Estática de firestore.rules: isAdmin() por e-mail verificado, isCallerActive(), zero helpers legados e isolamento
+  check('Firestore Rules Audit: autorização Admin por e-mail master verificado, suspensão real e expurgo legado completo', () => {
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert(rulesSrc.includes('function isAdmin()'), 'firestore.rules deve definir isAdmin()');
     const adminFnBlock = rulesSrc.slice(
       rulesSrc.indexOf('function isAdmin()'),
-      rulesSrc.indexOf('function isProtectedLegacyUid(uid)')
+      rulesSrc.indexOf('function isValidIndividualDelete(existingData, newData)')
     );
     assert(
       adminFnBlock.includes('request.auth != null') &&
@@ -1848,7 +1812,14 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'isAdmin() deve autorizar apenas e-mail master vitronis.hbo@gmail.com com email_verified == true'
     );
     assert(rulesSrc.includes('function isCallerActive()'), 'firestore.rules deve definir isCallerActive()');
-    assert(rulesSrc.includes('function isProtectedLegacyUid(uid)'), 'firestore.rules deve proteger UIDs legados Truman/Mãezinha');
+    assert(
+      !rulesSrc.includes('isProtectedLegacyUid') &&
+      !rulesSrc.includes('isLegacyPairEmail') &&
+      !rulesSrc.includes('legacyDisplayNameForEmail') &&
+      !rulesSrc.includes('canJoinOrRecoverLegacyRoom') &&
+      !rulesSrc.includes('isVerifiedLegacyBridgePair'),
+      'firestore.rules não deve conter helpers de contas ou salas legadas removidas'
+    );
     assert(rulesSrc.includes('allow list: if isAdmin();'), 'Apenas Admin pode listar userProfiles');
 
     const invitesBlock = rulesSrc.slice(
@@ -1863,6 +1834,60 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     );
     assert(!convBlock.includes('isAdmin()'), 'conversations e messages nunca podem ser lidos pelo Admin');
     assert(convBlock.includes('isCallerActive()'), 'conversations e messages devem exigir isCallerActive()');
+  });
+
+  // 62b. Regressões de endurecimento SEC-001-F01, SEC-001-F02 e SEC-001-F07 em firestore.rules
+  check('Regressões SEC-001-F01/F02/F07: userBlocks delete só blockerUid, dayKey ligado a request.time e checkIn em janela temporal', () => {
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+    // SEC-001-F01: apenas blockerUid pode remover userBlocks/{blockId}
+    const userBlocksSection = rulesSrc.slice(
+      rulesSrc.indexOf('match /userBlocks/{blockId}'),
+      rulesSrc.indexOf('function isValidReportRateLimitTransitionData(')
+    );
+    const deleteIdx = userBlocksSection.indexOf('allow delete:');
+    assert(deleteIdx >= 0, 'userBlocks deve definir allow delete');
+    const deleteRule = userBlocksSection.slice(deleteIdx);
+    assert(
+      deleteRule.includes('resource.data.blockerUid == request.auth.uid') &&
+      !deleteRule.includes('blockedUid == request.auth.uid'),
+      'SEC-001-F01: allow delete em userBlocks deve permitir exclusivamente blockerUid (nunca blockedUid)'
+    );
+
+    // SEC-001-F02: dayKey vinculado ao relógio do servidor (UTC ±1 dia) em userRateLimits
+    assert(
+      rulesSrc.includes('function formatUtcDayKey(ts)') &&
+      rulesSrc.includes('function isServerDayKey(dayKey)') &&
+      rulesSrc.includes("duration.value(1, 'd')"),
+      'SEC-001-F02: firestore.rules deve definir formatUtcDayKey e isServerDayKey ligados a request.time'
+    );
+    const rateLimitsSection = rulesSrc.slice(
+      rulesSrc.indexOf('match /userRateLimits/{uid}'),
+      rulesSrc.indexOf('match /moderationReports/{reportId}') >= 0 &&
+        rulesSrc.indexOf('match /moderationReports/{reportId}') > rulesSrc.indexOf('match /userRateLimits/{uid}')
+        ? rulesSrc.indexOf('match /moderationReports/{reportId}')
+        : rulesSrc.indexOf('match /userRateLimits/{uid}') + 4500
+    );
+    assert(
+      rateLimitsSection.includes('isServerDayKey(request.resource.data.dayKey)') &&
+      rateLimitsSection.includes('isServerDayKey(request.resource.data.likeDayKey)') &&
+      rateLimitsSection.includes('isServerDayKey(request.resource.data.reportDayKey)') &&
+      rateLimitsSection.includes('isServerDayKey(request.resource.data.inviteDayKey)'),
+      'SEC-001-F02: userRateLimits deve validar dayKey e contadores via isServerDayKey'
+    );
+
+    // SEC-001-F07: auto-verificação de activities.checkIn limitada à janela [scheduledAt - 15m, expiresAt]
+    const checkInFnStart = rulesSrc.indexOf('function isValidActivityCheckInSelfVerify(oldData, newData)');
+    const checkInFnEnd = rulesSrc.indexOf('function isValidActivityInviteParticipantUpdate(');
+    assert(checkInFnStart >= 0 && checkInFnEnd > checkInFnStart, 'Função isValidActivityCheckInSelfVerify deve existir');
+    const checkInFn = rulesSrc.slice(checkInFnStart, checkInFnEnd);
+    assert(
+      checkInFn.includes("request.time >= oldData.scheduledAt - duration.value(15, 'm')") &&
+      checkInFn.includes('request.time <= oldData.expiresAt') &&
+      checkInFn.includes('newData.checkIn.codeHash == oldData.checkIn.codeHash') &&
+      checkInFn.includes('newData.checkIn.verifiedBy.hasAll(oldData.checkIn.verifiedBy)'),
+      'SEC-001-F07: auto-verificação de checkIn deve exigir janela temporal [scheduledAt - 15m, expiresAt], codeHash imutável e verifiedBy append-only'
+    );
   });
 
   // 63. Identidade Visual Talk2TM + Ícone Oficial SVG (< 2 KB) + Entrada Direta e Modo Discreto Local (Nível A)
@@ -1894,10 +1919,10 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       lockSrc.includes('ttm-lock-admin-cam-btn') &&
       !lockSrc.includes('isAdminRouteSequence') &&
       !lockSrc.includes('adminKeyBuffer') &&
-      lockSrc.includes('852456') &&
-      lockSrc.includes('135790') &&
+      !lockSrc.includes('tryLegacyPinUnlock') &&
+      !lockSrc.includes('getUserByPin') &&
       !lockSrc.includes('ttm-pin-keypad'),
-      'Tela padrão Talk2TM deve ser limpa mantendo atalhos legados (852456/135790) e gatilho discreto por ícone de câmara'
+      'Tela padrão Talk2TM deve ser limpa sem atalhos de PIN legados e manter gatilho discreto por ícone de câmara'
     );
 
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
@@ -2126,9 +2151,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     const prevLoc = getCurrentLocale();
     setAppLocaleSync('en');
     assert(getCurrentLocale() === 'en' && getLanguagePreference() === 'en', 'setAppLocaleSync deve ativar idioma sincronamente');
-    assert(verifyPassword('852456').user === 'Truman' && verifyPassword('135790').user === 'Mãezinha', 'PINs legados e nomes próprios nunca são traduzidos');
     assert(normalizePhoneNumber('081 234 5678', 'NA').e164 === '+264812345678', 'Normalização E.164 é invariante ao idioma da UI');
-    assert(sanitizeMessageText('Olá maman, 852456!').text === 'Olá maman, 852456!', 'Conteúdo de mensagens nunca pode ser traduzido ou alterado');
+    assert(sanitizeMessageText('Olá maman, teste!').text === 'Olá maman, teste!', 'Conteúdo de mensagens nunca pode ser traduzido ou alterado');
     setAppLocaleSync(prevLoc);
   });
 
@@ -2351,7 +2375,6 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert(rulesSrc.includes('match /datingLikes/{likeId}') && rulesSrc.includes('resource != null'), 'Regras de datingLikes devem exigir resource != null para zero-oracle');
     assert(rulesSrc.includes('match /datingMatches/{matchId}') && rulesSrc.includes('isDatingMatchUnmatched'), 'Regras devem bloquear escrita em conversas após Unmatch');
-    assert(PASSWORDS.TRUMAN === '852456' && PASSWORDS.MAEZINHA === '135790', 'PINs legados Truman/Mãezinha devem permanecer intactos');
 
     clearDatingMemoryFallbackForTests();
   });
@@ -2928,7 +2951,6 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       const metrics = computeGrowthMetricsSummary({
         nowMs: refNowMs,
         userProfiles: [
-          { uid: 'uid_truman_852456', talk2tmId: 'TM-TRUM-0001', displayName: 'Truman', active: true, createdAt: '2026-01-01T00:00:00.000Z' },
           { uid: 'uid_u1', talk2tmId: 'TM-U111-0001', displayName: 'Ana', active: true, createdAt: '2026-11-01T00:00:00.000Z' },
           { uid: 'uid_u2', talk2tmId: 'TM-U222-0002', displayName: 'Bruno', active: true, createdAt: '2026-11-02T00:00:00.000Z' },
           { uid: 'uid_u3', talk2tmId: 'TM-U333-0003', displayName: 'Carla', active: true, createdAt: '2026-11-03T00:00:00.000Z' },
@@ -2960,7 +2982,6 @@ export function runTalk2TMTests(): { passed: number; total: number } {
           { uid: 'uid_u2', lastActiveAt: '2026-11-24T12:00:00.000Z', lastActiveDay: '2026-11-24', updatedAt: '2026-11-24T12:00:00.000Z' },
           { uid: 'uid_u3', lastActiveAt: '2026-11-10T10:00:00.000Z', lastActiveDay: '2026-11-10', updatedAt: '2026-11-10T10:00:00.000Z' },
           { uid: 'uid_u4', lastActiveAt: '2026-11-26T09:00:00.000Z', lastActiveDay: '2026-11-26', city: 'Benguela', cityKey: 'benguela', countryCode: 'AO', updatedAt: '2026-11-26T09:00:00.000Z' },
-          { uid: 'uid_truman_852456', lastActiveAt: '2026-11-26T10:00:00.000Z', lastActiveDay: '2026-11-26', updatedAt: '2026-11-26T10:00:00.000Z' },
         ],
       });
 
@@ -2985,7 +3006,6 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       const funnelMetrics = computeGrowthMetricsSummary({
         nowMs: refNowMs,
         userProfiles: [
-          { uid: 'uid_truman_852456', talk2tmId: 'TM-TRUM-0001', displayName: 'Truman', active: true, createdAt: '2026-01-01T00:00:00.000Z' },
           { uid: 'uid_u1', talk2tmId: 'TM-U111-0001', displayName: 'Ana', active: true, createdAt: '2026-11-01T00:00:00.000Z' },
           { uid: 'uid_u2', talk2tmId: 'TM-U222-0002', displayName: 'Bruno', active: true, createdAt: '2026-11-02T00:00:00.000Z' },
         ],
@@ -3014,14 +3034,6 @@ export function runTalk2TMTests(): { passed: number; total: number } {
             lastActiveAt: '2026-11-25T16:00:00.000Z',
             lastActiveDay: '2026-11-25',
             funnelOnboardingAt: '2026-11-25T11:00:00.000Z',
-            updatedAt: '2026-11-25T16:00:00.000Z',
-          },
-          {
-            uid: 'uid_truman_852456',
-            lastActiveAt: '2026-11-25T16:00:00.000Z',
-            lastActiveDay: '2026-11-25',
-            funnelOnboardingAt: '2026-11-25T11:00:00.000Z',
-            funnelCheckInAt: '2026-11-25T11:00:00.000Z',
             updatedAt: '2026-11-25T16:00:00.000Z',
           },
         ],
@@ -3320,11 +3332,11 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'datingMatches allow update deve exigir alteração efetiva de seenByA, seenByB e chatStarted (anti-diff vazio)'
     );
 
-    // Garante que Test 24 em tests/firestore.rules.test.ts inclui dayKey obrigatório
+    // Garante que Test 24 em tests/firestore.rules.test.ts inclui dayKey dinâmico obrigatório (SEC-001-F02)
     const rulesTestSrc = fs.readFileSync(path.resolve(process.cwd(), 'tests/firestore.rules.test.ts'), 'utf8');
     const test24Block = rulesTestSrc.slice(rulesTestSrc.indexOf('24. Fase 5:'));
-    const dayKeyMatches = test24Block.match(/dayKey:\s*'2026-11-26'/g) ?? [];
-    assert(dayKeyMatches.length >= 2, 'Test 24 deve incluir dayKey em ambos os documentos userRateLimits');
+    const dayKeyMatches = test24Block.match(/dayKey:\s*f5DayKey/g) ?? [];
+    assert(dayKeyMatches.length >= 2, 'Test 24 deve incluir dayKey dinâmico (f5DayKey) em ambos os documentos userRateLimits');
   });
 
   console.log(`\x1b[32m✔ Talk2TM: ${passed}/${total} testes síncronos executados com 100% de aprovação.\x1b[0m`);
@@ -3388,8 +3400,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(failedWrongPin === true, 'PIN incorreto deve falhar na verificação de autenticidade AES-GCM');
   });
 
-  // 60. Bloqueio de PINs reservados (852456 / 135790), mínimo 6 dígitos (aceita 000000, longos e PIN partilhado entre contas)
-  await checkAsync('PIN Local: validateLocalPin exige >=6 dígitos sem limite, bloqueia legados e permite partilha entre contas', async () => {
+  // 60. Validação de PIN local (>= 6 dígitos numéricos, sem reserva de PINs legados após SEC-001-F06)
+  await checkAsync('PIN Local: validateLocalPin exige >=6 dígitos sem limite, sem PINs reservados legados e permite partilha entre contas', async () => {
     const fakeStore: Record<string, string> = {};
     const mockStorage = {
       getItem: (k: string) => fakeStore[k] ?? null,
@@ -3397,15 +3409,14 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       removeItem: (k: string) => { delete fakeStore[k]; },
     };
 
-    const resTruman = await validateLocalPin('852456', true, undefined, mockStorage);
-    const resMaezinha = await validateLocalPin('135790', true, undefined, mockStorage);
+    const resFormer1 = await validateLocalPin('852456', true, undefined, mockStorage);
+    const resFormer2 = await validateLocalPin('135790', true, undefined, mockStorage);
     const resShort = await validateLocalPin('12345', true, undefined, mockStorage);
     const resAlpha = await validateLocalPin('12345a', true, undefined, mockStorage);
     const resZeros = await validateLocalPin('000000', true, undefined, mockStorage);
     const resSeq = await validateLocalPin('123456', true, undefined, mockStorage);
     const resLong = await validateLocalPin('9876543210123456', true, undefined, mockStorage);
-    assert(resTruman.valid === false, 'PIN 852456 reservado a Truman deve ser bloqueado');
-    assert(resMaezinha.valid === false, 'PIN 135790 reservado à Mãezinha deve ser bloqueado');
+    assert(resFormer1.valid === true && resFormer2.valid === true, 'Antigos códigos de 6 dígitos agora são tratados como PINs comuns após SEC-001-F06');
     assert(resShort.valid === false && resAlpha.valid === false, 'PIN deve exigir pelo menos 6 dígitos numéricos');
     assert(resZeros.valid === true && resSeq.valid === true && resLong.valid === true, 'PINs como 000000, 123456 e >8 dígitos devem ser aceites');
 
@@ -3639,9 +3650,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(fakeStore['talk2tm_hidden_truman-maezinha'] === '["leg_1"]', 'Dados da sala legada truman-maezinha nunca podem ser apagados');
     assert(fakeStore['ttm_last_read_truman-maezinha_Truman'] === '2026-11-25T00:00:00.000Z', 'Leitura legada Truman nunca pode ser apagada');
 
-    // Tentativa directa em UID legado protegido não altera nada
-    removeAccountFromLocalVault('uid_truman_852456', ['truman-maezinha'], mockStorage);
-    assert(fakeStore['talk2tm_hidden_truman-maezinha'] === '["leg_1"]', 'UID legado protegido é imutável no Hard Delete');
+    assert(fakeStore['talk2tm_hidden_truman-maezinha'] === '["leg_1"]', 'Chaves de outra sala permanecem intactas no Hard Delete cirúrgico');
   });
 
   // 65. Hub Comercial: entrada direta na Descoberta, navegação em 4 destinos, cartão retrato e Match com avatares duplos
@@ -4018,12 +4027,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const syncForA = filterOutboxMessagesForAuthUser(queuedMessages, 'uid_off_a', 'offa@exemplo.ao');
     const syncForB = filterOutboxMessagesForAuthUser(queuedMessages, 'uid_off_b', 'offb@exemplo.ao');
     const syncForAnon = filterOutboxMessagesForAuthUser(queuedMessages, null, null);
-    const syncForTruman = filterOutboxMessagesForAuthUser(queuedMessages, 'real_firebase_truman_uid', 'truman@talk2tm.internal');
+    const syncForOther = filterOutboxMessagesForAuthUser(queuedMessages, 'real_firebase_other_uid', 'other@talk2tm.internal');
 
     assert(syncForA.length === 1 && syncForA[0].messageId === 'm_a1', 'Quando A reconecta, apenas mensagens offline de A devem ser drenadas');
     assert(syncForB.length === 1 && syncForB[0].messageId === 'm_b1', 'Quando B entra depois, mensagens de B continuam preservadas e são drenadas só por B');
     assert(syncForAnon.length === 0, 'Sem autenticação ativa, nenhuma mensagem pode ser enviada do outbox');
-    assert(syncForTruman.length === 1 && syncForTruman[0].messageId === 'm_leg_t', 'Conta legada Truman deve continuar drenando mensagens usr_truman offline');
+    assert(syncForOther.length === 0, 'Sem correspondência exata senderId === authUid, nenhuma mensagem legada deve ser drenada (SEC-001-F06)');
   });
 
   // 72. Tentativas falhadas, atraso progressivo e bloqueio temporário
@@ -4096,13 +4105,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(getPinAttemptStatus(Date.now(), mockStorage).failedAttempts === 0, 'Reset explícito pós-desbloqueio válido deve limpar o contador');
   });
 
-  // 73. Regressão dos fluxos legados (852456, 135790) e garantias de isolamento no código-fonte
-  await checkAsync('Regressão Legada & Integridade Estrutural: 852456, 135790, Admin isolado e isolamento multi-perfil', async () => {
-    const tVerify = verifyPassword('852456');
-    const mVerify = verifyPassword('135790');
-    assert(tVerify.valid === true && tVerify.user === 'Truman' && tVerify.userId === 'usr_truman', 'PIN legado Truman 852456 preservado');
-    assert(mVerify.valid === true && mVerify.user === 'Mãezinha' && mVerify.userId === 'usr_maezinha', 'PIN legado Mãezinha 135790 preservado');
-    assert(getUserByPin('852456') === 'Truman' && getUserByPin('135790') === 'Mãezinha', 'getUserByPin legado preservado');
+  // 73. Garantias de isolamento multi-perfil no código-fonte (pós expurgo legado SEC-001-F06)
+  await checkAsync('Integridade Estrutural: Admin isolado, cofre sem credenciais legadas e isolamento multi-perfil', async () => {
 
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
@@ -5534,20 +5538,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'Conta nova deve nascer com visibility=public, showUsername=true e showPhoto=false'
     );
 
-    const defLegacy = getDefaultUserPrivacy('uid_truman_852456');
+    const defStandard = getDefaultUserPrivacy('uid_regular_user_02');
     assert(
-      defLegacy.visibility === 'private' && defLegacy.showUsername === false && defLegacy.showPhoto === false,
-      'Conta legada protegida deve permanecer private sem exposição'
-    );
-    const forcedLegacy = normalizeUserPrivacySettings('uid_maezinha_135790', {
-      visibility: 'public',
-      showUsername: true,
-      showPhoto: true,
-      publicNote: 'tentativa',
-    });
-    assert(
-      forcedLegacy.visibility === 'private' && forcedLegacy.showUsername === false && forcedLegacy.showPhoto === false,
-      'normalizeUserPrivacySettings nunca pode abrir conta legada para public'
+      defStandard.visibility === 'public' && defStandard.showUsername === true && defStandard.showPhoto === false,
+      'Política de privacidade padrão uniforme sem exceções de UID legado (SEC-001-F06)'
     );
 
     // 2. Truncagem e sanitização de nota pública (máx 100 chars, sem HTML tags)
@@ -5662,10 +5656,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     clearLocalCachedUserPrivacy('uid_cache_1');
     assert(loadLocalCachedUserPrivacy('uid_cache_1') === null, 'clearLocalCachedUserPrivacy deve limpar registo');
 
-    // 4. Filtro do visualizador para Explorar Pessoas (exclui próprio UID, legados, bloqueados, duplicados, não-públicos)
+    // 4. Filtro do visualizador para Explorar Pessoas (exclui próprio UID, bloqueados, duplicados, não-públicos)
     const sampleEntries: PublicDirectoryEntry[] = [
       { uid: 'viewer_1', talk2tmId: 'TM-VIEW-0001', displayName: 'Eu', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
-      { uid: 'uid_truman_852456', talk2tmId: 'TM-TRUM-0001', displayName: 'Truman', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
       { uid: 'blocked_2', talk2tmId: 'TM-BLCK-0002', displayName: 'Bloqueado', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
       { uid: 'joao_1', talk2tmId: 'TM-JOAO-0003', displayName: 'João Manuel', username: 'joaomanuel', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
       { uid: 'joao_1', talk2tmId: 'TM-JOAO-0003', displayName: 'João Manuel', username: 'joaomanuel', visibility: 'public', active: true, updatedAt: '2026-12-01T10:00:00Z' },
@@ -5674,7 +5667,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const filteredDir = filterDirectoryEntriesForViewer(sampleEntries, 'viewer_1', new Set(['blocked_2']));
     assert(
       filteredDir.length === 1 && filteredDir[0].uid === 'joao_1',
-      'filterDirectoryEntriesForViewer deve manter apenas contas públicas ativas não bloqueadas e não legadas'
+      'filterDirectoryEntriesForViewer deve manter apenas contas públicas ativas e não bloqueadas'
     );
 
     // 5. Link direto por ?u=@username e armazenamento pendente
@@ -7634,120 +7627,46 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
   });
 
-  // 121. Remoção da Calculadora, Acesso Direto Truman/Mãezinha, Notificação Não-Bloqueante e Ponte Bilateral
-  await checkAsync('Remoção da Calculadora, Acesso Direto (852456/135790), Notificação de Cadastro e Ponte Bilateral + Regras', async () => {
+  // 121. Remoção da Calculadora e Expurgo de Credenciais/Migração Legadas (SEC-001-F06)
+  await checkAsync('Remoção da Calculadora e Expurgo de Credenciais/Migração Legadas no Cliente', async () => {
     const calcFile = path.resolve(process.cwd(), 'src/ui/calculator.ts');
     const calcIcon = path.resolve(process.cwd(), 'public/icon-calc.svg');
     assert(!fs.existsSync(calcFile), 'src/ui/calculator.ts deve ter sido removido');
     assert(!fs.existsSync(calcIcon), 'public/icon-calc.svg deve ter sido removido');
 
-    assert(getLegacyOriginForEmail('truman@talk2tm.internal') === 'Truman', 'getLegacyOriginForEmail deve identificar Truman');
-    assert(getLegacyOriginForEmail('maezinha@talk2tm.internal') === 'Mãezinha', 'getLegacyOriginForEmail deve identificar Mãezinha');
-    assert(getLegacyOriginForEmail('user@example.com') === null, 'E-mail externo não deve ser tratado como legado');
-
-    // Regras de cadastro pendente para Truman (Google obrigatório) e Mãezinha (username + phone + email real)
-    assert(
-      isMigratedAccountIncomplete({
-        legacyOrigin: 'Truman',
-        registrationCompleted: false,
-        googleLinked: false,
-        username: 'truman',
-        phoneHash: 'hash_t',
-        internalEmail: 'truman@talk2tm.internal',
-      }) === true,
-      'Truman sem vinculação Google deve permanecer pendente'
-    );
-    assert(
-      isMigratedAccountIncomplete({
-        legacyOrigin: 'Truman',
-        registrationCompleted: true,
-        googleLinked: false,
-        username: 'truman',
-        phoneHash: 'hash_t',
-        internalEmail: 'truman@talk2tm.internal',
-      }) === true,
-      'Truman com registrationCompleted=true mas sem googleLinked deve exigir Google'
-    );
-    assert(
-      isMigratedAccountIncomplete({
-        legacyOrigin: 'Truman',
-        registrationCompleted: false,
-        googleLinked: true,
-        username: 'truman',
-        phoneHash: 'hash_t',
-        internalEmail: 'truman@talk2tm.internal',
-      }) === false,
-      'Truman com Google vinculado + username + telefone fica completo'
-    );
-    assert(
-      isMigratedAccountIncomplete({
-        legacyOrigin: 'Mãezinha',
-        registrationCompleted: false,
-        username: 'maezinha',
-        phoneHash: 'hash_m',
-        internalEmail: 'maezinha@talk2tm.internal',
-      }) === true,
-      'Mãezinha ainda com @talk2tm.internal deve permanecer pendente até atualizar e-mail'
-    );
-    assert(
-      isMigratedAccountIncomplete({
-        legacyOrigin: 'Mãezinha',
-        registrationCompleted: false,
-        username: 'maezinha',
-        phoneHash: 'hash_m',
-        internalEmail: 'maezinha@exemplo.com',
-      }) === false,
-      'Mãezinha com username + telefone + e-mail pessoal fica completa'
-    );
-    assert(
-      isMigratedAccountIncomplete({
-        username: undefined,
-        phoneHash: undefined,
-        internalEmail: 'normal@exemplo.com',
-      }) === false,
-      'Contas gerais sem legacyOrigin não disparam banner de migração legada'
-    );
-
+    const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/config.ts'), 'utf8');
     const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
     const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
-    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
 
+    assert(
+      !cfgSrc.includes('USER_AUTH_CREDENTIALS') &&
+        !cfgSrc.includes('LEGACY_MIGRATION_CONFIG') &&
+        !cfgSrc.includes('getLegacyOriginForEmail') &&
+        !cfgSrc.includes('getUserByPin'),
+      'src/config.ts deve estar livre de credenciais e helpers legados'
+    );
     assert(
       !domSrc.includes('MobileCalculator') &&
         !domSrc.includes('appearanceSelectEl') &&
-        domSrc.includes('ttm-reg-banner') &&
-        domSrc.includes('ttm-complete-reg-modal') &&
-        domSrc.includes('syncRegistrationStatus'),
-      'ChatUI deve remover seletor de calculadora e incluir banner e modal não-bloqueantes de completar cadastro'
+        !domSrc.includes('onUnlock:'),
+      'ChatUI deve remover seletor de calculadora e callback legado onUnlock'
     );
-
     assert(
-      appSrc.includes('ensureMigratedGeneralAccountDocs') &&
-        appSrc.includes('ensureAndSurfaceLegacyPairConversation') &&
-        appSrc.includes('isLegacyPairConversation') &&
-        appSrc.includes('ACCESS_CONFIG.DEFAULT_ROOM') &&
+      !appSrc.includes('ensureMigratedGeneralAccountDocs') &&
+        !appSrc.includes('ensureAndSurfaceLegacyPairConversation') &&
+        !appSrc.includes('isLegacyPairConversation') &&
+        !appSrc.includes('ACCESS_CONFIG.DEFAULT_ROOM') &&
         !appSrc.includes("appearance === 'calculator'"),
-      'Talk2TMApp deve auto-migrar contas legadas, manter ponte bilateral sem convite e preservar histórico truman-maezinha'
+      'Talk2TMApp deve remover auto-migração legada e ponte hardcoded'
     );
-
     assert(
-      fsSrc.includes('emailHints: string[] = []') &&
-        fsSrc.includes('getOrCreateLegacyPairConversation') &&
-        identitySrc.includes('currentIdentity.pendingEmail'),
-      'Autenticação silenciosa e cofre devem suportar fallback de e-mail atualizado e ponte bilateral automática'
-    );
-
-    assert(
-      rulesSrc.includes('isVerifiedLegacyBridgePair') &&
-        rulesSrc.includes("'TM-TRMN-8524'") &&
-        rulesSrc.includes("'TM-MAEZ-1357'") &&
-        rulesSrc.includes('legacyOrigin') &&
-        rulesSrc.includes('registrationCompleted') &&
-        rulesSrc.includes('googleLinked') &&
-        rulesSrc.includes("resource.data.get('username', null) == null"),
-      'firestore.rules deve permitir ponte direta Truman/Mãezinha, acesso contínuo à sala legada após troca de e-mail e conclusão única de username'
+      !fsSrc.includes('silentAuthenticateWithEmail') &&
+        !fsSrc.includes('getOrCreateLegacyPairConversation') &&
+        !identitySrc.includes('isMigratedAccountIncomplete') &&
+        !identitySrc.includes('RESERVED_SYSTEM_PINS'),
+      'Camadas Firestore e Identity devem estar livres de fluxos de login e migração legados'
     );
   });
 
@@ -7857,11 +7776,11 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     try {
       upsertLocalIdentity(
         {
-          uid: 'uid_truman_vault_meta',
-          talk2tmId: 'TM-TRMN-8524',
-          username: 'truman',
-          displayName: 'Truman',
-          internalEmail: 'truman@talk2tm.internal',
+          uid: 'uid_meta_vault_test',
+          talk2tmId: 'TM-META-0001',
+          username: 'metauser',
+          displayName: 'MetaUser',
+          internalEmail: 'metauser@example.com',
           internalSecret: 'SECRET_MUST_NOT_PERSIST',
           phoneHash: 'ph_1',
           phoneMasked: '+244***001',
@@ -7870,28 +7789,26 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           pinFastHash: 'hash1',
           vaultIv: 'iv1',
           vaultCiphertext: 'cipher1',
-          legacyOrigin: 'Truman',
           registrationCompleted: false,
           requiresGoogleLink: true,
           googleLinked: true,
-          googleEmail: 'truman.gmail@example.com',
+          googleEmail: 'metauser.gmail@example.com',
           pendingEmail: 'pending@example.com',
           createdAt: '2026-12-01T00:00:00.000Z',
         },
         true,
         mockStorage
       );
-      const savedMetaAcc = getAllLocalIdentities(mockStorage).find((a) => a.uid === 'uid_truman_vault_meta');
+      const savedMetaAcc = getAllLocalIdentities(mockStorage).find((a) => a.uid === 'uid_meta_vault_test');
       assert(
         savedMetaAcc !== undefined &&
-          savedMetaAcc.legacyOrigin === 'Truman' &&
           savedMetaAcc.registrationCompleted === false &&
           savedMetaAcc.requiresGoogleLink === true &&
           savedMetaAcc.googleLinked === true &&
-          savedMetaAcc.googleEmail === 'truman.gmail@example.com' &&
+          savedMetaAcc.googleEmail === 'metauser.gmail@example.com' &&
           savedMetaAcc.pendingEmail === 'pending@example.com' &&
           savedMetaAcc.internalSecret === undefined,
-        'upsertLocalIdentity com vaultCiphertext deve preservar todos os metadados de migração e omitir internalSecret'
+        'upsertLocalIdentity com vaultCiphertext deve preservar metadados da conta e omitir internalSecret'
       );
 
       upsertLocalIdentity(
@@ -8084,7 +8001,6 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       let unlockedPin = '';
       let failAttempt = true;
       const lock = new Talk2TMLockScreen(host, {
-        onUnlock: () => {},
         onCheckCustomPin: async (_d, pin) => {
           if (failAttempt && pin === '998877') return false;
           unlockedPin = pin;
@@ -8281,9 +8197,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         isConfirmedNonHumanAccount(makeCurationProfile('uid_bot', { isBot: true })) &&
         isConfirmedNonHumanAccount(makeCurationProfile('uid_brand', { accountType: 'brand' })) &&
         isConfirmedNonHumanAccount(makeCurationProfile('uid_role', { role: 'system' })) &&
-        isConfirmedNonHumanAccount(makeCurationProfile('uid_admin_legacy')) &&
-        isConfirmedNonHumanAccount(makeCurationProfile('uid_truman_852456')),
-      'isConfirmedNonHumanAccount deve excluir contas técnicas/comerciais/bots/legadas por flags/tipo'
+        isConfirmedNonHumanAccount(makeCurationProfile('uid_admin_legacy')),
+      'isConfirmedNonHumanAccount deve excluir contas técnicas/comerciais/bots por flags/tipo'
     );
     assert(
       !isConfirmedNonHumanAccount(makeCurationProfile('uid_human_esteban', { displayName: 'Esteban', username: 'test_humano' })) &&
@@ -8805,7 +8720,6 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       const host = createMockEl('div');
       let cameraCalls = 0;
       const lock = new Talk2TMLockScreen(host, {
-        onUnlock: () => {},
         onOpenOnboarding: () => {},
         onOpenRecovery: () => {},
         onOpenAdminCamera: async () => {
@@ -8986,9 +8900,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'Selo de presença deve activar estritamente em 3+ atividades distintas, concluídas e sem reuso de código'
     );
 
-    // Deduplicação cross-device e proteção legado no funil sem PII
-    const skippedLegacy = await recordFunnelMilestoneIfNeeded('uid_truman_852456', 'onboarding');
-    assert(skippedLegacy === false && getFunnelMilestoneStorageKey('uid_u1') === 'talk2tm_funnel_v1_uid_u1', 'Legado protegido deve ser ignorado no funil sem PII');
+    // Formato da chave de funil sem PII
+    assert(getFunnelMilestoneStorageKey('uid_u1') === 'talk2tm_funnel_v1_uid_u1', 'Chave local do funil não deve conter PII');
 
     const origLs = globalThis.localStorage;
     const store = new Map<string, string>();

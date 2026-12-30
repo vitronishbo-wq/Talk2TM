@@ -23,14 +23,11 @@ import {
 } from 'firebase/firestore';
 import {
   initFirebase,
-  ensureFirebaseAuth,
-  silentAuthenticateWithEmail,
   joinFirestoreRoom,
   getFirebaseDB,
   getFirebaseAuth,
 } from './firestore';
 import { Message } from '../types';
-import { ACCESS_CONFIG } from '../config';
 import { generateId } from '../utils/sanitize';
 import {
   registerAccountWithEmail,
@@ -66,16 +63,11 @@ export interface DiagnosticResult {
  * - Registra os resultados de latência no console
  */
 export async function testRealtimeSyncAtoB(options?: DiagnosticOptions): Promise<DiagnosticResult> {
-  const roomId = options?.roomId || ACCESS_CONFIG.DEFAULT_ROOM;
+  const roomId = options?.roomId || 'diagnostic-room';
   const timeoutMs = options?.timeoutMs || 8000;
   const clientId = generateId('diag');
   const messageId = `${roomId}_${clientId}`;
   const sentIso = new Date().toISOString();
-
-  const sender = 'Truman';
-  const senderId = 'usr_truman';
-  const receiver = 'Mãezinha';
-  const receiverId = 'usr_maezinha';
 
   const text = options?.customText || `[DIAGNOSTICO_A_B] Ping de sincronização ${clientId}`;
 
@@ -84,11 +76,16 @@ export async function testRealtimeSyncAtoB(options?: DiagnosticOptions): Promise
   console.log('═══════════════════════════════════════════════════════════════');
   console.log(`[1/4] Inicializando Firestore para sala "${roomId}"...`);
 
-  // 1. Inicializa o Firestore e garante autenticação silenciosa com UID real
   const { db } = await initFirebase();
-  const authUser = await silentAuthenticateWithEmail('Truman');
-  const effectiveSenderId = authUser?.uid || senderId;
-  await joinFirestoreRoom(roomId, effectiveSenderId, 'Truman');
+  const authUser = getFirebaseAuth()?.currentUser ?? null;
+  const sender = authUser?.displayName || 'Cliente A';
+  const senderId = authUser?.uid || 'client_a';
+  const receiver = 'Cliente B';
+  const receiverId = 'client_b';
+  const effectiveSenderId = senderId;
+  if (authUser && !authUser.isAnonymous) {
+    await joinFirestoreRoom(roomId, effectiveSenderId, sender);
+  }
 
   if (!db) {
     const errMsg = 'Firestore não está disponível ou credenciais não foram configuradas.';

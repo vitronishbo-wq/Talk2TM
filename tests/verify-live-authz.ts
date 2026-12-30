@@ -1,8 +1,15 @@
 /**
  * Talk2TM — Verificação Não-Destrutiva de Autorização em Produção
  *
- * Executa leituras legítimas de Truman e Mãezinha e testa rejeições estritas (permission-denied)
- * diretamente contra o servidor Firestore publicado, SEM gravar nenhum documento em produção.
+ * Executa leituras legítimas de duas contas de teste configuradas via variáveis
+ * de ambiente e testa rejeições estritas (permission-denied) diretamente contra
+ * o servidor Firestore publicado, SEM gravar nenhum documento em produção.
+ *
+ * Variáveis obrigatórias:
+ * - LIVE_AUTHZ_EMAIL_A, LIVE_AUTHZ_PASS_A
+ * - LIVE_AUTHZ_EMAIL_B, LIVE_AUTHZ_PASS_B
+ * Opcional:
+ * - LIVE_AUTHZ_ROOM (padrão: 'truman-maezinha')
  */
 
 import * as fs from 'fs';
@@ -21,11 +28,18 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { USER_AUTH_CREDENTIALS } from '../src/config';
 
 function getFirebaseConfig() {
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+}
+
+function getRequiredEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(`Variável de ambiente obrigatória ausente: ${name}`);
+  }
+  return value;
 }
 
 async function expectPermissionDenied(label: string, op: Promise<unknown>): Promise<void> {
@@ -44,6 +58,12 @@ async function expectPermissionDenied(label: string, op: Promise<unknown>): Prom
 }
 
 async function main(): Promise<void> {
+  const emailA = getRequiredEnv('LIVE_AUTHZ_EMAIL_A');
+  const passA = getRequiredEnv('LIVE_AUTHZ_PASS_A');
+  const emailB = getRequiredEnv('LIVE_AUTHZ_EMAIL_B');
+  const passB = getRequiredEnv('LIVE_AUTHZ_PASS_B');
+  const roomId = process.env.LIVE_AUTHZ_ROOM?.trim() || 'truman-maezinha';
+
   const cfg = getFirebaseConfig();
   const app = getApps().length ? getApps()[0] : initializeApp(cfg);
   const auth = getAuth(app);
@@ -51,39 +71,33 @@ async function main(): Promise<void> {
 
   console.log(`Verificando regras publicadas no projeto: ${cfg.projectId}...`);
 
-  // 1. Truman continua acedendo truman-maezinha normalmente (somente leitura)
-  const trumanCreds = USER_AUTH_CREDENTIALS.Truman;
-  const trumanRes = await signInWithEmailAndPassword(auth, trumanCreds.email, trumanCreds.pinPass).catch(() =>
-    signInWithEmailAndPassword(auth, trumanCreds.email, trumanCreds.pass)
-  );
-  const trumanUid = trumanRes.user.uid;
+  // 1. Conta A acede à sala configurada (somente leitura)
+  const resA = await signInWithEmailAndPassword(auth, emailA, passA);
+  const uidA = resA.user.uid;
   try {
-    const roomSnapT = await getDoc(doc(db, 'rooms', 'truman-maezinha'));
-    if (!roomSnapT.exists()) {
-      console.warn('  ⚠ rooms/truman-maezinha ainda não existe no servidor, mas leitura get foi permitida.');
+    const roomSnapA = await getDoc(doc(db, 'rooms', roomId));
+    if (!roomSnapA.exists()) {
+      console.warn(`  ⚠ rooms/${roomId} ainda não existe no servidor, mas leitura get foi permitida.`);
     }
-    await getDocs(query(collection(db, 'messages'), where('room', '==', 'truman-maezinha'), limit(5)));
-    console.log(`  ✔ Truman (${trumanUid}) acedeu a rooms/truman-maezinha e mensagens normalmente`);
+    await getDocs(query(collection(db, 'messages'), where('room', '==', roomId), limit(5)));
+    console.log(`  ✔ Conta A (${uidA}) acedeu a rooms/${roomId} e mensagens normalmente`);
   } catch (err: any) {
     throw new Error(
-      `Falha ao ler rooms/truman-maezinha ou /messages como Truman (${err?.code || err?.message}). ` +
+      `Falha ao ler rooms/${roomId} ou /messages como Conta A (${err?.code || err?.message}). ` +
       'Verifique se o firestore.rules atual já foi publicado no projeto (ex.: firebase deploy --only firestore:rules).'
     );
   }
 
-  // 2. Mãezinha continua acedendo truman-maezinha normalmente (somente leitura)
+  // 2. Conta B acede à sala configurada (somente leitura)
   await signOut(auth);
-  const maezinhaCreds = USER_AUTH_CREDENTIALS['Mãezinha'];
-  const maezinhaRes = await signInWithEmailAndPassword(auth, maezinhaCreds.email, maezinhaCreds.pinPass).catch(() =>
-    signInWithEmailAndPassword(auth, maezinhaCreds.email, maezinhaCreds.pass)
-  );
-  const maezinhaUid = maezinhaRes.user.uid;
-  const roomSnapM = await getDoc(doc(db, 'rooms', 'truman-maezinha'));
-  if (!roomSnapM.exists()) {
-    console.warn('  ⚠ rooms/truman-maezinha ainda não existe no servidor para Mãezinha, mas leitura get foi permitida.');
+  const resB = await signInWithEmailAndPassword(auth, emailB, passB);
+  const uidB = resB.user.uid;
+  const roomSnapB = await getDoc(doc(db, 'rooms', roomId));
+  if (!roomSnapB.exists()) {
+    console.warn(`  ⚠ rooms/${roomId} ainda não existe no servidor para Conta B, mas leitura get foi permitida.`);
   }
-  await getDocs(query(collection(db, 'messages'), where('room', '==', 'truman-maezinha'), limit(5)));
-  console.log(`  ✔ Mãezinha (${maezinhaUid}) acedeu a rooms/truman-maezinha e mensagens normalmente`);
+  await getDocs(query(collection(db, 'messages'), where('room', '==', roomId), limit(5)));
+  console.log(`  ✔ Conta B (${uidB}) acedeu a rooms/${roomId} e mensagens normalmente`);
 
   // 3. Rejeições em tempo real (nenhum dado é gravado no servidor)
   const nowIso = new Date().toISOString();
@@ -92,9 +106,9 @@ async function main(): Promise<void> {
     'Falsificação de senderId em /messages',
     setDoc(doc(db, 'messages', `probe_spoof_${Date.now()}`), {
       messageId: `probe_spoof_${Date.now()}`,
-      room: 'truman-maezinha',
-      sender: 'Truman',
-      senderId: trumanUid, // logado como Mãezinha tentando falsificar Truman
+      room: roomId,
+      sender: 'ContaA',
+      senderId: uidA, // logado como Conta B tentando falsificar Conta A
       text: 'Spoof probe',
       clientId: 'cli_probe',
       createdAt: nowIso,
@@ -109,10 +123,10 @@ async function main(): Promise<void> {
 
   await expectPermissionDenied(
     'Criação de conversa com participantA == participantB (sem 2 identidades distintas)',
-    setDoc(doc(db, 'conversations', `conv_${maezinhaUid}_${maezinhaUid}`), {
-      conversationId: `conv_${maezinhaUid}_${maezinhaUid}`,
-      participantA: maezinhaUid,
-      participantB: maezinhaUid,
+    setDoc(doc(db, 'conversations', `conv_${uidB}_${uidB}`), {
+      conversationId: `conv_${uidB}_${uidB}`,
+      participantA: uidB,
+      participantB: uidB,
       talk2tmIdA: 'TM-AAAA-2222',
       talk2tmIdB: 'TM-AAAA-2222',
       displayNameA: 'A',
@@ -130,7 +144,7 @@ async function main(): Promise<void> {
   await expectPermissionDenied(
     'Alteração de sala não autorizada em /rooms',
     updateDoc(doc(db, 'rooms', 'sala_inexistente_terceiro'), {
-      participantA: maezinhaUid,
+      participantA: uidB,
     })
   );
 

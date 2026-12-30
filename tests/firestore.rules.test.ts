@@ -10,11 +10,11 @@
  *  6. Não é possível falsificar `senderId` ou `senderTalk2tmId` (nem adulterar `status`).
  *  7. `deletedFor` só permite eliminação individual legítima.
  *  8. Cada participante só altera o próprio marcador de leitura (`lastReadA` / `lastReadB`).
- *  9. Truman e Mãezinha continuam a comunicar normalmente (com flexibilidade segura de posição A/B).
- * 10. Terceiros e UIDs externos (mesmo com nome coincidente) não acedem à sala legada `truman-maezinha`.
+ *  9. Colecções de topo `/rooms` e `/messages` encerradas (`allow read, write: if false`).
+ * 10. Terceiros e não autenticados não acedem às colecções de topo `/rooms` ou `/messages`.
  * 11. Novos utilizadores conseguem criar e restaurar a própria identidade (sem reivindicar ID alheio).
- * 12. Os campos legados, incluindo `createdAtServer: serverTimestamp()`, continuam compatíveis.
- * 13. Sala legada `truman-maezinha` suporta Truman em A / Mãezinha em B, recuperação `usr_*` e bloqueia UID impostor.
+ * 12. `createdAtServer: serverTimestamp()` bilateral é aceite e tipos inválidos (string) são rejeitados.
+ * 13. Documentos semeados nas colecções de topo `/rooms` e `/messages` permanecem inacessíveis a todos os clientes.
  * 14. Integridade de nomes na criação/reabertura de convites e criação de conversas.
  * 15. Estado activo (`active == true`) exigido para remetente e destinatário ao criar ou reabrir convites.
  * 16. Leitura `get` não autenticada rejeitada em todas as colecções, mesmo em documentos inexistentes.
@@ -102,7 +102,7 @@ async function runEmulatorRulesTests(): Promise<void> {
     const nowIso = new Date().toISOString();
 
     const isAdminStart = rules.indexOf('function isAdmin()');
-    const isAdminEnd = rules.indexOf('function isProtectedLegacyUid(uid)');
+    const isAdminEnd = rules.indexOf('function isValidIndividualDelete(existingData, newData)');
     const isAdminBlock =
       isAdminStart >= 0 && isAdminEnd > isAdminStart ? rules.slice(isAdminStart, isAdminEnd) : '';
     const adminEmailMatch = isAdminBlock.match(/request\.auth\.token\.email\s*==\s*'([^']+)'/);
@@ -126,12 +126,6 @@ async function runEmulatorRulesTests(): Promise<void> {
       email: adminEmail,
       email_verified: false,
     });
-    const ctxTruman = testEnv.authenticatedContext('uid_truman_852456', {
-      email: 'truman@talk2tm.internal',
-    });
-    const ctxMaezinha = testEnv.authenticatedContext('uid_maezinha_135790', {
-      email: 'maezinha@talk2tm.internal',
-    });
     const unauth = testEnv.unauthenticatedContext();
 
     const dbA = ctxA.firestore();
@@ -140,8 +134,6 @@ async function runEmulatorRulesTests(): Promise<void> {
     const dbD = ctxD.firestore();
     const dbAdmin = ctxAdmin.firestore();
     const dbAdminUnverified = ctxAdminUnverified.firestore();
-    const dbTruman = ctxTruman.firestore();
-    const dbMaezinha = ctxMaezinha.firestore();
     const dbUnauth = unauth.firestore();
 
     // -----------------------------------------------------------------------
@@ -565,122 +557,53 @@ async function runEmulatorRulesTests(): Promise<void> {
     });
 
     // -----------------------------------------------------------------------
-    // Cenário 9: Truman e Mãezinha continuam a comunicar normalmente (flexibilidade A/B protegida)
+    // Cenário 9: Colecções de topo /rooms e /messages encerradas (SEC-001-F06-FECHO)
     // -----------------------------------------------------------------------
-    const legacyMsgT = 'truman-maezinha_cli_t1';
-    const legacyMsgM = 'truman-maezinha_cli_m1';
-    await testCase('9. Truman e Mãezinha comunicam em truman-maezinha (inclusive com Mãezinha em A e Truman em B)', async () => {
-      // Mãezinha entra primeiro como participantA (flexibilidade legítima A/B preservada)
-      await assertSucceeds(
-        setDoc(doc(dbMaezinha, 'rooms', 'truman-maezinha'), {
-          roomId: 'truman-maezinha',
-          participantA: 'uid_maezinha_135790',
-          participantAName: 'Mãezinha',
+    const closedRoomId = 'sala_legada_encerrada';
+    const closedMsgId = 'msg_legada_encerrada';
+    await testCase('9. Colecções de topo /rooms e /messages estão totalmente bloqueadas para clientes autenticados', async () => {
+      await assertFails(
+        setDoc(doc(dbA, 'rooms', closedRoomId), {
+          roomId: closedRoomId,
+          participantA: uidA,
+          participantAName: 'Conta A',
           participantB: null,
           participantBName: null,
           createdAt: nowIso,
           lastActivity: nowIso,
         })
       );
-
-      // Mãezinha NÃO pode colocar o próprio UID em participantB também (A != B)
       await assertFails(
-        updateDoc(doc(dbMaezinha, 'rooms', 'truman-maezinha'), {
-          participantB: 'uid_maezinha_135790',
-          participantBName: 'Mãezinha',
-          lastActivity: nowIso,
-        })
-      );
-
-      // Truman entra na vaga B com seu próprio UID e nome 'Truman'
-      await assertSucceeds(
-        updateDoc(doc(dbTruman, 'rooms', 'truman-maezinha'), {
-          participantB: 'uid_truman_852456',
-          participantBName: 'Truman',
-          lastActivity: nowIso,
-        })
-      );
-
-      // Truman NÃO pode sobrescrever participantA (vaga ocupada por Mãezinha) nem o nome dela
-      await assertFails(
-        updateDoc(doc(dbTruman, 'rooms', 'truman-maezinha'), {
-          participantA: 'uid_truman_852456',
-          lastActivity: nowIso,
-        })
-      );
-
-      // Atualização de leitura em lastRead (mapa usado por updateFirestoreLastRead)
-      await assertSucceeds(
-        updateDoc(doc(dbTruman, 'rooms', 'truman-maezinha'), {
-          'lastRead.Truman': nowIso,
-          'lastRead.uid_truman_852456': nowIso,
-          lastActivity: nowIso,
-        })
-      );
-
-      // Troca de mensagens legadas e listagem
-      await assertSucceeds(
-        setDoc(doc(dbTruman, 'messages', legacyMsgT), {
-          messageId: legacyMsgT,
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_truman_852456',
-          text: 'Olá Mãezinha!',
-          clientId: 'cli_t1',
+        setDoc(doc(dbB, 'messages', closedMsgId), {
+          messageId: closedMsgId,
+          room: closedRoomId,
+          sender: 'Conta B',
+          senderId: uidB,
+          text: 'Bloqueada',
+          clientId: 'cli_closed_1',
           createdAt: nowIso,
           status: 'synced',
         })
       );
-      await assertSucceeds(
-        setDoc(doc(dbMaezinha, 'messages', legacyMsgM), {
-          messageId: legacyMsgM,
-          room: 'truman-maezinha',
-          sender: 'Mãezinha',
-          senderId: 'uid_maezinha_135790',
-          text: 'Oi amor!',
-          clientId: 'cli_m1',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
-
-      const roomMsgs = await assertSucceeds(
-        getDocs(query(collection(dbMaezinha, 'messages'), where('room', '==', 'truman-maezinha')))
-      );
-      assert(roomMsgs.size === 2, 'Mãezinha deve ler mensagens de truman-maezinha');
-
-      // Truman não consegue falsificar sender: 'Mãezinha' nem senderId da Mãezinha
-      await assertFails(
-        setDoc(doc(dbTruman, 'messages', 'truman-maezinha_cli_spoof'), {
-          messageId: 'truman-maezinha_cli_spoof',
-          room: 'truman-maezinha',
-          sender: 'Mãezinha',
-          senderId: 'uid_truman_852456',
-          text: 'Falsificando nome',
-          clientId: 'cli_sp1',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
-
-      // Eliminação individual na coleção legada também preservada
-      await assertSucceeds(updateDoc(doc(dbTruman, 'messages', legacyMsgM), { deletedFor: arrayUnion('uid_truman_852456') }));
-      await assertFails(updateDoc(doc(dbTruman, 'messages', legacyMsgM), { text: 'Editada' }));
+      await assertFails(getDoc(doc(dbA, 'rooms', closedRoomId)));
+      await assertFails(getDocs(collection(dbA, 'rooms')));
+      await assertFails(getDoc(doc(dbB, 'messages', closedMsgId)));
+      await assertFails(getDocs(collection(dbB, 'messages')));
     });
 
     // -----------------------------------------------------------------------
-    // Cenário 10: Terceiros não conseguem aceder à sala legada
+    // Cenário 10: Terceiro C e não autenticado bloqueados em /rooms e /messages
     // -----------------------------------------------------------------------
-    await testCase('10. Terceiro C (e não autenticado) bloqueado de ler, listar, alterar ou escrever na sala legada', async () => {
-      await assertFails(getDoc(doc(dbC, 'rooms', 'truman-maezinha')));
+    await testCase('10. Terceiro C (e não autenticado) bloqueado de ler, listar, alterar ou escrever em /rooms e /messages', async () => {
+      await assertFails(getDoc(doc(dbC, 'rooms', closedRoomId)));
       await assertFails(getDocs(collection(dbC, 'rooms')));
-      await assertFails(updateDoc(doc(dbC, 'rooms', 'truman-maezinha'), { lastActivity: nowIso }));
-      await assertFails(getDoc(doc(dbC, 'messages', legacyMsgT)));
-      await assertFails(getDocs(query(collection(dbC, 'messages'), where('room', '==', 'truman-maezinha'))));
+      await assertFails(updateDoc(doc(dbC, 'rooms', closedRoomId), { lastActivity: nowIso }));
+      await assertFails(getDoc(doc(dbC, 'messages', closedMsgId)));
+      await assertFails(getDocs(query(collection(dbC, 'messages'), where('room', '==', closedRoomId))));
       await assertFails(
-        setDoc(doc(dbC, 'messages', 'truman-maezinha_cli_inv'), {
-          messageId: 'truman-maezinha_cli_inv',
-          room: 'truman-maezinha',
+        setDoc(doc(dbC, 'messages', 'msg_inv_closed'), {
+          messageId: 'msg_inv_closed',
+          room: closedRoomId,
           sender: 'Invasor',
           senderId: uidC,
           text: 'Intruso',
@@ -698,28 +621,14 @@ async function runEmulatorRulesTests(): Promise<void> {
           lastActivity: nowIso,
         })
       );
-      await assertFails(getDoc(doc(dbUnauth, 'rooms', 'truman-maezinha')));
+      await assertFails(getDoc(doc(dbUnauth, 'rooms', closedRoomId)));
+      await assertFails(getDoc(doc(dbUnauth, 'messages', closedMsgId)));
     });
 
     // -----------------------------------------------------------------------
-    // Cenário 12: Compatibilidade de createdAtServer: serverTimestamp() em legado e bilateral
+    // Cenário 12: createdAtServer: serverTimestamp() bilateral e rejeição de string / topo fechado
     // -----------------------------------------------------------------------
-    await testCase('12. Campos legados e createdAtServer (serverTimestamp()) aceites e strings inválidas rejeitadas', async () => {
-      const legSrvId = 'truman-maezinha_cli_srv_1';
-      await assertSucceeds(
-        setDoc(doc(dbTruman, 'messages', legSrvId), {
-          messageId: legSrvId,
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_truman_852456',
-          text: 'Mensagem com serverTimestamp legado',
-          clientId: 'cli_srv_1',
-          createdAt: nowIso,
-          createdAtServer: serverTimestamp(),
-          status: 'synced',
-        })
-      );
-
+    await testCase('12. createdAtServer (serverTimestamp()) aceite em conversas bilaterais; string inválida e /messages de topo rejeitados', async () => {
       const biSrvId = `${convAB}_cli_srv_2`;
       await assertSucceeds(
         setDoc(doc(dbB, 'conversations', convAB, 'messages', biSrvId), {
@@ -737,11 +646,11 @@ async function runEmulatorRulesTests(): Promise<void> {
 
       // createdAtServer com tipo errado (string em vez de timestamp) é rejeitado
       await assertFails(
-        setDoc(doc(dbTruman, 'messages', 'truman-maezinha_cli_srv_bad'), {
-          messageId: 'truman-maezinha_cli_srv_bad',
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_truman_852456',
+        setDoc(doc(dbB, 'conversations', convAB, 'messages', `${convAB}_cli_srv_bad`), {
+          messageId: `${convAB}_cli_srv_bad`,
+          conversationId: convAB,
+          senderId: uidB,
+          senderTalk2tmId: talkIdB,
           text: 'Tipo errado',
           clientId: 'cli_srv_bad',
           createdAt: nowIso,
@@ -749,147 +658,63 @@ async function runEmulatorRulesTests(): Promise<void> {
           status: 'synced',
         })
       );
+
+      // /messages de topo continua rejeitado mesmo com serverTimestamp() válido
+      await assertFails(
+        setDoc(doc(dbA, 'messages', 'msg_topo_srv_neg'), {
+          messageId: 'msg_topo_srv_neg',
+          room: closedRoomId,
+          sender: 'Conta A',
+          senderId: uidA,
+          text: 'Deve falhar',
+          clientId: 'cli_topo_srv_neg',
+          createdAt: nowIso,
+          createdAtServer: serverTimestamp(),
+          status: 'synced',
+        })
+      );
     });
 
     // -----------------------------------------------------------------------
-    // Cenário 13: Segurança estrita da sala legada (UID != participante, mesmo com nome coincidente)
-    //             + adesão Truman A / Mãezinha B + recuperação segura de usr_* legado
+    // Cenário 13: Mesmo documentos pré-existentes em /rooms e /messages ficam inacessíveis
     // -----------------------------------------------------------------------
-    await testCase('13. Sala legada exige correspondência de UID (bloqueia nome coincidente), preserva A/B e recuperação usr_*', async () => {
-      const ctxRogueTruman = testEnv.authenticatedContext('uid_rogue_truman_999', {
-        email: 'truman@talk2tm.internal',
-      });
-      const dbRogueTruman = ctxRogueTruman.firestore();
-
-      // Enquanto truman-maezinha já está vinculada a uid_maezinha_135790 e uid_truman_852456:
-      // Um UID externo (mesmo com email truman@talk2tm.internal e sender: 'Truman') é BLOQUEADO
-      await assertFails(getDoc(doc(dbRogueTruman, 'rooms', 'truman-maezinha')));
-      await assertFails(getDocs(collection(dbRogueTruman, 'rooms')));
-      await assertFails(updateDoc(doc(dbRogueTruman, 'rooms', 'truman-maezinha'), { participantA: 'uid_rogue_truman_999', lastActivity: nowIso }));
-      await assertFails(updateDoc(doc(dbRogueTruman, 'rooms', 'truman-maezinha'), { participantB: 'uid_rogue_truman_999', lastActivity: nowIso }));
-      await assertFails(getDoc(doc(dbRogueTruman, 'messages', legacyMsgT)));
-      await assertFails(getDocs(query(collection(dbRogueTruman, 'messages'), where('room', '==', 'truman-maezinha'))));
-      await assertFails(
-        setDoc(doc(dbRogueTruman, 'messages', 'truman-maezinha_cli_rogue_1'), {
-          messageId: 'truman-maezinha_cli_rogue_1',
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_rogue_truman_999',
-          text: 'Tentativa por coincidência de nome',
-          clientId: 'cli_rogue_1',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
-      // C com sender: 'Truman' também continua bloqueado
-      await assertFails(
-        setDoc(doc(dbC, 'messages', 'truman-maezinha_cli_rogue_c'), {
-          messageId: 'truman-maezinha_cli_rogue_c',
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: uidC,
-          text: 'Tentativa C com nome Truman',
-          clientId: 'cli_rogue_c',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
-
-      // Recria sala legada pré-UID (usr_truman / usr_maezinha) com mensagem histórica via Admin do Emulador
+    await testCase('13. Documentos semeados em /rooms e /messages permanecem inacessíveis a todos os clientes (incl. Admin)', async () => {
       await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
         const adminDb = adminCtx.firestore();
-        await setDoc(doc(adminDb, 'rooms', 'truman-maezinha'), {
-          roomId: 'truman-maezinha',
-          participantA: 'usr_truman',
-          participantAName: 'Truman',
-          participantB: 'usr_maezinha',
-          participantBName: 'Mãezinha',
+        await setDoc(doc(adminDb, 'rooms', closedRoomId), {
+          roomId: closedRoomId,
+          participantA: uidA,
+          participantAName: 'Conta A',
+          participantB: uidB,
+          participantBName: 'Conta B',
           createdAt: nowIso,
           lastActivity: nowIso,
         });
-        await setDoc(doc(adminDb, 'messages', 'truman-maezinha_hist_1'), {
-          messageId: 'truman-maezinha_hist_1',
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'usr_truman',
-          text: 'Mensagem histórica antes de vincular UID',
+        await setDoc(doc(adminDb, 'messages', closedMsgId), {
+          messageId: closedMsgId,
+          room: closedRoomId,
+          sender: 'Conta A',
+          senderId: uidA,
+          text: 'Histórico selado',
           clientId: 'cli_hist_1',
           createdAt: nowIso,
           status: 'synced',
         });
       });
 
-      // Antes de vincular UID real, nem mesmo Truman/Mãezinha ou impostor lê/escreve /messages sem UID vinculado
-      await assertFails(getDoc(doc(dbRogueTruman, 'messages', 'truman-maezinha_hist_1')));
-      await assertFails(getDoc(doc(dbTruman, 'messages', 'truman-maezinha_hist_1')));
+      await assertFails(getDoc(doc(dbA, 'rooms', closedRoomId)));
+      await assertFails(getDoc(doc(dbB, 'rooms', closedRoomId)));
+      await assertFails(getDoc(doc(dbC, 'rooms', closedRoomId)));
+      await assertFails(getDoc(doc(dbAdmin, 'rooms', closedRoomId)));
+      await assertFails(updateDoc(doc(dbA, 'rooms', closedRoomId), { lastActivity: new Date().toISOString() }));
+      await assertFails(deleteDoc(doc(dbA, 'rooms', closedRoomId)));
 
-      // Recuperação segura: Truman vincula participantA ao seu UID real e Mãezinha vincula participantB ao seu UID real
-      await assertSucceeds(getDoc(doc(dbTruman, 'rooms', 'truman-maezinha')));
-      await assertSucceeds(
-        updateDoc(doc(dbTruman, 'rooms', 'truman-maezinha'), {
-          participantA: 'uid_truman_852456',
-          lastActivity: new Date().toISOString(),
-        })
-      );
-      await assertSucceeds(
-        updateDoc(doc(dbMaezinha, 'rooms', 'truman-maezinha'), {
-          participantB: 'uid_maezinha_135790',
-          lastActivity: new Date().toISOString(),
-        })
-      );
-
-      // Após vinculação, ambos recuperam o histórico e enviam mensagens; impostor permanece bloqueado
-      const histSnap = await assertSucceeds(getDoc(doc(dbMaezinha, 'messages', 'truman-maezinha_hist_1')));
-      assert(histSnap.exists(), 'Mãezinha deve recuperar mensagem histórica após vinculação de UID');
-      await assertSucceeds(
-        setDoc(doc(dbTruman, 'messages', 'truman-maezinha_cli_pos_rec'), {
-          messageId: 'truman-maezinha_cli_pos_rec',
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_truman_852456',
-          text: 'Sala recuperada com Truman em A e Mãezinha em B',
-          clientId: 'cli_pos_rec',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
-      await assertFails(getDoc(doc(dbRogueTruman, 'messages', 'truman-maezinha_hist_1')));
-      await assertFails(getDoc(doc(dbRogueTruman, 'rooms', 'truman-maezinha')));
-
-      // Verifica também criação com Truman em A e adesão inicial de Mãezinha em B (slot vazio)
-      await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
-        await deleteDoc(doc(adminCtx.firestore(), 'rooms', 'truman-maezinha'));
-      });
-      await assertSucceeds(
-        setDoc(doc(dbTruman, 'rooms', 'truman-maezinha'), {
-          roomId: 'truman-maezinha',
-          participantA: 'uid_truman_852456',
-          participantAName: 'Truman',
-          participantB: null,
-          participantBName: null,
-          createdAt: nowIso,
-          lastActivity: nowIso,
-        })
-      );
-      await assertSucceeds(
-        updateDoc(doc(dbMaezinha, 'rooms', 'truman-maezinha'), {
-          participantB: 'uid_maezinha_135790',
-          participantBName: 'Mãezinha',
-          lastActivity: new Date().toISOString(),
-        })
-      );
-      await assertSucceeds(
-        setDoc(doc(dbMaezinha, 'messages', 'truman-maezinha_cli_ab_ok'), {
-          messageId: 'truman-maezinha_cli_ab_ok',
-          room: 'truman-maezinha',
-          sender: 'Mãezinha',
-          senderId: 'uid_maezinha_135790',
-          text: 'Adesão inicial em B confirmada',
-          clientId: 'cli_ab_ok',
-          createdAt: nowIso,
-          status: 'synced',
-        })
-      );
+      await assertFails(getDoc(doc(dbA, 'messages', closedMsgId)));
+      await assertFails(getDoc(doc(dbB, 'messages', closedMsgId)));
+      await assertFails(getDoc(doc(dbAdmin, 'messages', closedMsgId)));
+      await assertFails(getDocs(query(collection(dbA, 'messages'), where('room', '==', closedRoomId))));
+      await assertFails(updateDoc(doc(dbA, 'messages', closedMsgId), { deletedFor: arrayUnion(uidA) }));
+      await assertFails(deleteDoc(doc(dbA, 'messages', closedMsgId)));
     });
 
     // -----------------------------------------------------------------------
@@ -1116,7 +941,7 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(getDoc(doc(dbUnauth, 'conversations', 'conv_inexistente_999', 'messages', 'msg_inexistente_999')));
       await assertFails(getDoc(doc(dbUnauth, 'conversationInvites', 'conv_inexistente_999')));
       await assertFails(getDoc(doc(dbUnauth, 'rooms', 'sala_inexistente_999')));
-      await assertFails(getDoc(doc(dbUnauth, 'rooms', 'truman-maezinha')));
+      await assertFails(getDoc(doc(dbUnauth, 'rooms', closedRoomId)));
       await assertFails(getDoc(doc(dbUnauth, 'messages', 'msg_inexistente_999')));
 
       // Autenticado ainda consegue verificar existência prévia de conversa/convite inexistente
@@ -1283,38 +1108,14 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(getDocs(collection(dbAdmin, 'conversations')));
       await assertFails(getDoc(doc(dbAdmin, 'conversations', convAB, 'messages', msgIdA1)));
       await assertFails(getDocs(collection(dbAdmin, 'conversations', convAB, 'messages')));
-      await assertFails(getDoc(doc(dbAdmin, 'rooms', 'truman-maezinha')));
+      await assertFails(getDoc(doc(dbAdmin, 'rooms', closedRoomId)));
       await assertFails(getDocs(collection(dbAdmin, 'rooms')));
-      await assertFails(getDoc(doc(dbAdmin, 'messages', legacyMsgT)));
+      await assertFails(getDoc(doc(dbAdmin, 'messages', closedMsgId)));
       await assertFails(getDocs(collection(dbAdmin, 'messages')));
 
       // Admin não pode alterar displayName nem apagar contas
       await assertFails(updateDoc(doc(dbAdmin, 'userProfiles', talkIdA), { displayName: 'AlteradoAdmin' }));
       await assertFails(deleteDoc(doc(dbAdmin, 'userProfiles', talkIdA)));
-
-      // LEGADO PROTEGIDO: Mesmo que exista perfil de Truman/Mãezinha, Admin NÃO pode desactivar UIDs legados
-      const legacyTrumanProfileId = 'TM-TRUM-8524';
-      const legacyMaezinhaProfileId = 'TM-MAEZ-1357';
-      await testEnv.withSecurityRulesDisabled(async (emulAdminCtx) => {
-        const emulDb = emulAdminCtx.firestore();
-        await setDoc(doc(emulDb, 'userProfiles', legacyTrumanProfileId), {
-          talk2tmId: legacyTrumanProfileId,
-          uid: 'uid_truman_852456',
-          displayName: 'Truman',
-          active: true,
-          createdAt: nowIso,
-        });
-        await setDoc(doc(emulDb, 'userProfiles', legacyMaezinhaProfileId), {
-          talk2tmId: legacyMaezinhaProfileId,
-          uid: 'uid_maezinha_135790',
-          displayName: 'Mãezinha',
-          active: true,
-          createdAt: nowIso,
-        });
-      });
-
-      await assertFails(updateDoc(doc(dbAdmin, 'userProfiles', legacyTrumanProfileId), { active: false }));
-      await assertFails(updateDoc(doc(dbAdmin, 'userProfiles', legacyMaezinhaProfileId), { active: false }));
     });
 
     // -----------------------------------------------------------------------
@@ -1380,16 +1181,15 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
-      //    e) Truman e Mãezinha continuam totalmente operacionais sem impacto
-      const legAfterSuspendId = 'truman-maezinha_cli_leg_ok_suspended_others';
-      await assertSucceeds(
-        setDoc(doc(dbTruman, 'messages', legAfterSuspendId), {
-          messageId: legAfterSuspendId,
-          room: 'truman-maezinha',
-          sender: 'Truman',
-          senderId: 'uid_truman_852456',
-          text: 'Legado intacto!',
-          clientId: 'cli_leg_ok',
+      //    e) /messages de topo permanece bloqueado também durante suspensão
+      await assertFails(
+        setDoc(doc(dbA, 'messages', 'msg_blocked_closed'), {
+          messageId: 'msg_blocked_closed',
+          room: closedRoomId,
+          sender: 'Conta A',
+          senderId: uidA,
+          text: 'Topo fechado',
+          clientId: 'cli_closed_susp',
           createdAt: new Date().toISOString(),
           status: 'synced',
         })
@@ -2003,6 +1803,9 @@ async function runEmulatorRulesTests(): Promise<void> {
       );
       await assertFails(getDoc(doc(f3DbC, 'userBlocks', blockABId)));
       await assertFails(getDoc(doc(dbUnauth, 'userBlocks', blockABId)));
+      // SEC-001-F01: blockedUid (B) e terceiro (C) NÃO podem remover o bloqueio criado por A (blockerUid)
+      await assertFails(deleteDoc(doc(f3DbB, 'userBlocks', blockABId)));
+      await assertFails(deleteDoc(doc(f3DbC, 'userBlocks', blockABId)));
 
       // Após bloqueio, B não consegue enviar mensagens nem actualizar leitura em convAB, nem enviar like ou convite para A
       await assertFails(
@@ -2170,6 +1973,47 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
+      // SEC-001-F02: dayKey falsificado (passado/futuro fora de UTC ±1 dia) é rejeitado em create e update
+      await assertFails(
+        setDoc(doc(f3DbC, 'userRateLimits', f3UidC), {
+          uid: f3UidC,
+          dayKey: '2020-01-01',
+          likeDayKey: '2020-01-01',
+          likeCountToday: 0,
+          reportDayKey: '2020-01-01',
+          reportCountToday: 0,
+          inviteDayKey: '2020-01-01',
+          inviteCountToday: 0,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        setDoc(doc(f3DbC, 'userRateLimits', f3UidC), {
+          uid: f3UidC,
+          dayKey: '2099-12-31',
+          likeDayKey: '2099-12-31',
+          likeCountToday: 0,
+          reportDayKey: '2099-12-31',
+          reportCountToday: 0,
+          inviteDayKey: '2099-12-31',
+          inviteCountToday: 0,
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f3DbA, 'userRateLimits', f3UidA), {
+          dayKey: '2099-12-31',
+          updatedAt: nowIso,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(f3DbA, 'userRateLimits', f3UidA), {
+          reportDayKey: '2020-01-01',
+          reportCountToday: 0,
+          updatedAt: nowIso,
+        })
+      );
+
       // Likes válidos até o limite de 5/dia (criando um like de A para C)
       const batchLikeAC = writeBatch(f3DbA);
       batchLikeAC.set(doc(f3DbA, 'userRateLimits', f3UidA), {
@@ -2197,12 +2041,12 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(deleteDoc(doc(f3DbA, 'datingProfiles', f3UidA)));
       await assertFails(deleteDoc(doc(f3DbA, 'conversations', f3ConvAB)));
       await assertFails(
-        updateDoc(doc(dbTruman, 'users', 'uid_truman_852456'), {
+        updateDoc(doc(f3DbB, 'users', f3UidA), {
           accountStatus: 'deleting',
           deletionRequestedAt: nowIso,
         })
       );
-      await assertFails(deleteDoc(doc(dbTruman, 'users', 'uid_truman_852456')));
+      await assertFails(deleteDoc(doc(f3DbB, 'users', f3UidA)));
       await assertFails(
         updateDoc(doc(f3DbA, 'users', f3UidA), {
           accountStatus: 'hacked',
@@ -2450,14 +2294,6 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(
         updateDoc(doc(f4DbB, 'datingProfiles', f4UidA), {
           photoStatus: 'rejected',
-          updatedAt: nowIso,
-        })
-      );
-
-      // Admin não pode moderar perfil com UID legado protegido
-      await assertFails(
-        updateDoc(doc(dbAdmin, 'datingProfiles', 'uid_truman_852456'), {
-          suspended: true,
           updatedAt: nowIso,
         })
       );
@@ -2715,15 +2551,16 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(getDocs(query(collection(dbAdminUnverified, 'growthTelemetry'), limit(10))));
 
       // 2. datingMatches: criação do Match + transição única chatStarted: true pelo participante
+      const f5DayKey = nowIso.slice(0, 10);
       const likeABBatch = writeBatch(f5DbA);
       likeABBatch.set(doc(f5DbA, 'userRateLimits', f5UidA), {
         uid: f5UidA,
-        dayKey: '2026-11-26',
-        likeDayKey: '2026-11-26',
+        dayKey: f5DayKey,
+        likeDayKey: f5DayKey,
         likeCountToday: 1,
-        reportDayKey: '2026-11-26',
+        reportDayKey: f5DayKey,
         reportCountToday: 0,
-        inviteDayKey: '2026-11-26',
+        inviteDayKey: f5DayKey,
         inviteCountToday: 0,
         updatedAt: nowIso,
       });
@@ -2742,12 +2579,12 @@ async function runEmulatorRulesTests(): Promise<void> {
       const matchBatch = writeBatch(f5DbB);
       matchBatch.set(doc(f5DbB, 'userRateLimits', f5UidB), {
         uid: f5UidB,
-        dayKey: '2026-11-26',
-        likeDayKey: '2026-11-26',
+        dayKey: f5DayKey,
+        likeDayKey: f5DayKey,
         likeCountToday: 1,
-        reportDayKey: '2026-11-26',
+        reportDayKey: f5DayKey,
         reportCountToday: 0,
-        inviteDayKey: '2026-11-26',
+        inviteDayKey: f5DayKey,
         inviteCountToday: 0,
         updatedAt: nowIso,
       });
@@ -3052,13 +2889,6 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(
         updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', pUidA), {
           active: false,
-          updatedAt: nowIso,
-        })
-      );
-      await assertFails(
-        updateDoc(doc(ctxAdmin.firestore(), 'publicDirectory', 'uid_truman_852456'), {
-          active: false,
-          photoUrl: null,
           updatedAt: nowIso,
         })
       );
@@ -3531,6 +3361,21 @@ async function runEmulatorRulesTests(): Promise<void> {
         })
       );
 
+      // SEC-001-F07: check-in próprio ANTES da janela [scheduledAt - 15m, expiresAt] deve falhar
+      await assertFails(
+        updateDoc(doc(dbB, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+
+      // Posiciona scheduledAt dentro da janela ativa [scheduledAt - 15m, expiresAt] para testar check-in válido
+      await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+        await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
+          scheduledAt: Timestamp.fromMillis(Date.now() - 5 * 60_000),
+        });
+      });
+
       // B faz check-in próprio idempotente mantendo codeHash igual; depois A não pode remover B de verifiedBy
       await assertSucceeds(
         updateDoc(doc(dbB, 'activities', actId), {
@@ -3544,6 +3389,25 @@ async function runEmulatorRulesTests(): Promise<void> {
           updatedAt: Timestamp.now(),
         })
       );
+
+      // SEC-001-F07: check-in próprio APÓS expiresAt deve falhar
+      await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+        await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
+          scheduledAt: Timestamp.fromMillis(Date.now() - 4 * 3600_000),
+          expiresAt: Timestamp.fromMillis(Date.now() - 60_000),
+        });
+      });
+      await assertFails(
+        updateDoc(doc(dbA, 'activities', actId), {
+          checkIn: { codeHash: hashFreshConfirm, verifiedBy: [uidB, uidA] },
+          updatedAt: Timestamp.now(),
+        })
+      );
+      await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+        await updateDoc(doc(adminCtx.firestore(), 'activities', actId), {
+          expiresAt: Timestamp.fromMillis(Date.now() + 24 * 3600_000),
+        });
+      });
 
       // Cancelar sem rotacionar codeHash ou sem limpar verifiedBy falha; cancelar correctamente funciona e trava mutações posteriores
       await assertFails(

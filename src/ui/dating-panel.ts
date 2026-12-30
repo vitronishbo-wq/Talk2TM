@@ -23,7 +23,6 @@ import {
   validateDatingFilters,
   validateDatingProfileInput,
 } from '../dating';
-import { isProtectedLegacyUid } from '../identity';
 import {
   compressImageToDatingWebP,
   DatingPhotoError,
@@ -465,7 +464,6 @@ export class DatingPanel {
     const out: PublicDirectoryEntry[] = [];
     for (const entry of this.directoryEntries) {
       if (!entry?.uid || entry.uid === this.activeUid || seen.has(entry.uid)) continue;
-      if (isProtectedLegacyUid(entry.uid)) continue;
       if (isConfirmedNonHumanAccount(entry as unknown as Partial<DatingProfile> & Record<string, unknown>)) {
         continue;
       }

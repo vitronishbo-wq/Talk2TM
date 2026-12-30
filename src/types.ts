@@ -44,7 +44,6 @@ export interface UserSession {
   phoneMasked?: string;
   email?: string;
   emailVerified?: boolean;
-  legacyOrigin?: 'Truman' | 'Mãezinha';
   registrationCompleted?: boolean;
   requiresGoogleLink?: boolean;
   googleLinked?: boolean;
@@ -76,7 +75,6 @@ export interface UserAccount {
   createdAt: string;
   phoneHash?: string;
   phoneMasked?: string;
-  legacyOrigin?: 'Truman' | 'Mãezinha';
   registrationCompleted?: boolean;
   googleLinked?: boolean;
   accountStatus?: 'active' | 'deleting';

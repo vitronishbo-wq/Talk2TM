@@ -2,9 +2,7 @@ import { ChatConfig } from './types';
 import type { LanguagePreference } from './i18n/types';
 
 /**
- * Talk2TM — Configurações e Credenciais
- * Truman: senha 852456
- * Mãezinha: senha 135790
+ * Talk2TM — Configurações da Aplicação
  */
 export const CONFIG: ChatConfig = {
   ROOM_MAX_LENGTH: 32,
@@ -13,80 +11,6 @@ export const CONFIG: ChatConfig = {
   HISTORY_LIMIT: 50,
   MAX_PARTICIPANTS: 2,
 };
-
-export const ALLOWED_USERS = ['Truman', 'Mãezinha'] as const;
-export type AllowedUser = (typeof ALLOWED_USERS)[number];
-
-export const ACCESS_CONFIG = {
-  DEFAULT_ROOM: 'truman-maezinha',
-  USERS: ALLOWED_USERS,
-  CREDENTIALS: {
-    '852456': 'Truman',
-    '135790': 'Mãezinha',
-  } as Record<string, AllowedUser>,
-};
-
-/**
- * Credenciais pré-provisionadas para autenticação silenciosa no Firebase Auth
- * Mapeadas de forma opaca aos PINs de entrada.
- */
-export const USER_AUTH_CREDENTIALS: Record<AllowedUser, { email: string; pass: string; pinPass: string; fallbackUid: string }> = {
-  Truman: {
-    email: 'truman@talk2tm.internal',
-    pass: 'Truman#852456!Sec',
-    pinPass: '852456',
-    fallbackUid: 'uid_truman_852456',
-  },
-  Mãezinha: {
-    email: 'maezinha@talk2tm.internal',
-    pass: 'Maezinha#135790!Sec',
-    pinPass: '135790',
-    fallbackUid: 'uid_maezinha_135790',
-  },
-};
-
-export const LEGACY_MIGRATION_CONFIG: Record<
-  AllowedUser,
-  {
-    talk2tmId: string;
-    defaultDisplayName: string;
-    requiresGoogleLink: boolean;
-    legacyEmail: string;
-  }
-> = {
-  Truman: {
-    talk2tmId: 'TM-TRMN-8524',
-    defaultDisplayName: 'Truman',
-    requiresGoogleLink: true,
-    legacyEmail: USER_AUTH_CREDENTIALS.Truman.email,
-  },
-  Mãezinha: {
-    talk2tmId: 'TM-MAEZ-1357',
-    defaultDisplayName: 'Mãezinha',
-    requiresGoogleLink: false,
-    legacyEmail: USER_AUTH_CREDENTIALS.Mãezinha.email,
-  },
-};
-
-export function getLegacyOriginForEmail(email?: string | null): AllowedUser | null {
-  const clean = (email || '').trim().toLowerCase();
-  if (!clean) return null;
-  if (clean === USER_AUTH_CREDENTIALS.Truman.email) return 'Truman';
-  if (clean === USER_AUTH_CREDENTIALS.Mãezinha.email) return 'Mãezinha';
-  return null;
-}
-
-export function getCredentialsByUser(user: AllowedUser) {
-  return USER_AUTH_CREDENTIALS[user];
-}
-
-export function getUserByPin(pin: string): AllowedUser | null {
-  const cleanPin = pin.trim();
-  if (cleanPin in ACCESS_CONFIG.CREDENTIALS) {
-    return ACCESS_CONFIG.CREDENTIALS[cleanPin];
-  }
-  return null;
-}
 
 export type AppAppearanceMode = 'talk2tm';
 export type AppThemeMode = 'obsidian' | 'alabaster';

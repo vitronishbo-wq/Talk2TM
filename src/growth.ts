@@ -22,7 +22,6 @@ import type {
   UserProfile,
 } from './types';
 
-const PROTECTED_LEGACY_UIDS = new Set(['uid_truman_852456', 'uid_maezinha_135790']);
 const ACTIVITY_PING_PREFIX = 'talk2tm_activity_ping_v1_';
 const FUNNEL_MILESTONE_PREFIX = 'talk2tm_funnel_v1_';
 const ACTIVITY_PING_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -105,7 +104,7 @@ export async function recordUserWeeklyActivityIfNeeded(params: {
   forceCitySync?: boolean;
 }): Promise<void> {
   const uid = (params.uid || '').trim();
-  if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return;
+  if (!uid) return;
 
   const nowMs = Date.now();
   const todayKey = getLocalDateDayKey(new Date(nowMs));
@@ -271,7 +270,7 @@ export async function recordFunnelMilestoneIfNeeded(
   }
 ): Promise<boolean> {
   const uid = (uidInput || '').trim();
-  if (!uid || PROTECTED_LEGACY_UIDS.has(uid)) return false;
+  if (!uid) return false;
 
   const initialCache = readLocalFunnelCache(uid);
   if (initialCache[milestone]) {
@@ -383,7 +382,7 @@ export function computeGrowthMetricsSummary(input: {
   const weekStartIso = getWeekWindowStartIso(nowMs);
 
   const nonLegacyUsers = input.userProfiles.filter(
-    (u) => u && u.uid && !PROTECTED_LEGACY_UIDS.has(u.uid)
+    (u) => u && u.uid
   );
   const activeUserUids = new Set<string>();
   for (const u of nonLegacyUsers) {
@@ -394,26 +393,26 @@ export function computeGrowthMetricsSummary(input: {
   const totalActiveUsers = activeUserUids.size;
 
   const nonLegacyDating = input.datingProfiles.filter(
-    (d) => d && d.uid && !PROTECTED_LEGACY_UIDS.has(d.uid)
+    (d) => d && d.uid
   );
   const activeDatingProfiles = nonLegacyDating.filter((d) => d.suspended !== true);
   const totalDatingProfiles = activeDatingProfiles.length;
 
   // 1. Aquisição (Convites & Conversões)
   const validAttributions = input.referralAttributions.filter(
-    (a) => a && a.newUid && !PROTECTED_LEGACY_UIDS.has(a.newUid)
+    (a) => a && a.newUid
   );
   const referralConvertedUsers = validAttributions.length;
   const referralConversionSharePercent = roundPercent(referralConvertedUsers, totalActiveUsers);
 
   const totalReferralShares = input.referralStats.reduce((sum, s) => {
-    if (!s || PROTECTED_LEGACY_UIDS.has(s.uid)) return sum;
+    if (!s) return sum;
     const count = typeof s.invitesSharedCount === 'number' && s.invitesSharedCount > 0 ? s.invitesSharedCount : 0;
     return sum + count;
   }, 0);
 
   const totalActiveReferralLinks = input.referralLinks.filter(
-    (l) => l && l.active !== false && !PROTECTED_LEGACY_UIDS.has(l.referrerUid)
+    (l) => l && l.active !== false
   ).length;
 
   // Taxa de conversão: se partilhas >= conversões, calcula direto; se houver cliques não rastreados, limita visualmente a 100%
@@ -423,11 +422,7 @@ export function computeGrowthMetricsSummary(input: {
 
   // 2. Engajamento (Matches & Conversas Iniciadas após Match)
   const validMatches = input.datingMatches.filter(
-    (m) =>
-      m &&
-      m.matchId &&
-      !PROTECTED_LEGACY_UIDS.has(m.participantA) &&
-      !PROTECTED_LEGACY_UIDS.has(m.participantB)
+    (m) => m && m.matchId
   );
   const totalMatchesCreated = validMatches.length;
   const activeMatchedCount = validMatches.filter((m) => m.status === 'matched').length;
@@ -443,7 +438,7 @@ export function computeGrowthMetricsSummary(input: {
   // 3. Retenção Semanal (WAU)
   const weeklyActiveUids = new Set<string>();
   for (const tRec of input.growthTelemetry) {
-    if (!tRec || !tRec.uid || PROTECTED_LEGACY_UIDS.has(tRec.uid)) continue;
+    if (!tRec || !tRec.uid) continue;
     if (totalActiveUsers > 0 && !activeUserUids.has(tRec.uid)) continue;
     if (tRec.lastActiveAt && tRec.lastActiveAt >= weekStartIso) {
       weeklyActiveUids.add(tRec.uid);
@@ -471,7 +466,7 @@ export function computeGrowthMetricsSummary(input: {
     }
   }
   for (const tRec of input.growthTelemetry) {
-    if (!tRec || !tRec.uid || PROTECTED_LEGACY_UIDS.has(tRec.uid)) continue;
+    if (!tRec || !tRec.uid) continue;
     if (totalActiveUsers > 0 && !activeUserUids.has(tRec.uid)) continue;
     if (userLocationByUid.has(tRec.uid)) continue;
     const city = (tRec.city || '').trim();
@@ -518,7 +513,7 @@ export function computeGrowthMetricsSummary(input: {
   const funnelCheckInUids = new Set<string>();
 
   for (const tRec of input.growthTelemetry) {
-    if (!tRec || !tRec.uid || PROTECTED_LEGACY_UIDS.has(tRec.uid)) continue;
+    if (!tRec || !tRec.uid) continue;
     if (totalActiveUsers > 0 && !activeUserUids.has(tRec.uid)) continue;
     if (tRec.funnelOnboardingAt) funnelOnboardingUids.add(tRec.uid);
     if (tRec.funnelPhotoApprovedAt) funnelPhotoUids.add(tRec.uid);

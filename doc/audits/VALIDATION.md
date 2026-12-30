@@ -78,3 +78,99 @@
 
 - **Pendentes de decisão humana (`DEC-010`):** `ARQ-002-F10` (`package-lock.json` ausente / `bun.lock` `5feec51c…`), revisão `vite.config.ts` (`95669050…`), pin `firebase-tools` (`ci.yml:43`, `firebase-deploy.yml:45,72`).
 - **Gates preservados (zero promoção):** `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED` · `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD`.
+
+## 5. Fecho Local `SEC-001-F06` — Expurgo Legado no Cliente & Scan `dist/` (`2026-12-30T16:42:04Z`)
+
+> **Limite de confiança sem `.git`:** neste contentor sem `.git`, `sha256sum` prova **apenas integridade intra-sessão** — **não** prova autoria, histórico, sincronia remota nem fecho de `SEC-001`/`DAT-001` em produção.
+> **Gates preservados (zero promoção):** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **Escopo concluído (cliente & testes):** removidos credenciais, fluxos de login e migração legados em `16` ficheiros (`src/config.ts`, `src/app.ts`, `src/ui/lockscreen.ts`, `src/ui/dom.ts`, `src/identity.ts`, `src/types.ts`, `src/firebase/firestore.ts`, `src/firebase/diagnostic.ts`, `src/firebase/admin.ts`, `src/growth.ts`, `src/privacy.ts`, `src/observability.ts`, **`src/dating.ts`**, **`src/ui/dating-panel.ts`**, `tests/talk2tm.test.ts`, `tests/verify-live-authz.ts`), sem stubs mortos.
+- **Preservados intactos:** `plan = 'Base Orgânico'` e contas `u_<hash>@talk2tm.internal` (`src/utils/phone.ts`), bem como `firestore.rules`, `scripts/reset-accounts.mjs`, `.github/workflows/reset-accounts.yml`, `package.json`, `package-lock.json`, `bun.lock`, `vite.config.ts` e `AGENTS.md`.
+- **Varredura de segredos legados (`src/` e `dist/`):** **`0` ocorrências** em código-fonte `src/` e artefactos compilados em `dist/` (sem referências nominais a chunks voláteis).
+
+### 5.1 Resultados de Verificação (`SEC-001-F06`)
+
+| Verificação | Comando | Resultado | Nota |
+| :--- | :--- | :--- | :--- |
+| Governação (`local`) | `npm run check:governance` | **`PASS`** *(exit `0`)* | `7/7 INV-* PASS`; `ENV-GIT-CHECK`: não executado (`.git` ausente). |
+| TypeScript (`lint`) | `npm run lint` (`tsc --noEmit`) | **`PASS`** *(exit `0`)* | `0` erros em `src/` e `tests/`. |
+| Suite Unitária & Crypto | `npm test` | **`PASS`** *(exit `0`)* | `73/73` síncronos + `8/8` Media Engine + `67/67` assíncronos. |
+| Build Produção (`build`) | `npm run build` | **`PASS`** *(exit `0`)* | Bundle compilado em `dist/` sem erros. |
+| Scan Legado `src/` + `dist/` | Verificação regex sobre `src/` e `dist/` | **`PASS`** *(`0` hits)* | Zero credenciais/helpers legados no bundle cliente. |
+
+### 5.2 Snapshot SHA-256 Pós-`SEC-001-F06`
+
+| Ficheiro | Estado `SEC-001-F06` | SHA-256 |
+| :--- | :--- | :--- |
+| `src/config.ts` | Modificado (`EXPURGO LEGADO`) | `56f8da6bffb1f7affe12875222d78c953e185f38db08c213c78dbd7def6a386b` |
+| `src/app.ts` | Modificado (`EXPURGO LEGADO`) | `8230ec63fed30b5722a11129be9960929a21271c8efa0bc3f1ef133bf250795c` |
+| `src/ui/lockscreen.ts` | Modificado (`EXPURGO LEGADO`) | `1522248b8dfa6c9a6ee93fad0f5b7594dc0eba6ea7012488ed5a7cbb3d4df933` |
+| `src/ui/dom.ts` | Modificado (`EXPURGO LEGADO`) | `eee8b5e5c476d2e2a50bbff9d17013cbe751c0be413f7bbe3e15a667d7425524` |
+| `src/identity.ts` | Modificado (`EXPURGO LEGADO`) | `905afb61ab2a20aa614b2229a6ff97953ec8f65bdd599cfa24369b0e76210c73` |
+| `src/types.ts` | Modificado (`EXPURGO LEGADO`) | `998b4e3c8cce57a2998710307b800ecc6e42713802039825c1358d6aae4e3d63` |
+| `src/firebase/firestore.ts` | Modificado (`EXPURGO LEGADO`) | `bdef3b100d1004de51531181db4ee2c9c46d9247e001be44d295460ce4cccb56` |
+| `src/firebase/diagnostic.ts` | Modificado (`EXPURGO LEGADO`) | `4bfa011afed4833a8585b594aab991c85582a6b42edc095bf9f1babd753f2c98` |
+| `src/firebase/admin.ts` | Modificado (`EXPURGO LEGADO`) | `64e77717dc3d05a2062255fcfa847783aec7fe05ec23489a973f9b706007d08a` |
+| `src/growth.ts` | Modificado (`EXPURGO LEGADO`) | `354e1711579b9b6fe799232533aeb76ba0bd3ef146441c9b9dad1ced71403f23` |
+| `src/privacy.ts` | Modificado (`EXPURGO LEGADO`) | `65b35717171a75eb20308a31906ccdb2e9a819cd10464041e365890dc9257bac` |
+| `src/observability.ts` | Modificado (`EXPURGO LEGADO`) | `e84b35f0f2bde3a695aff967e014afef532600f151df2aa54ad2d0f3b80db0ff` |
+| `src/dating.ts` | Modificado (`EXPURGO LEGADO — import/uso isProtectedLegacyUid`) | `e9a752fd66ba2f50863061f9daada01b3604cd9e806a866d01b123565be6ae75` |
+| `src/ui/dating-panel.ts` | Modificado (`EXPURGO LEGADO — import/uso isProtectedLegacyUid`) | `de01925393a443aeeaba3cb55a7702b199f741dd1e53ff59522d920c52089618` |
+| `tests/talk2tm.test.ts` | Modificado (`ALINHADO SEC-001-F06`) | `ce020acb99e992c6159e0e7e05dd9d04d61e95696526a7826ab5f2c5be40265b` |
+| `tests/verify-live-authz.ts` | Modificado (`ENV VARS LIVE_AUTHZ_*`) | `02447d8f5f1c3c3f26e6de5d97eefe686731c3feb2844c9feec618346f4276fb` |
+| `src/utils/phone.ts` | Protegido (`INTACTO — u_<hash>`) | `f976c1b9642f4951f47c8de4b8046905b6918c129889b864cedcacb04eb7c493` |
+| `firestore.rules` | Protegido (`INTACTO`) | `8660e642b18de3bfd74a3ef7eb7dee768097a6631ef5e5511d06b0ceca8017c3` |
+| `scripts/reset-accounts.mjs` | Protegido (`INTACTO`) | `26288b85ae06e1b07ff65c59b551e43dbcc64c7b0d69b70aa49ef4881186c07b` |
+| `.github/workflows/reset-accounts.yml` | Protegido (`INTACTO`) | `de62921ac3a7fbe0b336bd8f78799454726b3b0588d7b5a6f948e3996494e416` |
+| `package.json` | Protegido (`INTACTO`) | `a75d8bf0bd90733d025c5534250e95266cfab9c95e88886ee2c3dd7b9c8f9a5b` |
+| `package-lock.json` | Protegido (`INTACTO — lockfileVersion 3`) | `752dbc23061514fc3cb65a245e7829548314b2e56ca3f4ba7a96723a17bc9ba4` |
+| `bun.lock` | Protegido (`INTACTO`) | `5feec51c55ab9abfaeb730cb286b597d64c8a658b1902646d31dacc25c8ea71a` |
+| `vite.config.ts` | Protegido (`INTACTO`) | `95669050c3080d6461bed7501f4a36e077ab2efd1aeef8933def93f0c622fbeb` |
+| `AGENTS.md` | Protegido (`INTACTO`) | `67f47772c70d129ae9cda201d3a72c68396ec24a7ea452647ca35771ed6c5143` |
+
+- **Pendentes fora da WL / ação humana:** rotação e limpeza de contas no Firebase Auth/Firestore de produção, `firestore.rules`, `scripts/reset-accounts.mjs`, `.github/workflows/reset-accounts.yml`, `AGENTS.md`, `.github/copilot-instructions.md`, revisão de `tests/test-realtime.ts:39` e execução de `npm run test:rules` (`NO_JAVA`).
+- **Fronteira operacional:** sem `.git` no contentor; `git push` e conferência de logs no GitHub Actions (`ci.yml`, `firebase-deploy.yml`) pertencem ao utilizador.
+
+## 6. `SEC-001-F06-FECHO` — Expurgo de Resíduos e Endurecimento de Regras (`2026-12-30T16:58:04Z`)
+
+> **Limite de confiança sem `.git`:** neste contentor sem `.git`, `sha256sum` prova **apenas integridade intra-sessão** — **não** prova autoria, histórico, origem anterior, sincronia remota nem estado de `SEC-001`/`DAT-001` em produção.
+> **Gates preservados (zero promoção):** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+> **Veredicto deste mandato:** **`BLOQUEADO`** — `npm test` falha em asserções legadas de `tests/talk2tm.test.ts` (fora da WL de `8` ficheiros).
+
+- **Resíduos removidos (6 ficheiros na WL):**
+  - `firestore.rules`: removidos helpers/fluxos legados (`isLegacyPairEmail`, `legacyDisplayNameForEmail`, `isProtectedLegacyUid`, `isRoomParticipant`, `canJoinOrRecoverLegacyRoom`, `isVerifiedLegacyBridgePair` e checagens associadas); `/rooms/{roomId}` e `/messages/{messageId}` de topo fechados (`allow read, write: if false;`); `isAdmin()` preservado.
+  - `firestore.rules` (`SEC-001-F01`): `userBlocks/{blockId}` `allow delete` exige `resource.data.blockerUid == request.auth.uid`.
+  - `firestore.rules` (`SEC-001-F02`): `formatUtcDayKey`/`isServerDayKey` vinculam `dayKey` em `userRateLimits` a `request.time` (UTC ±1 dia para tolerar fuso horário local do cliente sem falsificação arbitrária).
+  - `firestore.rules` (`SEC-001-F07`): `isValidActivityCheckInSelfVerify` exige janela `[scheduledAt - 15m, expiresAt]` mantendo `codeHash` imutável e `verifiedBy` append-only *(nota: prova criptográfica do segredo no servidor exige Cloud Function / backend dedicada)*.
+  - `scripts/reset-accounts.mjs`: removidos e-mails preservados fixos; aceita lista opcional em `RESET_PRESERVED_EMAILS`, mantendo `--confirm-reset`.
+  - `.github/workflows/reset-accounts.yml`: removidos nomes/e-mails/PINs legados; adicionado input opcional `preserved_emails` ligado a `RESET_PRESERVED_EMAILS`, mantendo `RESETAR_CONTAS` e `FIREBASE_SERVICE_ACCOUNT`.
+  - `AGENTS.md` e `.github/copilot-instructions.md`: removidos referências de modo calculadora e códigos/PINs fixos; atualizados para autenticação direta Talk2TM (`Governação AEG` e `Ordem Estrita` preservados).
+  - `tests/test-realtime.ts`: removido fallback de configuração/chave de API hardcoded (exige `firebase-applet-config.json` ou as `6` variáveis `VITE_FIREBASE_*`) e identificadores legados.
+- **Scan residual e sintaxe:** **`0` ocorrências** de nomes/PINs/helpers legados ou chaves de API nos `6` ficheiros editados; balanço estrutural `{}`/`()` em `firestore.rules` = `0`/`0` (sem validação semântica do emulador por `NO_JAVA`).
+
+### 6.1 Resultados de Verificação (`SEC-001-F06-FECHO`)
+
+| Verificação | Comando | Resultado | Exit Code | Nota |
+| :--- | :--- | :--- | :--- | :--- |
+| TypeScript | `npx tsc --noEmit` | **`PASS`** | `0` | `0` erros em `src/` e `tests/`. |
+| Governação (`local`) | `npm run check:governance` | **`PASS`** | `0` | `7/7 INV-* PASS`; `ENV-GIT-CHECK`: não executado (`.git` ausente). |
+| TypeScript (`lint`) | `npm run lint` | **`PASS`** | `0` | `0` erros em `src/` e `tests/`. |
+| Suite Unitária | `npm test` | **`FAIL`** | `1` | Bloqueado fora da WL: `tests/talk2tm.test.ts:1480` (`Mensagens legadas em /messages devem exigir senderId == request.auth.uid`); demais asserções legadas nas linhas `1497-1503`, `1555`, `1725-1728`, `1803`, `1812`. |
+| Build Produção | `npm run build` | **`PASS`** | `0` | Artefactos gerados em `dist/` (sem nomes de chunks voláteis em `doc/`). |
+| Firestore Emulator | `npm run test:rules` | **`NÃO EXECUTADO`** | — | `NO_JAVA` (`fora de escopo`); alerta CI: `tests/firestore.rules.test.ts:105` e casos legados da sala `/rooms` requerem atualização na WL antes do CI passar. |
+
+### 6.2 Snapshot SHA-256 (`SEC-001-F06-FECHO`)
+
+| Ficheiro | Estado | SHA-256 |
+| :--- | :--- | :--- |
+| `firestore.rules` | Modificado (WL) | `65276254909e047bf2465c692595d719c62ed1312130675d31cc0b649060f428` |
+| `scripts/reset-accounts.mjs` | Modificado (WL) | `966a5c4707165e6601690195087b43c87a239bd557437d847178fd7fb904b58f` |
+| `.github/workflows/reset-accounts.yml` | Modificado (WL) | `9c594c95d240168c759d6964744738aef05c03e4d170f7925bd7446f51494aec` |
+| `AGENTS.md` | Modificado (WL) | `79ed56e07c858d5fc380a8e3c5596252eb35f6ff0defe0fc2f3e7d3954685cf2` |
+| `.github/copilot-instructions.md` | Modificado (WL) | `06bf14002a967d6b95d635e32d06e844c5e2905bd2f46c3528dfe8a500adc7e4` |
+| `tests/test-realtime.ts` | Modificado (WL) | `a5b4f77918414b33cdd77d0911ecde4353ed1f6e4bc29da95a73144d6ca327a1` |
+| `tests/talk2tm.test.ts` | Fora da WL (`INTACTO`) | `ce020acb99e992c6159e0e7e05dd9d04d61e95696526a7826ab5f2c5be40265b` |
+| `tests/firestore.rules.test.ts` | Fora da WL (`INTACTO`) | `bfbe725601c0f67029434c5c7e4b18474081c19e524e1620e80164332c144db3` |
+
+- **Pedido mínimo de expansão de WL:** `tests/talk2tm.test.ts` e `tests/firestore.rules.test.ts` (alinhar asserções às regras pós-expurgo e adicionar regressões `SEC-001-F01`/`F02`/`F07`).
+- **Ações humanas pós-push:** confirmar CI (`npm run test:rules` em Java disponível), limpar contas legadas em Auth/Firestore de produção, publicar regras (`firebase deploy --only firestore:rules`) e executar `git push`.

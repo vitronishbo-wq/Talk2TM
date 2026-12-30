@@ -91,8 +91,6 @@ import {
   LocalIdentity,
   buildPickerAccountSummary,
   getAllLocalIdentities,
-  isMigratedAccountIncomplete,
-  isProtectedLegacyUid,
   validateAccountEmail,
   validateLocalPin,
   validateUsername,
@@ -242,12 +240,6 @@ export interface UIEvents {
   onFetchExplorableProfile?: (uid: string) => Promise<Partial<ExplorableProfileTarget> | null>;
   onInviteExplorableProfile?: (target: ExplorableProfileTarget) => Promise<void>;
   onLinkGoogleAccount?: () => Promise<{ googleEmail: string }>;
-  onCompleteMigratedRegistration?: (params: {
-    username: string;
-    phone: string;
-    email: string;
-    newPin?: string;
-  }) => Promise<{ verificationEmailSent: boolean }>;
   onPrefillChatConversation?: (conversationId: string, draftText: string) => Promise<void>;
   onRequestPreMatchMedia?: (params: {
     peerUid: string;
@@ -816,9 +808,6 @@ export class ChatUI {
 
     // 1. Tela de entrada direta Talk2TM
     this.lockScreen = new Talk2TMLockScreen(this.appWrapper, {
-      onUnlock: (_user, pin) => {
-        this.events.onUnlockByPin(pin);
-      },
       onCheckCustomPin: this.events.onCheckCustomPin,
       onLoginWithIdentifier: this.events.onLoginWithIdentifier,
       onCheckPinAttemptBlocked: this.events.onCheckPinAttemptBlocked,
@@ -3284,7 +3273,7 @@ export class ChatUI {
       }
     } else if (dest === 'account') {
       const uid = this.currentSession?.userId || '';
-      if (uid && !isProtectedLegacyUid(uid) && this.events.onLoadAccountPrivacy) {
+      if (uid && this.events.onLoadAccountPrivacy) {
         void this.events.onLoadAccountPrivacy().then((loaded) => {
           if (this.currentSession?.userId === uid) {
             this.updateAccountPrivacyState(loaded);
@@ -4509,72 +4498,7 @@ export class ChatUI {
     this.regFormEl.addEventListener('submit', async (e) => {
       e.preventDefault();
       this.regErrorEl.textContent = '';
-      const activeSess = this.regActiveSession || this.currentSession;
-      if (!activeSess || !this.events.onCompleteMigratedRegistration) return;
-
-      const isTruman = activeSess.legacyOrigin === 'Truman';
-      if (isTruman && !activeSess.googleLinked) {
-        this.regErrorEl.textContent = t('reg.googleRequiredErr');
-        return;
-      }
-
-      const userCheck = validateUsername(this.regUsernameInput.value);
-      if (!userCheck.valid) {
-        this.regErrorEl.textContent = userCheck.error || t('onboarding.errNameRequired');
-        return;
-      }
-
-      const phoneCheck = this.regPhoneField.validate();
-      if (!phoneCheck.valid || !phoneCheck.e164) {
-        this.regErrorEl.textContent = phoneCheck.error || t('onboarding.errPhoneInvalid');
-        return;
-      }
-
-      const rawEmail = this.regEmailInput.value.trim();
-      let finalEmail = '';
-      if (!isTruman || rawEmail) {
-        const emailCheck = validateAccountEmail(rawEmail);
-        if (!emailCheck.valid || !emailCheck.email) {
-          this.regErrorEl.textContent = emailCheck.error || t('onboarding.errEmailInvalid');
-          return;
-        }
-        finalEmail = emailCheck.email;
-      } else {
-        finalEmail = activeSess.googleEmail || '';
-      }
-
-      const rawPin = this.regPinInput.value.trim();
-      if (rawPin) {
-        if (!/^\d{6,}$/.test(rawPin)) {
-          this.regErrorEl.textContent = t('onboarding.errPinFormat');
-          return;
-        }
-        const pinCheck = await validateLocalPin(rawPin, false);
-        if (!pinCheck.valid) {
-          this.regErrorEl.textContent = pinCheck.error || t('onboarding.errPinInvalid');
-          return;
-        }
-      }
-
-      this.regSubmitBtnEl.disabled = true;
-      this.regSubmitBtnEl.textContent = t('reg.savingBtn');
-      try {
-        const res = await this.events.onCompleteMigratedRegistration({
-          username: userCheck.username,
-          phone: phoneCheck.e164,
-          email: finalEmail,
-          ...(rawPin ? { newPin: rawPin } : {}),
-        });
-        this.closeCompleteRegistrationModal();
-        this.showTemporaryNotice(
-          res.verificationEmailSent ? t('reg.savedEmailSentNotice') : t('reg.savedNotice')
-        );
-      } catch (err: any) {
-        this.regErrorEl.textContent = this.extractReadableError(err);
-      } finally {
-        this.regSubmitBtnEl.disabled = false;
-        this.regSubmitBtnEl.textContent = t('reg.submitBtn');
-      }
+      this.closeCompleteRegistrationModal();
     });
 
     this.regFormEl.appendChild(this.regUsernameInput);
@@ -4597,45 +4521,25 @@ export class ChatUI {
     this.regModalEl.appendChild(box);
   }
 
-  public syncRegistrationStatus(session: UserSession, isIncomplete: boolean): void {
-    const showIncomplete = Boolean(isIncomplete && session.legacyOrigin);
+  public syncRegistrationStatus(_session: UserSession, _isIncomplete: boolean): void {
     if (this.regStatusBadgeEl) {
-      this.regStatusBadgeEl.textContent = t('reg.statusBadgeIncomplete');
-      this.regStatusBadgeEl.style.display = showIncomplete ? 'inline-flex' : 'none';
+      this.regStatusBadgeEl.style.display = 'none';
     }
     if (this.regAccountCompleteBtnEl) {
-      this.regAccountCompleteBtnEl.textContent = t('reg.accountCompleteBtn');
-      this.regAccountCompleteBtnEl.style.display = showIncomplete ? 'inline-flex' : 'none';
+      this.regAccountCompleteBtnEl.style.display = 'none';
     }
     if (this.regBannerEl) {
-      if (showIncomplete && !this.regBannerDismissed) {
-        const isTruman = session.legacyOrigin === 'Truman';
-        this.regBannerTitleEl.textContent = isTruman
-          ? t('reg.bannerTitleTruman')
-          : t('reg.bannerTitleMaezinha');
-        this.regBannerDescEl.textContent = isTruman
-          ? t('reg.bannerDescTruman')
-          : t('reg.bannerDescMaezinha');
-        this.regBannerActionBtnEl.textContent = t('reg.bannerActionBtn');
-        this.regBannerDismissBtnEl.textContent = t('reg.bannerLaterBtn');
-        this.regBannerEl.style.display = 'flex';
-      } else {
-        this.regBannerEl.style.display = 'none';
-      }
+      this.regBannerEl.style.display = 'none';
     }
   }
 
   public showCompleteRegistrationModal(session: UserSession): void {
     if (!this.regModalEl) return;
     this.regActiveSession = session;
-    const isTruman = session.legacyOrigin === 'Truman';
+    const isTruman = false;
 
-    this.regModalTitleEl.textContent = isTruman
-      ? t('reg.modalTitleTruman')
-      : t('reg.modalTitleMaezinha');
-    this.regModalDescEl.textContent = isTruman
-      ? t('reg.modalDescTruman')
-      : t('reg.modalDescMaezinha');
+    this.regModalTitleEl.textContent = t('reg.modalTitleMaezinha');
+    this.regModalDescEl.textContent = t('reg.modalDescMaezinha');
 
     if (isTruman) {
       this.regGoogleCardEl.style.display = 'flex';
@@ -4998,7 +4902,7 @@ export class ChatUI {
         actions.appendChild(switchBtn);
       }
 
-      if (!isProtectedLegacyUid(acc.uid) && this.events.onForgetDeviceAccount) {
+      if (this.events.onForgetDeviceAccount) {
         const isConfirming = this.removeConfirmUid === acc.uid;
         const removeBtn = document.createElement('button');
         removeBtn.type = 'button';
@@ -5850,7 +5754,7 @@ export class ChatUI {
         'md',
         this.resolveAccountAvatarPhoto(partnerUid || '')
       );
-      if (partnerUid && !isProtectedLegacyUid(partnerUid)) {
+      if (partnerUid) {
         partnerAvatar.classList.add('is-inspectable');
         partnerAvatar.setAttribute('role', 'button');
         partnerAvatar.tabIndex = 0;
@@ -6239,9 +6143,7 @@ export class ChatUI {
     }
 
     const isLegacy =
-      typeof isLegacyOverride === 'boolean'
-        ? isLegacyOverride
-        : isProtectedLegacyUid(this.currentSession?.userId || this.currentPrivacyState?.uid || '');
+      typeof isLegacyOverride === 'boolean' ? isLegacyOverride : false;
     const disableDisclosure = isLegacy || selectedLevel === 'private';
 
     this.privacyDisclosureSubEl.classList.toggle('is-disabled', disableDisclosure);
@@ -6263,7 +6165,7 @@ export class ChatUI {
   public updateAccountPrivacyState(privacy: UserPrivacySettings): void {
     this.currentPrivacyState = privacy;
     if (!this.privacyCardEl) return;
-    const isLegacy = isProtectedLegacyUid(this.currentSession?.userId || privacy.uid);
+    const isLegacy = false;
 
     (['public', 'username', 'private'] as AccountVisibilityLevel[]).forEach((lvl) => {
       const radio = this.privacyVisibilityRadios[lvl];
@@ -6714,7 +6616,7 @@ export class ChatUI {
 
     const myUid = this.currentSession?.userId || '';
     const isSelf = Boolean(myUid && target.uid === myUid);
-    const isLegacyTarget = isProtectedLegacyUid(target.uid);
+    const isLegacyTarget = false;
     const hasExplicitNoPhoto =
       target.photoUrl === null && Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
     const resolvedPhoto = hasExplicitNoPhoto
@@ -7113,7 +7015,6 @@ export class ChatUI {
 
     const needsBackgroundFetch = Boolean(
       this.events.onFetchExplorableProfile &&
-        !isProtectedLegacyUid(target.uid) &&
         (!target.datingLoaded || !target.publicLoaded)
     );
     this.publicProfileLoadingEl.textContent = t('explore.loadingDetails');
@@ -7472,7 +7373,7 @@ export class ChatUI {
       talk2tmId?: string;
       conversationId?: string;
     } | null = null;
-    if (isConnected && partnerUid && session.conversationId && !isProtectedLegacyUid(partnerUid)) {
+    if (isConnected && partnerUid && session.conversationId) {
       const conv = this.lastHubData?.conversations.find(
         (c) => c.conversationId === session.conversationId
       );
@@ -8484,13 +8385,6 @@ export class ChatUI {
     this.settingsSessionLabelEl.textContent = t('settings.sessionLabel');
     this.settingsInactivityLabelEl.textContent = t('settings.inactivityLabel');
     this.settingsThemeLabelEl.textContent = t('settings.themeLabel');
-    if (this.currentSession?.legacyOrigin) {
-      this.syncRegistrationStatus(
-        this.currentSession,
-        !this.currentSession.registrationCompleted ||
-          (this.currentSession.legacyOrigin === 'Truman' && !this.currentSession.googleLinked)
-      );
-    }
     this.settingsLanguageLabelEl.textContent = t('settings.languageLabel');
     this.settingsPushLabelEl.textContent = t('settings.pushLabel');
     this.settingsPushEnableTextEl.textContent = t('settings.pushMasterToggle');
@@ -9231,8 +9125,7 @@ export class ChatUI {
     if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
       const myUid = this.currentSession?.userId || '';
       const isSelf = Boolean(myUid && this.activeProfileTarget.uid === myUid);
-      const isLegacyTarget = isProtectedLegacyUid(this.activeProfileTarget.uid);
-      this.renderProfileActivitySection(this.activeProfileTarget, isSelf, isLegacyTarget);
+      this.renderProfileActivitySection(this.activeProfileTarget, isSelf, false);
     }
   }
 

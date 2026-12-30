@@ -12,8 +12,5 @@
 
 ## Diretrizes de Interface e Segurança
 
-- **Camuflagem**: A tela inicial deve se comportar estritamente como uma calculadora real. É proibido exibir textos ou elementos denunciadores de chat/senha na interface pública.
-- **Códigos de Desbloqueio**:
-  - Truman: `852456`
-  - Mãezinha: `135790`
+- **Autenticação**: A entrada principal é a tela direta **Talk2TM** com cofre local (PIN do utilizador), login por identificador ou Google Auth. Proibido embutir credenciais, PINs fixos ou rotas ocultas no código cliente.
 - **Desbloqueio Otimista**: Entrada instantânea no chat com tolerância offline e sincronização em segundo plano no Firestore.

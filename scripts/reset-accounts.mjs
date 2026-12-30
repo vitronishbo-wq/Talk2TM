@@ -2,9 +2,8 @@
 /**
  * Talk2TM — Reset Seletivo de Contas (Nuvem)
  *
- * Apaga contas de teste antigas do Firebase Auth mantendo INTACTOS:
- *   - truman@talk2tm.internal (Truman)
- *   - maezinha@talk2tm.internal (Mãezinha)
+ * Apaga contas do Firebase Auth mantendo intactos apenas os e-mails listados
+ * opcionalmente em RESET_PRESERVED_EMAILS (separados por vírgula).
  *
  * Sem dependências externas (usa crypto nativo do Node 22 + fetch REST API).
  * Por segurança, roda em modo simulação (dry-run) a menos que seja passado --confirm-reset.
@@ -14,10 +13,12 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 
 const DEFAULT_PROJECT_ID = 'gen-lang-client-0618196986';
-const PRESERVED_EMAILS = new Set([
-  'truman@talk2tm.internal',
-  'maezinha@talk2tm.internal',
-]);
+const PRESERVED_EMAILS = new Set(
+  String(process.env.RESET_PRESERVED_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+);
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -189,7 +190,7 @@ async function main() {
     accessToken,
     toDelete.map((u) => u.uid)
   );
-  console.log(`✔ Firebase Auth limpo: ${deletedCount} conta(s) removida(s); Truman e Mãezinha preservados.`);
+  console.log(`✔ Firebase Auth limpo: ${deletedCount} conta(s) removida(s); ${preserved.length} conta(s) preservada(s).`);
 }
 
 main().catch((err) => {
