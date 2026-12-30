@@ -42,11 +42,47 @@ const PROTECTED_AEG_PATHS = [
   '.github/workflows/ci.yml',
 ];
 
+function normalizeSafePath(rawValue, label) {
+  const cleaned = String(rawValue ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '');
+  if (!cleaned) {
+    throw new Error(`${label}: caminho vazio não permitido`);
+  }
+  if (cleaned.startsWith('/') || /^[A-Za-z]:\//.test(cleaned)) {
+    throw new Error(`${label}: caminho absoluto não permitido (${cleaned})`);
+  }
+  const normalized = cleaned.replace(/\/+$/, '');
+  if (!normalized || normalized === '.' || normalized === '..') {
+    throw new Error(`${label}: padrão demasiado amplo ou inválido (${rawValue})`);
+  }
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.')) {
+    throw new Error(`${label}: travessia de diretório não permitida (${cleaned})`);
+  }
+  if (/[*?[\]]/.test(cleaned)) {
+    throw new Error(`${label}: curingas não permitidos (${cleaned})`);
+  }
+  return cleaned.endsWith('/') ? `${normalized}/` : normalized;
+}
+
+function parsePathList(rawList, label) {
+  const parts = String(rawList ?? '')
+    .split(',')
+    .map((s) => s.trim());
+  if (parts.length === 0 || parts.every((p) => !p)) {
+    throw new Error(`${label}: lista vazia não permitida`);
+  }
+  return parts.map((p) => normalizeSafePath(p, label));
+}
+
 function parseArgs(argv) {
   const opts = {
     root: process.cwd(),
     strictGit: false,
     whitelist: null,
+    mandates: null,
     json: false,
   };
 
@@ -62,20 +98,37 @@ function parseArgs(argv) {
     } else if (arg === '--strict-git') {
       opts.strictGit = true;
     } else if (arg === '--whitelist') {
+      if (opts.whitelist !== null) {
+        throw new Error('Flag --whitelist não pode ser repetida (forneça uma única lista)');
+      }
       const next = argv[i + 1];
-      if (!next) {
+      if (!next || next.startsWith('--')) {
         throw new Error('Flag --whitelist requer lista separada por vírgulas');
       }
-      opts.whitelist = next
+      opts.whitelist = parsePathList(next, '--whitelist');
+      i += 1;
+    } else if (arg === '--mandates') {
+      if (opts.mandates !== null) {
+        throw new Error('Flag --mandates não pode ser repetida (forneça uma única lista)');
+      }
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('Flag --mandates requer caminhos JSON separados por vírgulas');
+      }
+      const files = next
         .split(',')
-        .map((s) => s.trim().replace(/^\.\/+/, ''))
+        .map((s) => s.trim())
         .filter(Boolean);
+      if (files.length === 0) {
+        throw new Error('Flag --mandates requer pelo menos um ficheiro JSON');
+      }
+      opts.mandates = files.map((f) => path.resolve(f));
       i += 1;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Uso: node scripts/check-governance.mjs [--root <dir>] [--strict-git] [--whitelist <p1,p2>] [--json]\n'
+        'Uso: node scripts/check-governance.mjs [--root <dir>] [--strict-git] [--whitelist <p1,p2>] [--mandates <m1.json,m2.json>] [--json]\n'
       );
       process.exit(0);
     } else {
@@ -213,6 +266,67 @@ function matchesWhitelist(filePath, whitelist) {
   });
 }
 
+function pathsOverlap(rawA, rawB) {
+  const a = rawA.replace(/\/+$/, '');
+  const b = rawB.replace(/\/+$/, '');
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function loadMandateFile(filePath) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    return { envError: `${filePath}: ficheiro de mandato ausente ou ilegível` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    return { envError: `${filePath}: JSON de mandato inválido (${err.message})` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { envError: `${filePath}: contrato de mandato deve ser um objeto JSON` };
+  }
+  const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+  const state = typeof parsed.state === 'string' ? parsed.state.trim().toUpperCase() : '';
+  if (!id) {
+    return { envError: `${filePath}: campo obrigatório "id" ausente` };
+  }
+  if (!['OPEN', 'LOCKED', 'INTERRUPTED'].includes(state)) {
+    return { envError: `${filePath}: campo "state" inválido (${state || 'vazio'})` };
+  }
+  if (!Array.isArray(parsed.allow) || parsed.allow.length === 0) {
+    return { envError: `${filePath}: campo "allow" deve ser lista não vazia` };
+  }
+  if (parsed.forbid !== undefined && !Array.isArray(parsed.forbid)) {
+    return { envError: `${filePath}: campo "forbid" deve ser uma lista` };
+  }
+  try {
+    const allow = parsed.allow.map((p) => normalizeSafePath(p, `mandato ${id} allow`));
+    const forbid = (parsed.forbid || []).map((p) => normalizeSafePath(p, `mandato ${id} forbid`));
+    return { mandate: { id, state, allow, forbid, filePath } };
+  } catch (err) {
+    return { envError: `${filePath}: ${err.message}` };
+  }
+}
+
+function finalizeReport(opts, results, failures, envIssues, warnings) {
+  const strictEnvHold = Boolean(opts.strictGit || opts.whitelist !== null) && envIssues.length > 0;
+  let exitCode = 0;
+  let codes = ['PASS'];
+
+  if (failures.length > 0 && envIssues.length > 0) {
+    codes = strictEnvHold ? ['HOLD', 'FAIL'] : ['FAIL', 'HOLD'];
+    exitCode = strictEnvHold ? 2 : 1;
+  } else if (envIssues.length > 0) {
+    codes = ['HOLD'];
+    exitCode = 2;
+  } else if (failures.length > 0) {
+    codes = ['FAIL'];
+    exitCode = 1;
+  }
+
+  return { exitCode, outcome: codes[0], codes, results, failures, envIssues, warnings };
+}
+
 export function runGovernanceCheck(opts) {
   const rootDir = opts.root;
   const results = [];
@@ -228,19 +342,19 @@ export function runGovernanceCheck(opts) {
 
   if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
     record('ENV-ROOT', 'INCONCLUSIVO', `${rootDir}: diretório raiz ausente ou ilegível`);
-    return { exitCode: 2, results, failures, envIssues, warnings };
+    return finalizeReport(opts, results, failures, envIssues, warnings);
   }
 
   const docRoot = path.join(rootDir, 'doc');
   if (!fs.existsSync(docRoot) || !fs.statSync(docRoot).isDirectory()) {
     record('ENV-DOC-ROOT', 'INCONCLUSIVO', 'doc/: diretório obrigatório ausente ou ilegível');
-    return { exitCode: 2, results, failures, envIssues, warnings };
+    return finalizeReport(opts, results, failures, envIssues, warnings);
   }
 
   const gitignorePath = path.join(rootDir, '.gitignore');
   if (!fs.existsSync(gitignorePath) || !fs.statSync(gitignorePath).isFile()) {
     record('ENV-GITIGNORE', 'INCONCLUSIVO', '.gitignore: ficheiro ausente ou ilegível');
-    return { exitCode: 2, results, failures, envIssues, warnings };
+    return finalizeReport(opts, results, failures, envIssues, warnings);
   }
 
   // 1. INV-ROOT-MD
@@ -479,14 +593,74 @@ export function runGovernanceCheck(opts) {
     }
   }
 
-  let exitCode = 0;
-  if (failures.length > 0) {
-    exitCode = 1;
-  } else if (envIssues.length > 0) {
-    exitCode = 2;
+  // 9. INV-MANDATE-CONFLICT (apenas quando --mandates é fornecido explicitamente)
+  if (opts.mandates && opts.mandates.length > 0) {
+    const loaded = [];
+    const loadErrors = [];
+    for (const filePath of opts.mandates) {
+      const res = loadMandateFile(filePath);
+      if (res.envError) {
+        loadErrors.push(res.envError);
+      } else {
+        loaded.push(res.mandate);
+      }
+    }
+    if (loadErrors.length > 0) {
+      record('INV-MANDATE-CONFLICT', 'INCONCLUSIVO', loadErrors.join(' | '));
+    } else {
+      const conflicts = [];
+      const seenIds = new Set();
+      for (const m of loaded) {
+        if (seenIds.has(m.id)) {
+          conflicts.push(`id duplicado: ${m.id}`);
+        }
+        seenIds.add(m.id);
+        for (const a of m.allow) {
+          for (const f of m.forbid) {
+            if (pathsOverlap(a, f)) {
+              conflicts.push(`${m.id}: ALLOW "${a}" colide com FORBID "${f}"`);
+            }
+          }
+        }
+      }
+      for (let i = 0; i < loaded.length; i += 1) {
+        for (let j = i + 1; j < loaded.length; j += 1) {
+          const mA = loaded[i];
+          const mB = loaded[j];
+          for (const a of mA.allow) {
+            for (const f of mB.forbid) {
+              if (pathsOverlap(a, f)) {
+                conflicts.push(`${mA.id}:ALLOW "${a}" vs ${mB.id}:FORBID "${f}"`);
+              }
+            }
+          }
+          for (const b of mB.allow) {
+            for (const f of mA.forbid) {
+              if (pathsOverlap(b, f)) {
+                conflicts.push(`${mB.id}:ALLOW "${b}" vs ${mA.id}:FORBID "${f}"`);
+              }
+            }
+          }
+          if (mA.state === 'OPEN' && mB.state === 'OPEN') {
+            for (const a of mA.allow) {
+              for (const b of mB.allow) {
+                if (pathsOverlap(a, b)) {
+                  conflicts.push(`OPEN sobreposto: ${mA.id} "${a}" ↔ ${mB.id} "${b}"`);
+                }
+              }
+            }
+          }
+        }
+      }
+      if (conflicts.length > 0) {
+        record('INV-MANDATE-CONFLICT', 'FAIL', conflicts.join(' | '));
+      } else {
+        record('INV-MANDATE-CONFLICT', 'PASS', `${loaded.length} mandato(s) explícito(s) sem conflitos (sem continuidade implícita)`);
+      }
+    }
   }
 
-  return { exitCode, results, failures, envIssues, warnings };
+  return finalizeReport(opts, results, failures, envIssues, warnings);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
@@ -513,10 +687,9 @@ if (isMain) {
     }
     if (report.exitCode === 0) {
       process.stdout.write('[GOV-PASS] Invariantes doc/ conformes\n');
-    } else if (report.exitCode === 1) {
-      for (const f of report.failures) process.stderr.write(`${f}\n`);
     } else {
       for (const e of report.envIssues) process.stderr.write(`${e}\n`);
+      for (const f of report.failures) process.stderr.write(`${f}\n`);
     }
   }
 

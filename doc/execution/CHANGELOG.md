@@ -1,6 +1,7 @@
 # CHANGELOG — Entrega Autónoma Local & Consolidação Documental
 
 > **Data:** `2026-12-30` | **Snapshot Base:** `2026-12-30` (`INF/DOC-001`) | **Git:** `.git` `AUSENTE` | **Localização:** `doc/execution/CHANGELOG.md`
+> **Gates Atuais:** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## Alterações de Código & Testes (L3 prévio — inalterado nesta consolidação)
 - **`src/dating.ts`**:
@@ -29,6 +30,26 @@
 
 ## Exercício Governado L3 (`GOV-L3-EXERCISE` — `Implementação geral: LOCKED`)
 - **`doc/execution/L3-EXERCISE.md`**: executado ciclo completo documental L0–L2 em whitelist estrita (`L3-EXERCISE.md`, `TASKS.md`, `CHANGELOG.md`, `VALIDATION.md`, `TREE.md`), com prova negativa isolada em `tmp` (`exit 1` para edição fora da whitelist → `HOLD`), validação `check:governance` (`exit 0` local / `exit 2` em `--strict-git` sem `.git`), verificação `sha256sum` pré/pós e preservação anti-promoção (`test:rules`, Edge, E2E).
+
+## Qualificação Operacional L4 (`GOV-L4-EXERCISE` — `GOVERNANCE-L4: PARTIAL` · `Implementação geral: LOCKED`)
+- **`doc/execution/L4-EXERCISE.md`**: executados os cenários 1–7 em fixtures `tmp` isoladas (`TMP_CLEANED=true`) e inspeção read-only do repositório.
+- **Divergências externas reais detetadas (pré-L4):** `package-lock.json` ausente em disco (`INV-TREE-ROBUST: FAIL` pré-sincronização), `bun.lock` com SHA-256 divergente (`1f8a89cf…` → `5feec51c…`) e `vite.config.ts` alterado pré-L4 (`95669050…`).
+- **Lacunas do verificador registadas:** `scripts/check-governance.mjs` é stateless entre mandatos sucessivos, não deteta conflitos multi-mandato e sobrescreve silenciosamente flags `--whitelist` repetidas; sem `.git`, não deteta mutações em ficheiros existentes.
+- **Sincronização documental:** atualizados `TREE.md`, `TASKS.md`, `CHANGELOG.md`, `VALIDATION.md` e criado `L4-EXERCISE.md`. Zero edições em código, workflows, regras, secrets ou dependências.
+
+## Reconciliação Forense L4-R (`GOV-L4-R-FORENSICS` — `GOVERNANCE-L4-R: PASS` · `Implementação geral: LOCKED`)
+- **`doc/execution/L4-R-FORENSICS.md`**: origem confirmada das 3 divergências pré-L4 (`package-lock.json` ausente no import/runtime, `bun.lock` regerado por `install_applet_dependencies`, `vite.config.ts` ajustado no turno de migração); impacto confirmado em `ci.yml:22,31` e `firebase-deploy.yml:27,36` (`npm ci` + `cache: 'npm'`).
+- **Diagnóstico & desenho `L4-R-FIX` (não aplicado):** especificada rejeição de `--whitelist` repetida, deteção `--mandates`, continuidade por manifesto `--ledger`, taxonomia `env-first` para `exit 2` (`HOLD`) + emissão dupla em `stderr`/`--json`, e `--manifest-write/--manifest-verify` sem `.git`. Zero mutação fora de `doc/`.
+
+## Correção Mínima do Verificador (`GOV-L4-R-FIX` — `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED`)
+- **`scripts/check-governance.mjs`**: rejeita `--whitelist`/`--mandates` repetidas (`exit 2`) e curingas/travessia/caminhos absolutos; adiciona `INV-MANDATE-CONFLICT` (`--mandates`, sem continuidade implícita); corrige precedência `env-first` (`exit 2` sob `--strict-git`/`--whitelist` com `.git AUSENTE` mesmo se houver `FAIL` estrutural) e passa a imprimir `envIssues` + `failures` em `stderr` e `outcome`/`codes` em `--json`.
+- **`scripts/check-governance.test.mjs`**: criada suite isolada em `scripts/` (`tests/` e `package.json` proibidos); `18/18 PASS` com limpeza `TMP_CLEANED=true`.
+- **Fora de escopo:** ledger/manifesto mantidos como evolução futura opcional; zero alteração em `package.json`, `ci.yml`, `AGENTS.md`, lockfiles, `vite.config.ts`, `src/`, `tests/`, `firestore.rules`, `supabase/`.
+
+## Reconciliação Documental Pós-`L4-FINAL` (`GOV-DOC-RECONCILIATION` — `L4: PARTIAL` · `L5: BLOQUEADO` · `FUNCIONAL: LOCKED`)
+- **`doc/audits/VALIDATION.md`**: tabela `§3` (`14:30:00Z`) preservada e rotulada como *snapshot histórico pré-`L4-R-FIX`*; anexado `§4` snapshot pós-`L4-R-FIX` com hashes SHA-256 atuais (`check-governance.mjs`, `check-governance.test.mjs`, `TREE.md`, `CONTROL-TRACEABILITY.md`, `L4-R-FORENSICS.md`, `L4-R-FIX.md`, além de `CHANGELOG.md` e `TASKS.md` em hash pré-fecho).
+- **`doc/execution/L4-R-FIX.md` & `doc/governance/DECISIONS.md` (`DEC-010`)**: declarado limite explícito de `sha256sum` sem `.git` (apenas integridade intra-sessão; não prova autoria, histórico nem `SEC-001`/`DAT-001`) e registados como pendentes de decisão humana `ARQ-002-F10` (`package-lock.json` / `bun.lock`), revisão `vite.config.ts` e pin `firebase-tools`.
+- **`doc/planning/TASKS.md`**: reconciliado backlog humano/documental; encerrado escopo documental AEG desta fase sem promoção automática de gates (`SEC-001`/`DAT-001`/`INF/DOC-001` inalterados).
 
 ## Mensagem de Commit Preparada (para execução humana após `git init` / checkout)
 ```text

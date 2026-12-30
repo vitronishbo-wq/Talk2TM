@@ -36,7 +36,10 @@
 │   │   └── VALIDATION.md
 │   ├── execution/
 │   │   ├── CHANGELOG.md
-│   │   └── L3-EXERCISE.md
+│   │   ├── L3-EXERCISE.md
+│   │   ├── L4-EXERCISE.md
+│   │   ├── L4-R-FIX.md
+│   │   └── L4-R-FORENSICS.md
 │   ├── governance/
 │   │   ├── AEG-CONSTITUTION.md
 │   │   ├── CONTROL-TRACEABILITY.md
@@ -53,7 +56,6 @@
 ├── firestore.rules
 ├── index.html
 ├── metadata.json
-├── package-lock.json
 ├── package.json
 ├── public/
 │   ├── assets/
@@ -66,6 +68,7 @@
 ├── render.yaml
 ├── scripts/
 │   ├── check-governance.mjs
+│   ├── check-governance.test.mjs
 │   ├── reset-accounts.mjs
 │   └── sync-phone-metadata.mjs
 ├── src/

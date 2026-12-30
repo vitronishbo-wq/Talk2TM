@@ -77,11 +77,12 @@ Propõe-se um controlo enxuto em **3 elementos**, sem frameworks adicionais nem 
 
 ### 6.1 Contrato de `scripts/check-governance.mjs`
 - **Natureza:** módulo Node 22 ESM puro (`node:fs`, `node:path`, `node:child_process` read-only opcional), zero dependências externas, zero acesso a rede, zero leitura/impressão de segredos (`.env*`, `src/config.ts`, PINs).
-- **Entradas CLI:**
+- **Entradas CLI (atualizadas em `GOV-L4-R-FIX`):**
   - `--root <dir>` *(omissão: `process.cwd()`)* — diretório alvo.
   - `--strict-git` — exige `.git` presente e válido (obrigatório em CI).
-  - `--whitelist <p1,p2,...>` — valida `git status --porcelain` / `git diff --name-only HEAD` contra a lista permitida (requer `.git`).
-  - `--json` — emissão estruturada por invariante (`PASS` | `FAIL` | `NÃO EXECUTADO` | `INCONCLUSIVO`), sem dados sensíveis.
+  - `--whitelist <p1,p2,...>` — uso **único** (repetição → `exit 2`); proíbe curingas (`*`, `?`, `[`, `]`), caminhos absolutos, raiz `.` e travessia `..`; valida `git status --porcelain` contra a lista permitida (requer `.git`).
+  - `--mandates <m1.json,m2.json>` *(opcional, uso único)* — valida contratos JSON explícitos (`id`, `state`, `allow`, `forbid`) para conflitos `ALLOW ∩ FORBID`, `id` duplicado e sobreposição de dois `OPEN` (`INV-MANDATE-CONFLICT`, sem continuidade implícita entre sessões).
+  - `--json` — emissão estruturada com `exitCode`, `outcome` (`PASS`/`FAIL`/`HOLD`), `codes`, `results`, `failures`, `envIssues`, `warnings`, sem dados sensíveis.
 - **Verificações exatas (invariantes determinísticas):**
   1. `INV-ROOT-MD`: ficheiros `*.md` na raiz restritos estritamente a `AGENTS.md` e `README.md`.
   2. `INV-DOC-NO-EMPTY`: zero diretórios vazios sob `doc/`.
@@ -91,13 +92,16 @@ Propõe-se um controlo enxuto em **3 elementos**, sem frameworks adicionais nem 
   6. `INV-LINKS-GATES`: todos os caminhos locais `doc/<subdir>/<ficheiro>.md` referenciados entre `AGENTS.md` e `doc/` resolvem para ficheiros existentes; ausência de contradição `Implementação: OPEN` dentro de artefactos permanentes L0–L2.
   7. `INV-GITIGNORE-GUARD`: validação estática de `.gitignore` na raiz (exigir `dist/` e `.env*` com `!.env.example` ativos; proibir exclusões que cubram `doc/`, `AGENTS.md`, `README.md`, `scripts/`, `.github/` sem negação explícita) + verificação `git check-ignore --no-index` quando `.git` existir.
   8. `ENV-GIT-CHECK`: deteção de `.git` e verificação `--whitelist` quando aplicável.
-- **Tabela de códigos de saída:**
+  9. `INV-MANDATE-CONFLICT` *(quando `--mandates` é fornecido)*: conflitos explícitos `ALLOW ∩ FORBID`, `id` duplicado e sobreposição entre mandatos `OPEN`.
+- **Tabela de códigos de saída (emissão dupla de `envIssues` e `failures` em `stderr`/`--json`):**
 
 | Código | Significado | Condições | Mensagem Padrão |
 | :---: | :--- | :--- | :--- |
-| **`0`** | **`PASS`** | Todas as `INV-*` passaram (em modo local sem `--strict-git`/`--whitelist`, imprime aviso explícito se `.git` estiver `AUSENTE`, sem nunca afirmar "0 alterações"). | `[GOV-PASS] Invariantes doc/ conformes` *(+ `[GOV-WARN ENV] .git AUSENTE — diff/whitelist e git check-ignore NÃO EXECUTADOS` se aplicável)* |
-| **`1`** | **`FAIL`** | Violação de qualquer `INV-*` (`INV-ROOT-MD`, `INV-DOC-NO-EMPTY`, `INV-DOC-ANCHORS`, `INV-NO-VOLATILE-DIST`, `INV-TREE-ROBUST`, `INV-LINKS-GATES`, `INV-GITIGNORE-GUARD`) ou ficheiro alterado fora de `--whitelist` com `.git` presente. | `[GOV-FAIL <INV-ID>] <caminho>: <motivo objetivo>` |
-| **`2`** | **`INCONCLUSIVO` / `HOLD`** | Ambiente incompleto/bloqueado: `doc/` ou `.gitignore` ausente/ilegível, falha ao invocar `git` quando `.git` existe, ou uso de `--strict-git` / `--whitelist` com `.git` **`AUSENTE`**. | `[GOV-HOLD ENV] <recurso>: verificação bloqueada (NÃO EXECUTADO)` |
+| **`0`** | **`PASS`** | Zero `failures` **e** zero `envIssues` (`--strict-git` sem `.git` nunca retorna `0`). Em modo local sem `--strict-git`/`--whitelist`, avisa explicitamente se `.git` estiver `AUSENTE`. | `[GOV-PASS] Invariantes doc/ conformes` *(+ `[GOV-WARN ENV] .git AUSENTE — diff/whitelist e git check-ignore NÃO EXECUTADOS` se aplicável)* |
+| **`1`** | **`FAIL`** | Violação determinística (`INV-*`, `INV-MANDATE-CONFLICT` ou ficheiro fora de `--whitelist` com `.git` válido); se coexistirem `envIssues` em modo não-estrito, imprime ambos (`codes: ['FAIL','HOLD']`). | `[GOV-FAIL <INV-ID>] <caminho>: <motivo objetivo>` |
+| **`2`** | **`INCONCLUSIVO` / `HOLD`** | Ambiente incompleto/bloqueado (`doc/` ou `.gitignore` ausente, flag repetida/inválida/curinga, `--mandates` ausente/inválido, ou `--strict-git`/`--whitelist` com `.git AUSENTE`). Prevalência `env-first` se coexistir com `FAIL` (`codes: ['HOLD','FAIL']`), imprimindo **ambos** em `stderr`. | `[GOV-HOLD ENV] <recurso>: verificação bloqueada (NÃO EXECUTADO)` |
+
+> **Evolução futura (não implementada em `GOV-L4-R-FIX`):** ledger de continuidade e manifesto SHA-256 pré/pós sem `.git` ficam opcionais/futuros e **nunca** concedem autoridade nem substituem `.git`.
 
 ### 6.2 Limite `.git` & Fronteira CI
 - **Regra `.git`:** ausência de `.git` **nunca** equivale a ausência de alterações. Sem `.git`, o verificador prova exclusivamente invariantes estruturais de `doc/`, `TREE.md` e leitura estática de `.gitignore`; **não** prova diff limpo, histórico, cumprimento de whitelist nem `git check-ignore` multi-nível (que exigem `.git` ou comparação explícita de `sha256sum` pré/pós-turno).

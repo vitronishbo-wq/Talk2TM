@@ -47,6 +47,15 @@
 - **Decisão:** Implementar `scripts/check-governance.mjs`, adicionar `"check:governance"` em `package.json` e o passo read-only `node scripts/check-governance.mjs --strict-git` em `.github/workflows/ci.yml`, desduplicar `AGENTS.md` (`>= 37`) preservando linhas `1–34` (incluindo `SEC-001-F06` intacto) e sincronizar `doc/architecture/TREE.md` e `doc/`.
 - **Evidência & Gate:** `13/13` testes isolados em `tmp` (`PASS`), `npm run check:governance` (`0` local / `2` em `--strict-git` sem `.git`), `lint` + `test` + `build` (`PASS`), zero mutação fora da whitelist provada via `sha256sum`. **Gate:** `GOV-L2-AUTO: PASS` · `GOVERNANCE-L2: PASS` · `Implementação: LOCKED`.
 
+## DEC-010 — Decisões Humanas Pendentes Pós-`L4-FINAL` & Limite de SHA-256 Sem `.git` (`GOV-DOC-RECONCILIATION`)
+- **Contexto:** Após `L4-FINAL` (read-only), permanecem itens estruturais fora do escopo autónomo de governação documental.
+- **Pendentes de decisão humana (não executados):**
+  1. **`ARQ-002-F10` (`package-lock.json` / `bun.lock`):** `package-lock.json` ausente (quebra `cache: 'npm'` e `npm ci` em `.github/workflows/ci.yml:22,31` e `.github/workflows/firebase-deploy.yml:27,36`) e `bun.lock` divergente (`5feec51c…` vs baseline L3 `1f8a89cf…`).
+  2. **Revisão `vite.config.ts` (`95669050…`):** confirmar no GitHub se `host: '0.0.0.0'`, `port: 3000` e `allowedHosts: true` (`server`) devem permanecer.
+  3. **Pin `firebase-tools`:** substituir `firebase-tools@latest` por versão fixa em `.github/workflows/ci.yml:43` e `.github/workflows/firebase-deploy.yml:45,72`.
+- **Limite explícito sem `.git`:** hashes `sha256sum` provam apenas integridade intra-sessão — não provam autoria, histórico, origem anterior nem `SEC-001`/`DAT-001`.
+- **Gates preservados (zero promoção):** `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED` · `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD`.
+
 
 
 
