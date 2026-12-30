@@ -9249,6 +9249,19 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         swSrc.includes("cacheControl.includes('private')"),
       'public/sw.js deve excluir configs dinâmicas/APIs e restringir catch-all a recursos estáticos com Cache-Control válido'
     );
+
+    // 5. clearAccountScopedIndexedDBData também limpa a object store 'rooms'
+    const idbSrc = fs.readFileSync(path.join(process.cwd(), 'src/storage/indexeddb.ts'), 'utf8');
+    const clearStart = idbSrc.indexOf('export async function clearAccountScopedIndexedDBData(');
+    const clearEnd = idbSrc.indexOf('const pendingPhotoMemoryFallback');
+    assert(clearStart > -1 && clearEnd > clearStart, 'Bloco clearAccountScopedIndexedDBData não localizado');
+    const clearSlice = idbSrc.slice(clearStart, clearEnd);
+    assert(
+      clearSlice.includes("stores.push('rooms')") &&
+        clearSlice.includes("tx.objectStore('rooms')") &&
+        clearSlice.includes('roomStore.delete(cid)'),
+      'clearAccountScopedIndexedDBData() deve remover também os registos scoped da object store rooms'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

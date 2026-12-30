@@ -672,6 +672,9 @@ export async function clearAccountScopedIndexedDBData(
   try {
     const db = await getLocalDB();
     const stores: string[] = ['conversations', 'messages', 'outbox', 'hidden_messages'];
+    if (db.objectStoreNames.contains('rooms')) {
+      stores.push('rooms');
+    }
     if (cleanUid && db.objectStoreNames.contains('pending_photo_uploads')) {
       stores.push('pending_photo_uploads');
     }
@@ -749,6 +752,17 @@ export async function clearAccountScopedIndexedDBData(
             // ignora erro pontual
           }
         });
+
+        if (db.objectStoreNames.contains('rooms')) {
+          const roomStore = tx.objectStore('rooms');
+          scopedIds.forEach((cid) => {
+            try {
+              roomStore.delete(cid);
+            } catch {
+              // ignora erro pontual
+            }
+          });
+        }
 
         const pruneScopedCursor = (storeName: 'messages' | 'outbox' | 'hidden_messages') => {
           const store = tx.objectStore(storeName);
