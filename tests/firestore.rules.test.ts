@@ -35,6 +35,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -46,6 +47,10 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  isPermissionDeniedFirestoreError,
+  writeMessageIdempotentlyOnLostAck,
+} from '../src/firebase/firestore';
 
 function assert(cond: boolean, message: string): void {
   if (!cond) {
@@ -3499,6 +3504,97 @@ async function runEmulatorRulesTests(): Promise<void> {
       // Delete sempre proibido
       await assertFails(deleteDoc(doc(dbB, 'activities', actFbId, 'privateFeedback', uidB)));
       await assertFails(deleteDoc(doc(dbA, 'activities', actFbId, 'privateFeedback', uidB)));
+    });
+
+    // -----------------------------------------------------------------------
+    // QA-P1-FS04 (DAT-001-F01): Reconciliação idempotente real de ACK perdido
+    // -----------------------------------------------------------------------
+    await testCase('QA-P1-FS04 (DAT-001-F01): writeMessageIdempotentlyOnLostAck no Emulator reconcilia ACK perdido e rejeita permission-denied real', async () => {
+      const lostAckMsgId = `${convAB}_cli_fs04_lost_ack`;
+      const lostAckRefA = doc(dbA, 'conversations', convAB, 'messages', lostAckMsgId);
+      const lostAckRefB = doc(dbB, 'conversations', convAB, 'messages', lostAckMsgId);
+      const lostAckRefC = doc(dbC, 'conversations', convAB, 'messages', lostAckMsgId);
+      const payloadA = {
+        messageId: lostAckMsgId,
+        conversationId: convAB,
+        senderId: uidA,
+        senderTalk2tmId: talkIdA,
+        text: 'Mensagem QA-P1-FS04 com reconciliação de ACK perdido',
+        clientId: 'cli_fs04_lost_ack',
+        createdAt: nowIso,
+        status: 'synced',
+      };
+
+      const checkOwnedBy = (ref: ReturnType<typeof doc>, expectedSenderUid: string, expectedMsgId: string) =>
+        async (): Promise<boolean> => {
+          const snap = await getDocFromServer(ref);
+          if (!snap.exists()) return false;
+          const data = snap.data() as { senderId?: unknown; messageId?: unknown } | undefined;
+          return data?.senderId === expectedSenderUid && (data?.messageId || snap.id) === expectedMsgId;
+        };
+
+      // 1. Primeira escrita: sucesso real no Emulator ('written')
+      const firstResult = await writeMessageIdempotentlyOnLostAck({
+        writeDoc: () => setDoc(lostAckRefA, payloadA),
+        checkRemoteExistsOwnedBySender: checkOwnedBy(lostAckRefA, uidA, lostAckMsgId),
+      });
+      assert(firstResult === 'written', `Primeira escrita deve retornar 'written', obtido '${firstResult}'`);
+
+      // 2. Segunda escrita idêntica (simula retry do outbox após perda de ACK):
+      // regra allow update rejeita overwrite puro com permission-denied, e helper reconcilia via getDocFromServer
+      await assertFails(setDoc(lostAckRefA, payloadA));
+      const retryResult = await writeMessageIdempotentlyOnLostAck({
+        writeDoc: () => setDoc(lostAckRefA, payloadA),
+        checkRemoteExistsOwnedBySender: checkOwnedBy(lostAckRefA, uidA, lostAckMsgId),
+      });
+      assert(retryResult === 'already_synced', `Retry após ACK perdido deve reconciliar como 'already_synced', obtido '${retryResult}'`);
+
+      // 3. Mesmo após soft-delete individual (deletedFor: [uidA]), retry do mesmo messageId reconcilia sem loop
+      await assertSucceeds(updateDoc(lostAckRefA, { deletedFor: arrayUnion(uidA) }));
+      await assertFails(setDoc(lostAckRefA, payloadA));
+      const retryAfterHide = await writeMessageIdempotentlyOnLostAck({
+        writeDoc: () => setDoc(lostAckRefA, payloadA),
+        checkRemoteExistsOwnedBySender: checkOwnedBy(lostAckRefA, uidA, lostAckMsgId),
+      });
+      assert(retryAfterHide === 'already_synced', `Retry após soft-delete próprio deve reconciliar como 'already_synced', obtido '${retryAfterHide}'`);
+
+      // 4. Negativo: outro participante (B) tentando enviar/reconciliar o messageId de A NÃO pode ser reconciliado
+      let bDeniedErr: unknown = null;
+      try {
+        await writeMessageIdempotentlyOnLostAck({
+          writeDoc: () => setDoc(lostAckRefB, { ...payloadA, senderId: uidB, senderTalk2tmId: talkIdB }),
+          checkRemoteExistsOwnedBySender: checkOwnedBy(lostAckRefB, uidB, lostAckMsgId),
+        });
+      } catch (err) {
+        bDeniedErr = err;
+      }
+      assert(isPermissionDeniedFirestoreError(bDeniedErr), 'B tentando sobrescrever mensagem de A deve propagar permission-denied');
+
+      // 5. Negativo: terceiro (C) sem permissão de leitura/escrita recebe permission-denied real
+      let cDeniedErr: unknown = null;
+      try {
+        await writeMessageIdempotentlyOnLostAck({
+          writeDoc: () => setDoc(lostAckRefC, { ...payloadA, senderId: uidC, senderTalk2tmId: talkIdC }),
+          checkRemoteExistsOwnedBySender: checkOwnedBy(lostAckRefC, uidC, lostAckMsgId),
+        });
+      } catch (err) {
+        cDeniedErr = err;
+      }
+      assert(isPermissionDeniedFirestoreError(cDeniedErr), 'C sem permissão na conversa deve propagar permission-denied');
+
+      // 6. Negativo: remetente A com payload inválido em documento inexistente propaga permission-denied real
+      const invalidMsgId = `${convAB}_cli_fs04_invalid`;
+      const invalidRefA = doc(dbA, 'conversations', convAB, 'messages', invalidMsgId);
+      let invalidErr: unknown = null;
+      try {
+        await writeMessageIdempotentlyOnLostAck({
+          writeDoc: () => setDoc(invalidRefA, { ...payloadA, messageId: invalidMsgId, text: '' }),
+          checkRemoteExistsOwnedBySender: checkOwnedBy(invalidRefA, uidA, invalidMsgId),
+        });
+      } catch (err) {
+        invalidErr = err;
+      }
+      assert(isPermissionDeniedFirestoreError(invalidErr), 'Payload inválido em documento inexistente deve propagar permission-denied');
     });
 
     console.log(`\n\x1b[32m✔ Firebase Emulator Suite: ${passed}/${total} cenários reais aprovados com 100% de rigor.\x1b[0m`);

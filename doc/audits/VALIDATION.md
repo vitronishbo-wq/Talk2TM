@@ -348,3 +348,19 @@
 | `tests/talk2tm.test.ts` | Regressões adicionadas | `3cbe0c72176c357dea05fdf92a49c6b544b4753398c3291f0140c47fd43c0aa5` |
 | `src/firebase/firestore.ts` | Isolamento `clearFirestorePersistenceAndReset` | `ef8395857de143492e17f835320e68116328e5ca847e189156353042415c357f` |
 | `public/sw.js` | Allowlist estática SW | `c2116032f607369620333ae4985ec114caa0912524997057e651a572a46eacdb` |
+
+## 14. Confirmação Remota `6b8405f` / `162518a` & Adição Local `QA-P1-FS04` (`DAT-001-F01`) (`2026-12-30T19:31:00Z`)
+
+> **Gates preservados (zero promoção indevida):** `QA-P1-ISO-03: DONE / PASS` · `INF-CI-LOCK: DONE` · `DAT-001: PARTIAL` *(aguarda execução verde do cenário `QA-P1-FS04` no CI com Java Emulator)* · `SEC-001: PARTIAL` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **Confirmação remota `main` (reportada pelo operador):**
+  - `6b8405f` (*"fix(app): harden monitor context validation and auth state checks"*): `CI #120` **`PASS`** (`2m 6s`), `Deploy to Firebase #124` **`PASS`** (`1m 31s`).
+  - `162518a` (*"docs: update validation audit and task status for multi-account isolation"*): `CI #121` **`PASS`** (`5m 8s`), `Deploy to Firebase #125` **`PASS`** (`1m 30s`).
+- **`DAT-001-F01` / `QA-P1-FS04` (teste real de Firestore Emulator adicionado em `tests/firestore.rules.test.ts`):**
+  - Usa `writeMessageIdempotentlyOnLostAck()` e `isPermissionDeniedFirestoreError()` diretamente sobre `setDoc` + `getDocFromServer` reais do Emulator em `conversations/{convAB}/messages/{msgId}`:
+    1. 1.ª escrita retorna `'written'`.
+    2. 2.ª escrita idêntica (ACK perdido) é negada por `firestore.rules` (`permission-denied`) e reconciliada como `'already_synced'`.
+    3. Retry após soft-delete próprio (`deletedFor: arrayUnion(uidA)`) também reconcilia como `'already_synced'`.
+    4. Negativos: tentativa de `B` sobre `messageId` de `A`, acesso de terceiro `C` e payload inválido (`text: ''`) em documento inexistente propagam `permission-denied`.
+  - **Nota de ambiente local:** `NO_JAVA` neste contentor — execução real de `npm run test:rules` (`QA-P1-FS04`) aguarda `git push` e CI no GitHub Actions.
+
