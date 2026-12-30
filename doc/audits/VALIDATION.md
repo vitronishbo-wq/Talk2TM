@@ -173,4 +173,67 @@
 | `tests/firestore.rules.test.ts` | Fora da WL (`INTACTO`) | `bfbe725601c0f67029434c5c7e4b18474081c19e524e1620e80164332c144db3` |
 
 - **Pedido mínimo de expansão de WL:** `tests/talk2tm.test.ts` e `tests/firestore.rules.test.ts` (alinhar asserções às regras pós-expurgo e adicionar regressões `SEC-001-F01`/`F02`/`F07`).
-- **Ações humanas pós-push:** confirmar CI (`npm run test:rules` em Java disponível), limpar contas legadas em Auth/Firestore de produção, publicar regras (`firebase deploy --only firestore:rules`) e executar `git push`.
+- **Ações humanas pós-push:** confirmar CI (`npm run test:rules` em Java disponível), limpar contas legadas em Auth/Firestore de produção *(concluído em `§7`)*, publicar regras (`firebase deploy --only firestore:rules`) e executar `git push`.
+
+## 7. Limpeza Seletiva em Produção — Contas Não-Google (Auth + Firestore) (`2026-12-30T17:46:32Z`)
+
+> **Fonte:** relatório JSON gerado em runtime pelo workflow `.github/workflows/reset-accounts.yml` (GitHub Actions, executado pelo operador humano).
+> **Gates preservados (zero promoção):** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **Projeto:** `gen-lang-client-0618196986`
+- **Executado em (UTC):** `2026-12-30T17:46:32.719Z`
+- **Modo:** `execute` (`dry_run: false`)
+- **Regra aplicada:** preservar contas com `providerId === 'google.com'` (independentemente do plano); `extraPreservedEmailsCount: 0`; expurgar o restante.
+- **Firebase Auth:** `totalBefore: 23` · **`preservedCount: 4`** *(UIDs Google preservados, omitidos por minimização)* · **`deletedCount: 19`** · `errorsCount: 0`.
+- **Firestore (resumo):** **`320` docs raiz eliminados** *(de `348`; `28` mantidos)* + **`60` subdocs eliminados** *(de `60`; `0` mantidos)* = **`380` docs eliminados** (incluindo legadas `rooms: 1` e `messages: 96`).
+- **Verificação de referências órfãs (`orphanCheck`):** `executed: true` · **`passed: true`** · **`count: 0`** · `samples: []`.
+
+### 7.1 Detalhe por Coleção & Subcoleção
+
+| Coleção / Subcoleção | Modo | Total | Mantidos | Eliminados |
+| :--- | :--- | ---: | ---: | ---: |
+| `rooms` *(legado)* | `purge_all` | 1 | 0 | 1 |
+| `messages` *(legado)* | `purge_all` | 96 | 0 | 96 |
+| `users` | `owner` | 20 | 3 | 17 |
+| `userProfiles` | `owner` | 20 | 3 | 17 |
+| `phoneLookup` | `owner` | 19 | 2 | 17 |
+| `usernames` | `owner` | 15 | 3 | 12 |
+| `userPrivacy` | `owner` | 16 | 3 | 13 |
+| `publicDirectory` | `owner` | 15 | 2 | 13 |
+| `loginDirectory` | `owner` | 37 | 4 | 33 |
+| `userRateLimits` | `owner` | 7 | 0 | 7 |
+| `referralLinks` | `owner` | 16 | 2 | 14 |
+| `referralStats` | `owner` | 3 | 0 | 3 |
+| `growthTelemetry` | `owner` | 16 | 2 | 14 |
+| `mediaKeys` | `owner` | 7 | 2 | 5 |
+| `datingProfiles` | `owner` | 9 | 2 | 7 |
+| `conversations` | `bilateral` | 13 | 0 | 13 |
+| `conversationInvites` | `bilateral` | 17 | 0 | 17 |
+| `datingLikes` | `bilateral` | 15 | 0 | 15 |
+| `datingMatches` | `bilateral` | 3 | 0 | 3 |
+| `userBlocks` | `bilateral` | 0 | 0 | 0 |
+| `moderationReports` | `bilateral` | 0 | 0 | 0 |
+| `referralAttributions` | `bilateral` | 2 | 0 | 2 |
+| `mediaTransfers` | `bilateral` | 1 | 0 | 1 |
+| `activities` | `activity` | 0 | 0 | 0 |
+| `conversations/*/messages` *(sub)* | `subcollection` | 45 | 0 | 45 |
+| `datingProfiles/*/evaluations` *(sub)* | `subcollection` | 15 | 0 | 15 |
+
+### 7.2 SHA-256 dos Artefactos de Limpeza Atualizados
+
+| Ficheiro | Estado | SHA-256 |
+| :--- | :--- | :--- |
+| `scripts/reset-accounts.mjs` | Atualizado (`google.com` + Firestore 24+3 + órfãos) | `96d71b4fbb318398a05497c279d2cd10e5b27199fbbbdb283741236d8e355544` |
+| `.github/workflows/reset-accounts.yml` | Atualizado (`dry_run` + delegação ao script + summary JSON) | `6e1200f6817fc2b8e3f861f1b4edd6fd5bd89fe0a0eb60c129628e9682a300ac` |
+
+## 8. Verificação de Alinhamento dos Testes & Tentativa de Deploy de `firestore.rules` (`2026-12-30T17:54:00Z`)
+
+> **Gates preservados (zero promoção):** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **Testes já alinhados em disco (nenhuma edição necessária):**
+  - `tests/talk2tm.test.ts` (`4fd997e94adfad5ea5b5cfdfd5ce97ccb878a317aedebf9673781c98f36e9805`): `npm test` → **`PASS`** (`74/74` síncronos + `8/8` Media Engine + `67/67` assíncronos), cobrindo `/rooms` e `/messages` fechados, `reset-accounts.mjs` e `SEC-001-F01`/`F02`/`F07`.
+  - `tests/firestore.rules.test.ts` (`ca32cb2b6a4456f06aad055d5d2b0f44f5f139e5b33c4407d8f3c44a359d3c4e`): `0` referências a helpers/contas legadas; cobre `/rooms`/`/messages` fechados (cenários `9`, `10`, `12`, `13`, `16`), `SEC-001-F01` (linha `1806–1808`), `SEC-001-F02` (linha `1976–2015`) e `SEC-001-F07` (linha `3364–3405`); `npx tsc --noEmit` → **`PASS`** (`0` erros).
+  - `firestore.rules` (`65276254909e047bf2465c692595d719c62ed1312130675d31cc0b649060f428`): inalterado.
+- **Execução Emulator local (`npm run test:rules`):** **`NÃO EXECUTADO`** (`NO_JAVA`).
+- **Deploy de `firestore.rules` via ferramenta AI Studio (`deploy_firebase`):** **`BLOQUEADO`** — erro `The caller does not have permission`.
+- **Ação humana final:** executar o workflow `.github/workflows/firebase-deploy.yml` no GitHub Actions (`push` em `main` ou `workflow_dispatch`), que corre Java 25 + `tests/firestore.rules.test.ts` no Emulator e publica `firestore:rules,firestore:indexes` com o secret `FIREBASE_SERVICE_ACCOUNT` (ou localmente via `npm run deploy:firestore`).
