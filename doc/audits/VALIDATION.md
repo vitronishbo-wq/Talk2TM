@@ -419,3 +419,80 @@
   1. Configurar o secret `FIREBASE_SERVICE_ACCOUNT_JSON` (JSON da conta de serviço com permissão de leitura/escrita em Firestore) nos Secrets das Edge Functions da Supabase.
   2. Aplicar a migration `supabase/migrations/20261230_activity_checkin_ratelimit.sql` (automático via `supabase-deploy.yml` se `SUPABASE_DB_PASSWORD` estiver configurado, ou manualmente no SQL Editor).
   3. Efetuar `git push` para disparar `supabase-deploy.yml`, `ci.yml` (`npm run test:rules` com Java Emulator) e `firebase-deploy.yml`.
+
+## 17. Evidência Real CI #125 & Deploys (`af29972`) e Reavaliação `SEC-001-F07` (`2026-12-30T22:02:00Z`)
+
+> **Fonte:** resultados reais do GitHub Actions reportados pelo operador humano (`main`, commit `af29972`).
+> **Nota de escopo:** registo puramente documental e validação; zero alteração funcional; `Implementação funcional: LOCKED` preservado.
+
+### 17.1 Execuções Verdes (`af29972`)
+
+| Workflow / Execução | Run ID | Commit | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI #125` | `52846554640` | `af29972` | **`PASS`** | Pipeline completo verde |
+| `Validation, Rules Emulator & Build` | `52846554640` | `af29972` | **`PASS`** | Lint/testes unitários, Firestore Rules Emulator (incl. bloqueio direto `SEC-001-F07`) e build de produção |
+| `E2E Multi-Account Isolation` | `52846554640` | `af29972` | **`PASS`** | `ISO-01` a `ISO-08` aprovados em Chromium + Firebase Emulators |
+| `Deploy Supabase #9` | — | `af29972` | **`PASS`** | Pin `supabase/setup-cli@v1` (`version: '3.6.0'`) e deploy das Edge Functions (`dating-photo`, `activity-checkin`) |
+| `Deploy Firebase #129` | — | `af29972` | **`PASS`** | Regras `firestore.rules` (bloqueio direto `checkIn.verifiedBy`) e Hosting publicados em produção |
+
+*(Nota histórica: em `f3dc788`, `CI #124` e `Deploy to Firebase #128` passaram verdes, enquanto `Deploy Supabase #8` falhou por rate limit em `version: latest` — resolvido pelo pin `3.6.0` confirmado em `Deploy Supabase #9`.)*
+
+### 17.2 Verificação de Evidência E2E do Check-in Autenticado
+
+- **Inspeção factual de `tests/e2e/`:** **0 ocorrências** de `activity-checkin`, `verifyActivityCheckIn`, `checkIn`, `checkin` ou `check-in`.
+- **O que está provado em CI/produção:**
+  - Bloqueio negativo nas regras do Firestore (`tests/firestore.rules.test.ts` no Emulator: cliente não escreve `checkIn.verifiedBy` antes, dentro ou após a janela; escrita privilegiada via `withSecurityRulesDisabled` permanece imutável aos clientes).
+  - Isolamento multi-conta E2E (`ISO-01`..`ISO-08`).
+  - Deploy concluído da Edge Function `activity-checkin` (`Deploy Supabase #9`) e das regras `firestore.rules` (`Deploy Firebase #129`).
+- **O que ainda NÃO está provado:**
+  - Teste E2E autenticado ponta-a-ponta contra a Edge Function `activity-checkin` em execução (código válido, código inválido, cooldown/rate limit persistente em Postgres, rejeição de não-participante/fora da janela e confirmação em runtime do secret `FIREBASE_SERVICE_ACCOUNT_JSON` e da migration `20261230_activity_checkin_ratelimit.sql`).
+
+### 17.3 Reavaliação de Gates
+
+- **`SEC-001-F07`:** **`PARTIAL`** *(CI Emulator + deploy Supabase/Firebase verdes em `af29972`; **sem evidência E2E específica do check-in autenticado** — não promovido a `DONE`).*
+- **`SEC-001`:** **`PARTIAL`** *(bloqueado enquanto `SEC-001-F07` não tiver evidência E2E autenticada do endpoint em runtime).*
+- **`DAT-001`:** **`DONE / PASS`**.
+- **`QA-P1-ISO-03`:** **`DONE / PASS (CI & PRODUÇÃO)`** *(reconfirmado em `CI #125`, `ISO-01`..`ISO-08`).*
+- **`INF-CI-LOCK`:** **`DONE (CI)`**.
+- **`INF-CI-PIN`:** **`DONE (CI)`** *(pin `firebase-tools 16.0.1` validado em `CI #125` / `Deploy #129` e pin Supabase CLI `3.6.0` validado em `Deploy Supabase #9`).*
+- **`INF/DOC-001`:** **`HOLD`** *(`CFG-VITE-REV` em decisão humana; `.git AUSENTE` local).*
+- **`GOVERNANCE-L4`:** **`PARTIAL`** · **`GOVERNANCE-L4-R`:** **`PASS`** · **`GOV-L4-R-FIX`:** **`PASS`**.
+- **`Implementação funcional`:** **`LOCKED`** · **`L5`:** **`BLOQUEADO`**.
+
+### 17.4 Script de Verificação em Runtime Preparado (`SEC-001-F07` segue `PARTIAL`)
+
+- Criado `tests/verify-live-checkin.ts` (padrão análogo a `tests/verify-live-authz.ts`, zero alteração em código de produção) e documentado em `doc/execution/CHECKIN-LIVE-RUNBOOK.md`.
+- Cobertura em runtime contra o endpoint real da Supabase (`activity-checkin`): `401` (sem token / token inválido), `400` + `429 CHECKIN_COOLDOWN` persistente (`Retry-After`), bloqueio direto em `firestore.rules`, `403` (código errado válido), `200` com confirmação via `getDocFromServer` em `checkIn.verifiedBy`, idempotência (`alreadyVerified: true`) e limpeza segura em `finally`.
+- **`SEC-001-F07` e `SEC-001` permanecem `PARTIAL`** até registo da execução real verde deste script pelo operador.
+
+## 18. Auditoria Pré-Execução & Template de Log Bruto — `tests/verify-live-checkin.ts` (`SEC-001-F07`)
+
+> **Estado:** **NÃO EXECUTADO** *(aguarda autorização humana explícita)*.
+> **Regras inspecionadas (`firestore.rules`):** `isValidActivityCancelUpdate` (`2113–2120`) permite à Conta A cancelar a atividade `confirmed` mesmo após `checkIn.verifiedBy` conter `[uidB]`, desde que envie `status: 'cancelled'`, `lastEditedByUid: uidA`, `checkIn.verifiedBy: []`, `checkIn.codeHash` rotacionado (`64` hex chars) e `updatedAt` timestamp; `allow delete: if false` bloqueia remoção física por clientes (exigindo fallback `FIREBASE_SERVICE_ACCOUNT_JSON`).
+> **Hardening aplicado ao teste:** `probeActivityId` e `activityId` únicos via `crypto.randomUUID()`, limpeza fail-loud em `finally` (cancelamento cliente + fallback físico Firestore + RPC `reset_activity_checkin_attempts` via `SUPABASE_SERVICE_ROLE_KEY`, listando recursos não limpos e saindo com código `1` se falhar) e logs `[AUDIT]` com redação automática de tokens.
+> **Proibição estrita:** **nunca** registar chaves, tokens JWT, passwords, service account JSON, `SUPABASE_SERVICE_ROLE_KEY` ou códigos de check-in em claro abaixo.
+
+### 18.1 Registo de Log Bruto (preencher após execução autorizada)
+
+| Timestamp (UTC) | Evento | Status HTTP | Código / Resultado | `uidA` / `uidB` | `activityId` / `probeActivityId` | Erro Sanitizado |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `<ISO-8601>` | `run_start` | — | — | — | `act_live_ck_<uuid>` / `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `no_token_probe` | `401` *(esperado)* | `AUTH_REQUIRED` | — | `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `bad_token_probe` | `401` *(esperado)* | `AUTH_REQUIRED` | — | `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `auth_ready` | — | — | `<uidA>` / `<uidB>` | `act_live_ck_<uuid>` / `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `ratelimit_attempt_1..4` | `400` *(esperado)* | `CHECKIN_INVALID_CODE` | `<uidB>` | `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `ratelimit_lock_attempt_5` | `429` *(esperado)* | `CHECKIN_COOLDOWN` (`retryAfterSec>0`) | `<uidB>` | `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `ratelimit_blocked_attempt_6` | `429` *(esperado)* | `CHECKIN_COOLDOWN` | `<uidB>` | `act_live_rl_<uuid>` | — |
+| `<ISO-8601>` | `activity_created` / `activity_confirmed` | — | — | `<uidA>` / `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `direct_client_write_blocked` | — | `blocked=true` | `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `wrong_valid_code` | `403` *(esperado)* | `CHECKIN_INVALID_CODE` | `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `valid_checkin` | `200` *(esperado)* | `OK` (`alreadyVerified=false`) | `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `firestore_server_verified` | — | `verifiedBy_contains_uidB=true codeHash_intact=true` | `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `idempotent_checkin` | `200` *(esperado)* | `OK` (`alreadyVerified=true`) | `<uidB>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `cleanup_client_cancel_ok` / `cleanup_firestore_hard_delete_ok` | — | — | `<uidA>` | `act_live_ck_<uuid>` | — |
+| `<ISO-8601>` | `cleanup_ratelimit_ok` | `204/200` *(esperado)* | — | `<uidB>` | `act_live_rl_<uuid>` (+ `act_live_ck_<uuid>`) | — |
+| `<ISO-8601>` | `run_passed` / `run_failed` | — | — | `<uidA>` / `<uidB>` | — | `<nenhum ou resumo>` |
+
+*(Anexar aqui as linhas `[AUDIT] {...}` efetivas após execução autorizada, sem qualquer segredo.)*
+
+

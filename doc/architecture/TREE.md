@@ -36,6 +36,7 @@
 │   │   └── VALIDATION.md
 │   ├── execution/
 │   │   ├── CHANGELOG.md
+│   │   ├── CHECKIN-LIVE-RUNBOOK.md
 │   │   ├── E2E-ISOLATION-RUNBOOK.md
 │   │   ├── L3-EXERCISE.md
 │   │   ├── L4-EXERCISE.md
@@ -135,11 +136,14 @@
 │   ├── README.md
 │   ├── config.toml
 │   ├── functions/
+│   │   ├── activity-checkin/
+│   │   │   └── index.ts
 │   │   └── dating-photo/
 │   │       └── index.ts
 │   └── migrations/
 │       ├── 20261204_photo_storage_quota.sql
-│       └── 20261211_universal_media_relay.sql
+│       ├── 20261211_universal_media_relay.sql
+│       └── 20261230_activity_checkin_ratelimit.sql
 ├── tests/
 │   ├── e2e/
 │   │   ├── account-isolation.spec.ts
@@ -153,7 +157,8 @@
 │   ├── talk2tm.test.ts
 │   ├── test-diagnostic.ts
 │   ├── test-realtime.ts
-│   └── verify-live-authz.ts
+│   ├── verify-live-authz.ts
+│   └── verify-live-checkin.ts
 ├── tsconfig.json
 └── vite.config.ts
 ```
