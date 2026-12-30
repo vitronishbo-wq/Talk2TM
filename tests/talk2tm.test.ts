@@ -9262,6 +9262,16 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         clearSlice.includes('roomStore.delete(cid)'),
       'clearAccountScopedIndexedDBData() deve remover também os registos scoped da object store rooms'
     );
+
+    // 6. ISO-08: Talk2TMApp limpa talk2tm_session de forma síncrona antes de instanciar ChatUI
+    const ctorStart = appSrc.indexOf('constructor(container: HTMLElement)');
+    const uiCreateIdx = appSrc.indexOf('this.ui = new ChatUI(', ctorStart);
+    assert(ctorStart > -1 && uiCreateIdx > ctorStart, 'Construtor de Talk2TMApp não localizado');
+    const ctorBeforeUi = appSrc.slice(ctorStart, uiCreateIdx);
+    assert(
+      ctorBeforeUi.includes('clearSession()'),
+      'Construtor de Talk2TMApp deve limpar talk2tm_session de forma síncrona antes de montar #ttm-lock-screen (ISO-08)'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

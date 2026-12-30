@@ -333,6 +333,16 @@ export class Talk2TMApp {
     this.appSettings = loadSettings();
     applyThemeToDocument(this.appSettings.theme);
 
+    // ISO-08: clear any residual talk2tm_session synchronously before rendering #ttm-lock-screen
+    // so reload never exposes an active session key while initFirebase/restoreAuthSession are still pending.
+    const bootSavedSession = getSession();
+    if (bootSavedSession) {
+      if (!getMonitorContext()) {
+        this.persistMonitorContext(bootSavedSession);
+      }
+      clearSession();
+    }
+
     this.ui = new ChatUI(container, this.appSettings, {
       onUnlockByPin: (password: string) => this.unlockChatWithPassword(password),
       onCheckCustomPin: async (
