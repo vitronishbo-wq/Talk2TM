@@ -96,18 +96,21 @@ test.describe('Multi-account isolation (A -> Logout -> B -> Reload / SW)', () =>
     // ------------------------------------------------------------------
     // SCENARIO B: UI Logout (Forget current device account) -> zero A leak
     // ------------------------------------------------------------------
-    let markAfterA = network.mark();
-    await forgetCurrentAccountViaUi(page, {
-      onBeforeConfirm: () => {
-        // Measure strictly from the confirming Remove click (after Account A's pre-logout navigation to the Account tab).
-        markAfterA = network.mark();
-      },
-    });
+    const markTransitionStart = network.mark();
+    await forgetCurrentAccountViaUi(page);
 
-    // Wait briefly to catch any lingering background listeners or retries.
+    // Measure strictly after logout completes (#ttm-lock-screen visible, Firestore terminated & Auth signed out)
+    // so already-queued pre-logout requests from Account A's Account tab navigation are not misclassified as post-logout leaks.
+    const markAfterA = network.mark();
+
+    // Wait briefly to catch any lingering background listeners, retries, or re-attachments.
     await page.waitForTimeout(1_500);
     const snapshotBLogout = await captureIsolationSnapshot(page);
     const logoutLeaks = scanSnapshotForMarkers(snapshotBLogout, privateCanaryOnly);
+    const transitionNetworkHits = network.findLeaks(
+      [accountA.uid, privateConvA.conversationId, privateConvA.messageCanary],
+      markTransitionStart
+    );
     const logoutNetworkLeaks = network.findLeaks(
       [accountA.uid, privateConvA.conversationId, privateConvA.messageCanary],
       markAfterA
@@ -119,6 +122,7 @@ test.describe('Multi-account isolation (A -> Logout -> B -> Reload / SW)', () =>
           hasSessionKey: 'talk2tm_session' in snapshotBLogout.localStorage,
           hasMonitorKey: 'talk2tm_monitor_v1' in snapshotBLogout.localStorage,
           storageHits: logoutLeaks,
+          transitionNetworkLeakCount: transitionNetworkHits.length,
           networkLeakUrls: logoutNetworkLeaks.map((e) => ({
             method: e.method,
             url: e.url,

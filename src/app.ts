@@ -2927,6 +2927,8 @@ export class Talk2TMApp {
     this.clearAccountRuntimeAndCaches(prevUid);
 
     const auth = getFirebaseAuth();
+    // Terminate the Firestore Listen channel before awaiting signOut or IDB cleanup.
+    await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
     if (auth) {
       await signOut(auth).catch(() => {});
     }
@@ -2939,8 +2941,6 @@ export class Talk2TMApp {
         await clearAccountScopedIndexedDBData(prevConvIds).catch(() => {});
       }
     }
-
-    await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
   }
 
   /**
@@ -2980,11 +2980,12 @@ export class Talk2TMApp {
       : [];
 
     if (isRemovingCurrent) {
-      // Tear down session state and Firestore listeners synchronously on tick 0
-      // before any await so no in-flight continuation can re-attach targets for the removed account.
+      // Tear down session state, listeners, and the Firestore Listen channel immediately on tick 0
+      // before any other await so no queued batch can flush for the removed account.
       this.resetSessionStateForSwitch();
       this.clearAccountRuntimeAndCaches(uid);
       const auth = getFirebaseAuth();
+      await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
       if (auth) {
         await signOut(auth).catch(() => {});
       }
@@ -2994,7 +2995,6 @@ export class Talk2TMApp {
         new Set([...cachedConvs.map((c) => c.conversationId), ...currentConvIds])
       );
       await forgetAccountFromDevice(uid, convIds);
-      await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
       this.ui.showLockView();
       this.ui.showTemporaryNotice(t('devices.removedNotice'));
       return;

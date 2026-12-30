@@ -562,10 +562,8 @@ export async function clearFirestorePersistenceAndReset(options?: {
     authEmulatorConnected = false;
     ongoingAuthPromise = null;
 
-    if (prevAuth?.currentUser) {
-      await signOut(prevAuth).catch(() => {});
-    }
-
+    // Terminate the Firestore Listen WebChannel first on tick 0 so queued targets
+    // cannot flush over the old SID while Auth signOut runs.
     if (prevDb) {
       try {
         await terminate(prevDb);
@@ -577,6 +575,10 @@ export async function clearFirestorePersistenceAndReset(options?: {
       } catch {
         // Fallback defensivo abaixo remove bases residuais firestore/[DEFAULT]/...
       }
+    }
+
+    if (prevAuth?.currentUser) {
+      await signOut(prevAuth).catch(() => {});
     }
 
     await deleteResidualFirestoreIndexedDbs();
