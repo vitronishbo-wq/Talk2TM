@@ -269,3 +269,40 @@
 | `src/media/engine/transport.ts` | Modificado (`Bearer` em `relay-health`) | `61cc173f2409dea1fa0669ade26beff3cfd7aa7a17eb0340fdf2a92067f8d0bc` |
 | `src/media/engine/types.ts` | Modificado (`idToken?` em `probeQuota`) | `53ada6ea9e1cde1c3fc4b1b42570d54ce70fb2209060dbcb304bd3f8f832cf38` |
 | `tests/media-engine.test.ts` | Modificado (asserções `SEC-001-F04/05/08`) | `92a90beddd97856c39cc64c04fc162af2f16e2b3f574a26c3dc6ef713f760abc` |
+
+## 10. Fecho em Produção Supabase `SEC-001-F04/05/08` (`2026-12-30T18:26:00Z`)
+
+> **Gates preservados (zero promoção indevida):** `SEC-001: PARTIAL` *(apenas `SEC-001-F07` prova criptográfica backend futura em aberto)* · `DAT-001: PARTIAL` *(aguarda E2E browser `QA-P1-ISO-03`)* · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **Workflow:** `.github/workflows/supabase-deploy.yml` (execuções **`#6`** e **`#7`**, commit `2905f14`), estado **`Success`** (reportado pelo operador).
+- **Correção pré-deploy aplicada:** `supabase db push --remote --yes` em `.github/workflows/supabase-deploy.yml` (SHA-256: `5cd927c4a789034f80269b105cb247d91fcb90f28e7d45f55d0ddb0ce4947703`) para compatibilidade com Supabase CLI `latest` contra o projeto remoto `talk2tm` (`ekdwlfdtddquremiuoxc`).
+- **Itens encerrados em `TASKS.md`:** `SEC-001-F04`, `SEC-001-F05` e `SEC-001-F08` (`QA-P2-SUP-01..03`) → **`DONE (PRODUÇÃO)`**.
+
+## 11. Limpeza `ARQ-002-F10` / `ARQ-001` & Pin `INF-CI-PIN` (`2026-12-30T18:29:00Z`)
+
+> **Gates preservados (zero promoção indevida):** `SEC-001: PARTIAL` *(apenas `F07` prova backend futura)* · `DAT-001: PARTIAL` *(aguarda `QA-P1-ISO-03`)* · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **`ARQ-002-F10` / `ARQ-001`:**
+  - Removidos `eliminar.tsx` (`0` bytes) e `app.ts` legado da raiz (zero referências em `src/`, `tests/` e configs).
+  - Atualizado `README.md` para refletir a arquitetura atual (Talk2TM direto, chat bilateral, Dating/Atividades, Media Engine, Supabase Edge Function e `doc/`).
+  - Sincronizado `doc/architecture/TREE.md` removendo `app.ts` e `eliminar.tsx`.
+  - Nota de lockfile: `bun.lock` é mantido pelo runtime do contentor AI Studio; `package-lock.json` reside no repositório GitHub (usado por `npm ci` nos workflows).
+- **`INF-CI-PIN`:**
+  - Fixado `firebase-tools@16.0.1` (substituindo `@latest`) em `.github/workflows/ci.yml:43` e `.github/workflows/firebase-deploy.yml:45,72`.
+  - `CFG-VITE-REV` (`vite.config.ts`) mantido intacto para decisão humana.
+- **Verificações executadas:**
+  - `npm run check:governance` → **`PASS`** (`7/7 INV-* PASS`).
+  - `node scripts/check-governance.test.mjs` → **`PASS`** (`18/18`).
+  - `npm test` → **`PASS`** (`74/74 + 8/8 + 67/67`).
+  - `npm run lint` (`tsc --noEmit`) → **`PASS`** (`0` erros).
+  - `npm run build` (`vite build`) → **`PASS`**.
+
+### 11.1 Snapshot SHA-256
+
+| Ficheiro | Estado | SHA-256 |
+| :--- | :--- | :--- |
+| `README.md` | Atualizado (`ARQ-001`) | `b9c1eb68bb06d97a920b46296eaa2543e13bc8533b1be9bfc89b9070ac7eb9d1` |
+| `.github/workflows/ci.yml` | Modificado (`firebase-tools@16.0.1`) | `cfb1967122bcb3e1a7cf5e3f8843e3fee77a97558a83023c3a1a06aa2125fa4f` |
+| `.github/workflows/firebase-deploy.yml` | Modificado (`firebase-tools@16.0.1`) | `e7441ace5278b68d18bbe435ceb28d54ed87c254561e6a5679d8d75e0531ed07` |
+| `doc/architecture/TREE.md` | Sincronizado (`-app.ts`, `-eliminar.tsx`) | `3d1bafeaea5892c198dc9070167b6b45c53dbe7277c6c0c95d6c8968491cac8b` |
+| `app.ts` / `eliminar.tsx` | Removidos | — |

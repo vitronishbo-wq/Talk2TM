@@ -18,7 +18,6 @@
 ├── .gitignore
 ├── AGENTS.md
 ├── README.md
-├── app.ts
 ├── bun.lock
 ├── dist/ (saída de build gerada pelo Vite; nomes com hash omitidos por volatilidade)
 │   ├── assets/ (bundles JS/CSS com content-hash + aistudio/ + lock-bg-editorial.webp)
@@ -48,7 +47,6 @@
 │   └── planning/
 │       ├── MASTER-PLAN.md
 │       └── TASKS.md
-├── eliminar.tsx
 ├── firebase-applet-config.json
 ├── firebase-blueprint.json
 ├── firebase.json

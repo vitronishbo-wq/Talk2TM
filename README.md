@@ -1,74 +1,46 @@
-# Talk2TM — Chat Textual Ultraleve para 2 Pessoas
+# Talk2TM
 
-Talk2TM é uma aplicação de chat textual estritamente restrita a 2 participantes por sala, projetada para ser offline-first, sem mídias, sem cards e sem duplicação de mensagens.
+Talk2TM é uma aplicação PWA mobile-first de encontros, atividades em local público e chat privado 1:1 com arquitetura offline-first, baixo custo operacional e segurança reforçada no cliente, Firestore Security Rules e Supabase Edge Functions.
 
-## Arquitetura em Camadas
+## Visão Geral
 
-1. **Camada 01 — Identidade do Produto**:
-   - Modelo: 2 pessoas por sala (`MAX_PARTICIPANTS = 2`).
-   - Unidades: `room` e `message`.
-   - Conteúdo estritamente permitido: texto, números e caracteres.
-   - Zero cards, zero avatars, zero anexos, zero mídias, zero previews.
+- **Acesso direto Talk2TM**: autenticação por cofre local com PIN do utilizador, identificador (`username`/telefone/e-mail) ou Google Sign-In (`providerId === 'google.com'`). Sem códigos legados fixos nem modo calculadora.
+- **Chat privado 1:1 (bilateral)**: conversas isoladas estritamente entre dois participantes (`/conversations/{conversationId}/messages`), idempotência por `clientId`, escrita offline-first via IndexedDB + fila *outbox* e eliminação individual (`deletedFor`). Coleções legadas de topo (`/rooms`, `/messages`) permanecem encerradas em `firestore.rules`.
+- **Descoberta, Dating (+18) & Atividades**: diretório público opt-in (`/publicDirectory`), perfis adultos (`/datingProfiles`), likes secretos, matches recíprocos e propostas estruturadas de atividades públicas com janela temporal de check-in.
+- **Universal Media Engine**: fotos de perfil em WebP via Supabase Edge Function (`dating-photo`) com validação de Firebase ID Token (`RS256`, sem sessões anónimas) e cache curto (`300s`), além de troca cifrada de média (WebRTC P2P com fallback em Relay efémero cifrado e limites preventivos de Storage/Egress).
+- **Administração & Segurança**: painel administrativo isolado em memória (`inMemoryPersistence`), bloqueios (`userBlocks`), denúncias (`moderationReports`), limites diários vinculados ao relógio do servidor (`userRateLimits`) e reset seletivo de contas (`scripts/reset-accounts.mjs` preservando contas Google).
 
-2. **Camada 02 — UI Mínima**:
-   - Sem frameworks pesados ou bibliotecas visuais infladas.
-   - Botões textuais (`[entrar]`, `[enviar]`, `[sair]`, `[carregar anteriores]`).
-   - Lista linear com DOM incremental e `textContent`.
-   - Um único campo de input, um único comando de envio.
-
-3. **Camada 03 & 04 — Input & Anti-Media**:
-   - Sanitização de sala (máx 32 caracteres, alfanumérico e hífens).
-   - Sanitização de nome (máx 30 caracteres).
-   - Validação de mensagem (1 a 2000 caracteres, rejeita vazio e espaços).
-   - Bloqueio ativo de drag-and-drop de arquivos e paste de imagens do clipboard.
-
-4. **Camada 05, 06 & 07 — Modelo de Dados, Firestore & Offline-First**:
-   - Persistência local via IndexedDB (`talk2tm_local_v1`) com suporte a fila outbox.
-   - Fluxo: `LOCAL → FIRESTORE CACHE → NETWORK`.
-   - Mensagem renderizada imediatamente com estado `· ...` (pendente) e atualizada para `· ok` (sincronizada).
-
-5. **Camada 08 & 09 — Reconexão & Idempotência**:
-   - Chave determinística de documento: `${room}_${clientId}`.
-   - Retentativas de rede gravam no mesmo ID, impossibilitando duplicações.
-   - Monitoramento de eventos `online`/`offline` com sincronização automática do outbox.
-
-6. **Camada 12 & 13 — Regra de 2 Participantes & Firestore Security Rules**:
-   - Vagas `participantA` e `participantB` com validação no backend e em `firestore.rules`.
-   - Terceiro participante é estritamente rejeitado.
-
-## Estrutura de Arquivos
+## Estrutura Principal
 
 ```text
-talk2tm/
-├── index.html                 # Shell HTML com meta tags e manifest PWA
-├── package.json               # Dependências do projeto
-├── firebase-blueprint.json    # IR da modelagem e coleções
-├── firestore.rules            # Regras de segurança de acesso com validação rígida
-├── firestore.indexes.json     # Índices compostos de ordenação cronológica
-├── firebase.json              # Configuração para Firebase Hosting e Firestore
-├── public/
-│   ├── manifest.json          # Manifesto PWA mínimo
-│   └── sw.js                  # Service Worker com cache do shell estático
-├── src/
-│   ├── main.ts                # Orquestrador da aplicação e listeners
-│   ├── config.ts              # Constantes de limites operacionais
-│   ├── types.ts               # Tipos TypeScript estritos
-│   ├── style.css              # Estilos CSS mínimos sem sombras nem cards
-│   ├── utils/
-│   │   └── sanitize.ts        # Sanitização e normalização de entradas
-│   ├── storage/
-│   │   └── indexeddb.ts       # Armazenamento IndexedDB local offline-first
-│   ├── firebase/
-│   │   └── firestore.ts       # Integração com Firestore e regras de 2 participantes
-│   └── ui/
-│       └── dom.ts             # Manipulação pura de DOM com textContent incremental
-├── tests/
-│   └── talk2tm.test.ts        # Suite de testes unitários das camadas
-└── README.md
+.
+├── .github/workflows/          # CI, deploy Firebase/Supabase, keepalive e reset seletivo
+├── doc/                        # Fonte normativa única (governação AEG, arquitetura, planos, auditorias)
+│   ├── architecture/           # ARCHITECTURE.md, DEPENDENCY-MAP.md, TREE.md
+│   ├── audits/                 # VALIDATION.md
+│   ├── execution/              # CHANGELOG.md e relatórios de exercício/forense
+│   ├── governance/             # AEG-CONSTITUTION.md, OPERATING-PROTOCOL.md, CONTROL-TRACEABILITY.md, DECISIONS.md
+│   └── planning/               # MASTER-PLAN.md, TASKS.md
+├── public/                     # Ícone SVG, manifest PWA, service worker e assets estáticos
+├── scripts/                    # check-governance.mjs, reset-accounts.mjs e utilitários
+├── src/                        # Aplicação Vite + TypeScript (chat, identidade, dating, media engine, i18n, UI)
+├── supabase/                   # Migrations SQL e Edge Function dating-photo
+├── tests/                      # Suites unitárias/async, media engine e testes Emulator de Firestore Rules
+├── firebase-blueprint.json     # Modelo e esquema das coleções Firestore
+├── firestore.rules             # Regras de segurança do Firestore
+├── firestore.indexes.json      # Índices compostos
+└── vite.config.ts              # Build Vite + auto-versionamento do Service Worker
 ```
 
-## Execução
+## Comandos
 
-- Desenvolvimento: `npm run dev`
-- Build de Produção: `npm run build`
-- Validação de Tipos: `npm run lint`
+- `npm run dev` — servidor de desenvolvimento (porta `3000`, `0.0.0.0`).
+- `npm run lint` — verificação de tipos TypeScript (`tsc --noEmit`).
+- `npm test` — suites unitárias, Media Engine e testes assíncronos.
+- `npm run test:rules` — suite real de Firestore Security Rules (requer Java / Firestore Emulator).
+- `npm run build` — compilação de produção para `dist/`.
+- `npm run check:governance` — validação dos invariantes de documentação e estrutura em `doc/`.
+
+## Documentação e Governação
+
+Toda a governação AEG, planeamento vivo (`doc/planning/TASKS.md`), arquitetura (`doc/architecture/TREE.md`) e registos de evidência (`doc/audits/VALIDATION.md`) residem centralizados em `doc/`. Consulte `AGENTS.md` para regras operacionais e ordem de execução.

@@ -40,7 +40,7 @@ jobs:
         run: npm test
 
       - name: Run Firestore Security Rules Tests (Emulator)
-        run: npx -y firebase-tools@latest emulators:exec --only firestore "npx tsx tests/firestore.rules.test.ts"
+        run: npx -y firebase-tools@16.0.1 emulators:exec --only firestore "npx tsx tests/firestore.rules.test.ts"
 
       - name: Test Build (Client Bundle)
         run: npm run build
