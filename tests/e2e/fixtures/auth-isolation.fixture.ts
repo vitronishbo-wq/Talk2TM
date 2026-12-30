@@ -38,18 +38,29 @@ export async function loginViaUi(page: Page, identifier: string, pin: string): P
   await expect(lockScreen).toBeVisible();
 
   const identifierInput = page.locator('#ttm-login-identifier');
-  if (!(await identifierInput.isVisible())) {
-    const contingencyBtn = page.locator('.ttm-lock-contingency-btn');
-    await expect(contingencyBtn).toBeVisible();
+  const contingencyBtn = page.locator('.ttm-lock-contingency-btn');
+
+  // Wait with retry for whichever lock-screen mode control is rendered.
+  // A fresh device (0 saved accounts) shows #ttm-login-identifier directly and keeps .ttm-lock-contingency-btn hidden,
+  // whereas returning-device mode shows .ttm-lock-contingency-btn to reveal the manual identifier form.
+  // Avoiding a non-retrying identifierInput.isVisible() check prevents racing the bootstrap showLockView() pass.
+  const activeModeControl = page
+    .locator('#ttm-login-identifier:visible, .ttm-lock-contingency-btn:visible')
+    .first();
+  await expect(activeModeControl).toBeVisible();
+
+  if ((await activeModeControl.evaluate((el) => el.tagName.toLowerCase())) === 'button') {
     await contingencyBtn.click();
   }
 
   await expect(identifierInput).toBeVisible();
   await identifierInput.fill(identifier);
+  await expect(identifierInput).toHaveValue(identifier);
 
   const pinInput = page.locator('#ttm-login-pin');
   await expect(pinInput).toBeVisible();
   await pinInput.fill(pin);
+  await expect(pinInput).toHaveValue(pin);
 
   await page.locator('.ttm-lock-submit-btn').click();
   await expect(page.locator('.ttm-hub-nav')).toBeVisible({ timeout: 20_000 });
