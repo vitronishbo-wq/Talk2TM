@@ -993,6 +993,31 @@ export async function runMediaEnginePhase1Tests(): Promise<{ passed: number; tot
       blueprintSrc.includes('"MediaTransfer"') && blueprintSrc.includes('"/mediaTransfers/{transferId}"'),
       'firebase-blueprint.json deve definir MediaTransfer e /mediaTransfers/{transferId}'
     );
+    const transportSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/media/engine/transport.ts'),
+      'utf8'
+    );
+    assert(
+      edgeSrc.includes("algorithms: ['RS256']") &&
+        edgeSrc.includes("sign_in_provider === 'anonymous'"),
+      'SEC-001-F04: Edge Function dating-photo deve fixar RS256 e rejeitar JWT anónimo'
+    );
+    const relayHealthIdx = edgeSrc.indexOf("if (action === 'relay-health')");
+    const relayHealthBlock = edgeSrc.slice(relayHealthIdx, relayHealthIdx + 500);
+    assert(
+      relayHealthIdx >= 0 &&
+        relayHealthBlock.includes('verifyFirebaseAuthHeader(req, firebaseProjectId)') &&
+        transportSrc.includes('Authorization: `Bearer ${token}`'),
+      'SEC-001-F05: relay-health deve exigir Firebase ID Token na Edge Function e no cliente transport.ts'
+    );
+    assert(
+      edgeSrc.includes('r.sender_uid !== caller.uid || r.recipient_uid !== toUid') &&
+        edgeSrc.includes('RELAY_TRANSFER_MISMATCH') &&
+        edgeSrc.includes('rows.every((r: any) => r.recipient_uid === caller.uid || r.sender_uid === caller.uid)') &&
+        edgeSrc.includes("cacheControl: '300'") &&
+        !edgeSrc.includes("cacheControl: '31536000'"),
+      'SEC-001-F08: Edge Function deve validar posse sender_uid/recipient_uid em relay_objects, usar every() em relay-ack e Cache-Control curto (300s)'
+    );
     assert(
       rulesSrc.includes('match /mediaTransfers/{transferId}') &&
         rulesSrc.includes('isValidMediaTransferData') &&

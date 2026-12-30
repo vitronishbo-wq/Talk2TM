@@ -237,3 +237,35 @@
 - **Execução Emulator local (`npm run test:rules`):** **`NÃO EXECUTADO`** (`NO_JAVA`).
 - **Deploy de `firestore.rules` via ferramenta AI Studio (`deploy_firebase`):** **`BLOQUEADO`** — erro `The caller does not have permission`.
 - **Ação humana final:** executar o workflow `.github/workflows/firebase-deploy.yml` no GitHub Actions (`push` em `main` ou `workflow_dispatch`), que corre Java 25 + `tests/firestore.rules.test.ts` no Emulator e publica `firestore:rules,firestore:indexes` com o secret `FIREBASE_SERVICE_ACCOUNT` (ou localmente via `npm run deploy:firestore`).
+
+## 9. Fecho Firebase `#112` (`f3bce75`) & Endurecimento Edge `SEC-001-F04/05/08` (`2026-12-30T18:05:00Z`)
+
+> **Gates preservados (zero promoção indevida):** `SEC-001: PARTIAL` *(aguarda deploy Supabase de `F04/05/08` e prova criptográfica backend de `F07`)* · `DAT-001: PARTIAL` *(aguarda E2E browser `QA-P1-ISO-03`)* · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+### 9.1 Fecho de Deploy Firebase (`#112` / `f3bce75`)
+- **Workflow:** `Deploy to Firebase (Hosting, Firestore Rules & Indexes)` (`#112`), disparado por push `f3bce75`, estado **`Success`** (`1m 30s`, reportado pelo operador).
+- **Itens encerrados / atualizados em `TASKS.md`:** `SEC-001-F06` (`DONE (PRODUÇÃO)`), `SEC-001-F01` (`DONE (PRODUÇÃO)`), `SEC-001-F02` (`DONE (PRODUÇÃO)`), `DAT-001-F06` (`DONE (CI)`), e `SEC-001-F07` (`PARTIAL (REGRA EM PRODUÇÃO)` — resta prova criptográfica backend futura).
+
+### 9.2 Endurecimento Local `SEC-001-F04/05/08` (`dating-photo` Edge Function + Cliente)
+- **`SEC-001-F04` (JWT anónimo & algoritmo):** `jwtVerify` em `supabase/functions/dating-photo/index.ts` agora fixa `algorithms: ['RS256']` e rejeita tokens com `firebase.sign_in_provider === 'anonymous'`.
+- **`SEC-001-F05` (`relay-health` autenticado):** `GET ?action=relay-health` exige Firebase ID Token válido (não anónimo), e `SupabaseRelayHttpAdapter.probeQuota(idToken?)` em `src/media/engine/transport.ts` passa `Authorization: Bearer <token>` (encaminhando `params.idToken` quando fornecido).
+- **`SEC-001-F08` (posse `relay_objects`, `relay-ack`, `Cache-Control` e fuga de erros):**
+  - `POST ?action=relay-chunk` verifica `existingRows` em `relay_objects` antes de escrever no Storage ou fazer `upsert` — devolve `403 STORAGE_PERMISSION_DENIED` se `sender_uid`/`recipient_uid` não coincidirem e `409 RELAY_TRANSFER_MISMATCH` se `total_chunks` divergir.
+  - `DELETE ?action=relay-ack` passou de `rows.some(...)` para `rows.every(...)`.
+  - Upload de fotos WebP ajustado de `cacheControl: '31536000'` (1 ano) para `cacheControl: '300'` (5 min).
+  - Removida exposição de `detail: *.message` interno nas respostas de erro de Storage/Postgres (`keepalive`, `health`, `relay-health`, `relay-chunk`, upload de foto).
+- **Verificações executadas:**
+  - `npm test` → **`PASS`** (`74/74` síncronos + `8/8` Media Engine incl. novas asserções `SEC-001-F04/05/08` + `67/67` assíncronos).
+  - `npm run lint` (`tsc --noEmit`) → **`PASS`** (`0` erros).
+  - `npm run build` (`vite build`) → **`PASS`**.
+  - Sintaxe Edge (`esbuild --format=esm --target=es2022`) → **`PASS`** *(runtime Deno/Supabase CLI indisponível no contentor)*.
+- **Pendente humano:** executar `git push` e deploy da Edge Function via `.github/workflows/supabase-deploy.yml`.
+
+### 9.3 Snapshot SHA-256 (`SEC-001-F04/05/08`)
+
+| Ficheiro | Estado | SHA-256 |
+| :--- | :--- | :--- |
+| `supabase/functions/dating-photo/index.ts` | Modificado (`SEC-001-F04/05/08`) | `959c74c7dedd675ceff301047d0d7764f91fe99e44116fb813e7f165b3069ad2` |
+| `src/media/engine/transport.ts` | Modificado (`Bearer` em `relay-health`) | `61cc173f2409dea1fa0669ade26beff3cfd7aa7a17eb0340fdf2a92067f8d0bc` |
+| `src/media/engine/types.ts` | Modificado (`idToken?` em `probeQuota`) | `53ada6ea9e1cde1c3fc4b1b42570d54ce70fb2209060dbcb304bd3f8f832cf38` |
+| `tests/media-engine.test.ts` | Modificado (asserções `SEC-001-F04/05/08`) | `92a90beddd97856c39cc64c04fc162af2f16e2b3f574a26c3dc6ef713f760abc` |

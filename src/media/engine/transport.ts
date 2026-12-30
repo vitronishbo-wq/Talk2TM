@@ -360,9 +360,13 @@ export class SupabaseRelayHttpAdapter implements RelayHttpAdapter {
     return token;
   }
 
-  async probeQuota(): Promise<QuotaGuardSnapshot> {
+  async probeQuota(idToken?: string | null): Promise<QuotaGuardSnapshot> {
     const ep = this.resolveEndpoint();
-    const res = await this.fetchImpl(`${ep}?action=relay-health`, { method: 'GET' });
+    const token = await this.resolveToken(idToken);
+    const res = await this.fetchImpl(`${ep}?action=relay-health`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const data = await res.json().catch(() => ({}));
     const storageUsedBytes = Number(data?.storageUsedBytes ?? data?.usedBytes ?? 0);
     const storageMaxBytes = Number(data?.storageMaxBytes ?? data?.maxBytes ?? 850 * 1024 * 1024);
@@ -824,7 +828,7 @@ export class UniversalMediaRouter {
       percent: 5,
     });
 
-    const quota = await this.relay.probeQuota();
+    const quota = await this.relay.probeQuota(params.idToken);
     if (!quota.available) {
       throw new MediaEngineError(
         quota.blockedReason === 'EGRESS_QUOTA_EXCEEDED'

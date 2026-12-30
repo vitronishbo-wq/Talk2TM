@@ -307,7 +307,7 @@ export interface RelayUploadChunkParams {
 }
 
 export interface RelayHttpAdapter {
-  probeQuota(): Promise<QuotaGuardSnapshot>;
+  probeQuota(idToken?: string | null): Promise<QuotaGuardSnapshot>;
   getRelayResumeStatus(transferId: string, idToken?: string | null): Promise<{
     exists: boolean;
     receivedIndices: number[];

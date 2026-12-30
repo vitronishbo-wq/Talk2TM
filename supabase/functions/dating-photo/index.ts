@@ -177,12 +177,20 @@ async function verifyFirebaseAuthHeader(
 
   try {
     const { payload } = await jwtVerify(token, FIREBASE_JWKS, {
+      algorithms: ['RS256'],
       issuer: `https://securetoken.google.com/${projectId}`,
       audience: projectId,
       clockTolerance: 30,
     });
     const uid = typeof payload.sub === 'string' ? payload.sub.trim() : '';
     if (!uid || !VALID_UID_REGEX.test(uid)) {
+      return null;
+    }
+    const firebaseClaim =
+      payload.firebase && typeof payload.firebase === 'object'
+        ? (payload.firebase as Record<string, unknown>)
+        : null;
+    if (firebaseClaim?.sign_in_provider === 'anonymous') {
       return null;
     }
     const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : undefined;
@@ -267,7 +275,7 @@ Deno.serve(async (req: Request) => {
       if (error) {
         return jsonResponse(
           503,
-          { ok: false, available: false, state: 'temporarily_unavailable', errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: error.message },
+          { ok: false, available: false, state: 'temporarily_unavailable', errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' },
           origin
         );
       }
@@ -288,6 +296,10 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === 'relay-health') {
+      const caller = await verifyFirebaseAuthHeader(req, firebaseProjectId);
+      if (!caller) {
+        return jsonResponse(401, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
       await cleanupExpiredRelayObjects(supabaseAdmin, relayBucket);
       const monthKey = currentMonthKey();
       const [{ data: stateRow, error: stateErr }, { data: egressRow }] = await Promise.all([
@@ -306,7 +318,7 @@ Deno.serve(async (req: Request) => {
       if (stateErr) {
         return jsonResponse(
           503,
-          { ok: false, available: false, state: 'temporarily_unavailable', errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: stateErr.message },
+          { ok: false, available: false, state: 'temporarily_unavailable', errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' },
           origin
         );
       }
@@ -478,7 +490,6 @@ Deno.serve(async (req: Request) => {
           available: false,
           state: 'temporarily_unavailable',
           errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE',
-          detail: stateErr.message,
           region,
           checkedAt,
         },
@@ -607,6 +618,29 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      // SEC-001-F08: valida posse do transfer_id antes de escrever no bucket ou fazer upsert em relay_objects
+      const { data: existingRows, error: existingErr } = await supabaseAdmin
+        .from('relay_objects')
+        .select('sender_uid, recipient_uid, total_chunks')
+        .eq('transfer_id', transferId)
+        .limit(64);
+
+      if (existingErr) {
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' }, origin);
+      }
+      if (Array.isArray(existingRows) && existingRows.length > 0) {
+        const ownershipMismatch = existingRows.some(
+          (r: any) => r.sender_uid !== caller.uid || r.recipient_uid !== toUid
+        );
+        if (ownershipMismatch) {
+          return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+        }
+        const totalMismatch = existingRows.some((r: any) => Number(r.total_chunks) !== totalChunks);
+        if (totalMismatch) {
+          return jsonResponse(409, { ok: false, errorCode: 'RELAY_TRANSFER_MISMATCH' }, origin);
+        }
+      }
+
       const objectPath = `relay/${caller.uid}/${transferId}/${chunkIndex}.bin`;
       const { error: uploadErr } = await supabaseAdmin.storage
         .from(relayBucket)
@@ -617,7 +651,7 @@ Deno.serve(async (req: Request) => {
         });
 
       if (uploadErr) {
-        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: uploadErr.message }, origin);
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' }, origin);
       }
 
       const { error: ledgerErr } = await supabaseAdmin.from('relay_objects').upsert(
@@ -638,7 +672,7 @@ Deno.serve(async (req: Request) => {
 
       if (ledgerErr) {
         await supabaseAdmin.storage.from(relayBucket).remove([objectPath]).catch(() => {});
-        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: ledgerErr.message }, origin);
+        return jsonResponse(503, { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' }, origin);
       }
 
       return jsonResponse(
@@ -705,7 +739,7 @@ Deno.serve(async (req: Request) => {
     if (stateErr) {
       return jsonResponse(
         503,
-        { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: stateErr.message },
+        { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' },
         origin
       );
     }
@@ -737,7 +771,7 @@ Deno.serve(async (req: Request) => {
       .from(bucket)
       .upload(newObjectPath, bytes, {
         contentType: 'image/webp',
-        cacheControl: '31536000',
+        cacheControl: '300',
         upsert: false,
       });
 
@@ -745,7 +779,7 @@ Deno.serve(async (req: Request) => {
       const msg = (uploadErr.message || '').toLowerCase();
       const status = msg.includes('not found') || msg.includes('bucket') ? 404 : 503;
       const errorCode = status === 404 ? 'STORAGE_UNAVAILABLE' : 'STORAGE_TEMPORARILY_UNAVAILABLE';
-      return jsonResponse(status, { ok: false, errorCode, detail: uploadErr.message }, origin);
+      return jsonResponse(status, { ok: false, errorCode }, origin);
     }
 
     const { error: ledgerErr } = await supabaseAdmin.from('photo_assets').upsert(
@@ -764,7 +798,7 @@ Deno.serve(async (req: Request) => {
       await supabaseAdmin.storage.from(bucket).remove([newObjectPath]).catch(() => {});
       return jsonResponse(
         503,
-        { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE', detail: ledgerErr.message },
+        { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' },
         origin
       );
     }
@@ -814,7 +848,7 @@ Deno.serve(async (req: Request) => {
       if (!rows || rows.length === 0) {
         return jsonResponse(200, { ok: true, burned: true, count: 0 }, origin);
       }
-      const allowed = rows.some((r: any) => r.recipient_uid === caller.uid || r.sender_uid === caller.uid);
+      const allowed = rows.every((r: any) => r.recipient_uid === caller.uid || r.sender_uid === caller.uid);
       if (!allowed) {
         return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
       }
