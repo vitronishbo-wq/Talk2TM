@@ -307,9 +307,9 @@
 | `doc/architecture/TREE.md` | Sincronizado (`-app.ts`, `-eliminar.tsx`) | `3d1bafeaea5892c198dc9070167b6b45c53dbe7277c6c0c95d6c8968491cac8b` |
 | `app.ts` / `eliminar.tsx` | Removidos | — |
 
-## 12. Endurecimento de Isolamento Multi-Conta (`QA-P1-ISO-03` — `PARTIAL`)
+## 12. Endurecimento de Isolamento Multi-Conta (`QA-P1-ISO-03` — `PARTIAL` histórico; promovido em `§13`)
 
-> **Gates preservados (zero promoção indevida):** `QA-P1-ISO-03: PARTIAL` *(aguarda execução verde do job `e2e_isolation` no GitHub Actions após `git push`)* · `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+> **Gates preservados (zero promoção indevida):** `QA-P1-ISO-03: PARTIAL` *(histórico pré-CI; promovido para `DONE / PASS` em `§13`)* · `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
 
 - **4 correções aplicadas sem enfraquecer asserções E2E nem `firestore.rules`:**
   1. **`src/firebase/firestore.ts`:** adicionado `clearFirestorePersistenceAndReset()` (`terminate(db)` → `clearIndexedDbPersistence(db)` → varredura defensiva de `firestore/[DEFAULT]/...` → `deleteApp([DEFAULT])` preservando `talk2tm-admin` → recriação limpa serializada via `initFirebase()`); ligação a emuladores estritamente opt-in (`VITE_FIREBASE_USE_EMULATORS === 'true'` + loopback).
@@ -318,3 +318,33 @@
   4. **`public/sw.js`:** excluídas rotas `/firebase-applet-config.json`, `/__/`, `/api/`, `/auth/`, `/firestore/`, `/functions/`, `/supabase/`; catch-all restrito a allowlist estática (`.svg`, `.png`, `.jpg/.jpeg`, `.webp`, `.ico`, `.woff/.woff2`, `.css`, `.js`, `/manifest.json`) validando `response.type === 'basic'` e rejeitando `Cache-Control: no-store/private`.
 - **Verificação:** regressão adicionada em `tests/talk2tm.test.ts`; suite Playwright `tests/e2e/account-isolation.spec.ts` preservada integralmente (`A-1`..`D-2` / `ISO-08`). Execução local de `npm run test:e2e:isolation` permanece indisponível no contentor (sem Java/Chromium) — promoção depende do job `e2e_isolation` no CI.
 
+## 13. Fecho CI E2E Multi-Conta `QA-P1-ISO-03` & `INF-CI-LOCK` (`2026-12-30T19:19:00Z`)
+
+> **Fonte:** resultados do GitHub Actions reportados pelo operador humano (contentor local sem `.git`, Java ou Chromium).
+> **Gates preservados (zero promoção não autorizada):** `QA-P1-ISO-03: DONE / PASS` · `INF-CI-LOCK: DONE` · `SEC-001: PARTIAL` *(prova criptográfica backend de `SEC-001-F07` futura)* · `DAT-001: PARTIAL` *(pronto para revisão humana de fecho; pendente apenas decisão sobre `QA-P1-FS04` / gate humano)* · `INF/DOC-001: HOLD` *(`CFG-VITE-REV` em decisão humana / `.git AUSENTE` local)* · `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+### 13.1 Execuções Verdes no GitHub Actions
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #119` | `fb057c4` | — | **`PASS`** | 1.ª execução consecutiva verde (`ISO-01`..`ISO-08` em Chromium + Firebase Emulators) |
+| `CI — Lint, Test, Rules & Build #120` | `6b8405f` | `2m 6s` | **`PASS`** | 2.ª execução consecutiva verde — jobs `validate` e `e2e_isolation` (`ISO-01`..`ISO-08`) |
+| `Deploy to Firebase #124` | `6b8405f` | `1m 31s` | **`PASS`** | Correções publicadas em produção |
+| `Sync package-lock.json #1` + `workflow_run` | — | — | **`PASS`** | Encadeamento automático `sync-lockfile.yml` → `ci.yml` (`INF-CI-LOCK`) |
+
+### 13.2 Promoções Aplicadas & Hardening Local Adicional
+
+- **`QA-P1-ISO-03`:** promovido de `PARTIAL (AGUARDA CI)` → **`DONE / PASS (CI & PRODUÇÃO)`** (8/8 checks `ISO-01`..`ISO-08` verdes em 2 runs consecutivos).
+- **`INF-CI-LOCK`:** promovido de `DONE (LOCAL)` → **`DONE (CI)`** (`Sync package-lock.json #1` + `workflow_run` verde).
+- **Hardening local adicional validado em Node/build (fora do escopo de `6b8405f`, pendente de `git push`):**
+  - `src/app.ts`: validação defensiva em `persistMonitorContext()` (ignora campos inválidos e `room_tm_*`), descarte de `MonitorContext` com UID divergente em `init()`, `startBackgroundMonitor()`, `handleAppWakeUp()` e `unlockWithLocalIdentity()` (incl. efémero), e proteção em `init()` contra corrida de login rápido durante `await initFirebase()`/`await restoreAuthSession()`.
+  - `tests/talk2tm.test.ts`: regressões unitárias adicionadas para os 4 invariantes acima (`74/74 + 8/8 + 68/68 PASS`, `tsc --noEmit` `0` erros, `vite build` `PASS`).
+
+### 13.3 Snapshot SHA-256 Local (`§13`)
+
+| Ficheiro | Estado | SHA-256 |
+| :--- | :--- | :--- |
+| `src/app.ts` | Hardening local pós-`6b8405f` | `75ca7cf16021525328c8e29d430746db6175948a94b7d7f68ba246797c4c5a82` |
+| `tests/talk2tm.test.ts` | Regressões adicionadas | `3cbe0c72176c357dea05fdf92a49c6b544b4753398c3291f0140c47fd43c0aa5` |
+| `src/firebase/firestore.ts` | Isolamento `clearFirestorePersistenceAndReset` | `ef8395857de143492e17f835320e68116328e5ca847e189156353042415c357f` |
+| `public/sw.js` | Allowlist estática SW | `c2116032f607369620333ae4985ec114caa0912524997057e651a572a46eacdb` |
