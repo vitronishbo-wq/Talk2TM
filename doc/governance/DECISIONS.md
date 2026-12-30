@@ -39,9 +39,14 @@
 - **Decisão:** Registar em `doc/governance/CONTROL-TRACEABILITY.md` a classificação dos controlos (`executável` vs. `textual` vs. `inexistente`), a coerência e tensões de `AGENTS.md` face a `L0`/`L1`, o protocolo imediato check-in/check-out por `sha256sum` (sem `.git`) e a especificação mínima do futuro validador `scripts/check-governance.mjs` + passo em `.github/workflows/ci.yml` (`GOV-L2-AUTO`).
 - **Gate:** `GOVERNANCE-L2: PARTIAL` | `Implementação: LOCKED` (sem promoção indevida enquanto não existir imposição programática em CI/tooling).
 
-## DEC-008 — Design do Verificador Programático & Fronteira `.git`/CI (`GOV-L2-AUTO-DESIGN`)
-- **Decisão:** Definir em `doc/governance/CONTROL-TRACEABILITY.md §6` o contrato completo de `scripts/check-governance.mjs` (saídas `0`/`1`/`2`), a regra de que `.git AUSENTE` nunca prova ausência de alterações, a validação por invariantes de `TREE.md`, a fronteira passiva do CI, o plano de desduplicação `AGENTS.md` ↔ `doc/governance/` e o tratamento redigido de `AGENTS.md:24-27` sob `SEC-001-F06`.
+## DEC-008 — Design do Verificador Programático & Fronteira `.git`/`.gitignore`/CI (`GOV-L2-AUTO-DESIGN`)
+- **Decisão:** Definir em `doc/governance/CONTROL-TRACEABILITY.md §6` o contrato completo de `scripts/check-governance.mjs` (saídas `0`/`1`/`2`), a regra de que `.git AUSENTE` nunca prova ausência de alterações, a guarda `INV-GITIGNORE-GUARD` (diagnóstico de `.gitignore` provando que `doc/`, `AGENTS.md` e `scripts/` não estão ignorados enquanto `dist/` e `.env*` permanecem excluídos + `git check-ignore --no-index` quando `.git` existir), a validação por invariantes de `TREE.md`, a fronteira passiva do CI, o plano de desduplicação `AGENTS.md` ↔ `doc/governance/` e o tratamento redigido de `AGENTS.md:24-27` sob `SEC-001-F06`.
 - **Gate:** `GOV-L2-AUTO-DESIGN: PASS` | `GOVERNANCE-L2: PARTIAL` | `Implementação: LOCKED`.
+
+## DEC-009 — Execução do Enforcement Programático & Regresso a `LOCKED` (`GOV-L2-AUTO`)
+- **Decisão:** Implementar `scripts/check-governance.mjs`, adicionar `"check:governance"` em `package.json` e o passo read-only `node scripts/check-governance.mjs --strict-git` em `.github/workflows/ci.yml`, desduplicar `AGENTS.md` (`>= 37`) preservando linhas `1–34` (incluindo `SEC-001-F06` intacto) e sincronizar `doc/architecture/TREE.md` e `doc/`.
+- **Evidência & Gate:** `13/13` testes isolados em `tmp` (`PASS`), `npm run check:governance` (`0` local / `2` em `--strict-git` sem `.git`), `lint` + `test` + `build` (`PASS`), zero mutação fora da whitelist provada via `sha256sum`. **Gate:** `GOV-L2-AUTO: PASS` · `GOVERNANCE-L2: PASS` · `Implementação: LOCKED`.
+
 
 
 

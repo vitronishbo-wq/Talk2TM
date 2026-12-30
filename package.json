@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "check:governance": "node scripts/check-governance.mjs",
     "test": "NODE_ENV=test tsx tests/talk2tm.test.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx tests/firestore.rules.test.ts\"",
     "deploy:firestore": "firebase deploy --only firestore:rules,firestore:indexes --project gen-lang-client-0618196986",

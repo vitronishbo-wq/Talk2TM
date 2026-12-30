@@ -35,9 +35,13 @@
 │   ├── audits/
 │   │   └── VALIDATION.md
 │   ├── execution/
-│   │   └── CHANGELOG.md
+│   │   ├── CHANGELOG.md
+│   │   └── L3-EXERCISE.md
 │   ├── governance/
-│   │   └── DECISIONS.md
+│   │   ├── AEG-CONSTITUTION.md
+│   │   ├── CONTROL-TRACEABILITY.md
+│   │   ├── DECISIONS.md
+│   │   └── OPERATING-PROTOCOL.md
 │   └── planning/
 │       ├── MASTER-PLAN.md
 │       └── TASKS.md
@@ -61,6 +65,7 @@
 │   └── sw.js
 ├── render.yaml
 ├── scripts/
+│   ├── check-governance.mjs
 │   ├── reset-accounts.mjs
 │   └── sync-phone-metadata.mjs
 ├── src/

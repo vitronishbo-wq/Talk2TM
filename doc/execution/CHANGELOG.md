@@ -17,17 +17,18 @@
 - **`tests/talk2tm.test.ts`**:
   - Adicionados 2 testes assíncronos de regressão (`QA-P1-ISO-02`/`DAT-001-F03`/`SEC-001-F09` e `DAT-001-F01`), elevando a suite assíncrona de `65/65` para `67/67`.
 
-## Consolidação Documental (`doc/`)
-- Reorganizados os 8 artefactos vivos sob subpastas temáticas (sem duplicados na raiz nem em `doc/`):
-  - `doc/governance/DECISIONS.md`
-  - `doc/planning/MASTER-PLAN.md`
-  - `doc/planning/TASKS.md`
-  - `doc/architecture/ARCHITECTURE.md`
-  - `doc/architecture/DEPENDENCY-MAP.md`
-  - `doc/architecture/TREE.md`
-  - `doc/execution/CHANGELOG.md`
-  - `doc/audits/VALIDATION.md`
-- Removida a dependência de nomes/hashes voláteis de `dist/assets/` em `doc/architecture/TREE.md` e `doc/audits/VALIDATION.md`.
+## Consolidação Documental & Governação `L0–L2` (`doc/`)
+- Reorganizados os artefactos vivos sob subpastas temáticas sem duplicados na raiz (`doc/{architecture,audits,execution,governance,planning}/`) e sem hashes voláteis de `dist/assets/` em `doc/architecture/TREE.md` e `doc/audits/VALIDATION.md`.
+- Formalizados `doc/governance/AEG-CONSTITUTION.md` (`L0: PASS`), `doc/governance/OPERATING-PROTOCOL.md` (`L1: PASS`) e `doc/governance/CONTROL-TRACEABILITY.md` (`L2: PASS` | `GOV-L2-AUTO: PASS` | `Implementação: LOCKED`).
+
+## Enforcement Programático `GOV-L2-AUTO` (Mandato `OPEN` → Fecho `LOCKED`)
+- **`scripts/check-governance.mjs`**: implementado verificador Node ESM sem dependências (`INV-ROOT-MD`, `INV-DOC-NO-EMPTY`, `INV-DOC-ANCHORS`, `INV-NO-VOLATILE-DIST`, `INV-TREE-ROBUST`, `INV-LINKS-GATES`, `INV-GITIGNORE-GUARD`, `ENV-GIT-CHECK`), códigos `0`/`1`/`2` e recusa em mascarar `.git AUSENTE`.
+- **`package.json` & `.github/workflows/ci.yml`**: adicionado script `"check:governance"` e passo read-only `node scripts/check-governance.mjs --strict-git` no CI.
+- **`AGENTS.md`**: secção `>= 37` desduplicada apontando para `doc/governance/` e `doc/planning/TASKS.md` (linhas `1–34` preservadas intactas).
+- **Zero alterações** em `src/`, `tests/`, `public/`, `supabase/`, `firestore.rules`, `src/config.ts`, `.gitignore`, dependências e lockfiles.
+
+## Exercício Governado L3 (`GOV-L3-EXERCISE` — `Implementação geral: LOCKED`)
+- **`doc/execution/L3-EXERCISE.md`**: executado ciclo completo documental L0–L2 em whitelist estrita (`L3-EXERCISE.md`, `TASKS.md`, `CHANGELOG.md`, `VALIDATION.md`, `TREE.md`), com prova negativa isolada em `tmp` (`exit 1` para edição fora da whitelist → `HOLD`), validação `check:governance` (`exit 0` local / `exit 2` em `--strict-git` sem `.git`), verificação `sha256sum` pré/pós e preservação anti-promoção (`test:rules`, Edge, E2E).
 
 ## Mensagem de Commit Preparada (para execução humana após `git init` / checkout)
 ```text
