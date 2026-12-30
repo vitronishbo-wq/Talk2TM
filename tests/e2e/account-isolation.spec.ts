@@ -96,8 +96,13 @@ test.describe('Multi-account isolation (A -> Logout -> B -> Reload / SW)', () =>
     // ------------------------------------------------------------------
     // SCENARIO B: UI Logout (Forget current device account) -> zero A leak
     // ------------------------------------------------------------------
-    const markAfterA = network.mark();
-    await forgetCurrentAccountViaUi(page);
+    let markAfterA = network.mark();
+    await forgetCurrentAccountViaUi(page, {
+      onBeforeConfirm: () => {
+        // Measure strictly from the confirming Remove click (after Account A's pre-logout navigation to the Account tab).
+        markAfterA = network.mark();
+      },
+    });
 
     // Wait briefly to catch any lingering background listeners or retries.
     await page.waitForTimeout(1_500);

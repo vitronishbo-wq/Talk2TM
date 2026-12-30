@@ -79,12 +79,16 @@ export async function logoutViaAddAccountUi(page: Page): Promise<void> {
   await expect(page.locator('#ttm-lock-screen')).toBeVisible({ timeout: 15_000 });
 }
 
-export async function forgetCurrentAccountViaUi(page: Page): Promise<void> {
+export async function forgetCurrentAccountViaUi(
+  page: Page,
+  options?: { onBeforeConfirm?: () => void }
+): Promise<void> {
   await openAccountTab(page);
   const removeBtn = page.locator('.ttm-device-row.is-active .ttm-device-remove-btn').first();
   await expect(removeBtn).toBeVisible();
   await removeBtn.click();
   await expect(removeBtn).toHaveClass(/is-confirming/);
+  options?.onBeforeConfirm?.();
   await removeBtn.click();
   await expect(page.locator('#ttm-lock-screen')).toBeVisible({ timeout: 15_000 });
 }

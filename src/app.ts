@@ -1013,10 +1013,14 @@ export class Talk2TMApp {
 
   private attachOwnProfileSuspensionGuard(talk2tmId?: string): void {
     this.stopOwnProfileSubscription();
-    if (!talk2tmId || !isAuthValidAndNonAnonymous()) {
+    if (!talk2tmId || !this.currentSession || this.currentSession.talk2tmId !== talk2tmId || !isAuthValidAndNonAnonymous()) {
       return;
     }
+    const switchNonce = this.activeSwitchNonce;
     this.unsubscribeOwnProfile = subscribeToOwnUserProfile(talk2tmId, (profile) => {
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.talk2tmId !== talk2tmId) {
+        return;
+      }
       if (profile.active === false) {
         this.handleAccountSuspended(talk2tmId);
       }
@@ -1069,13 +1073,18 @@ export class Talk2TMApp {
 
   private attachUserBlocksSubscription(uid?: string): void {
     if (!uid) return;
+    this.stopUserBlocksSubscription();
+    if (!this.currentSession || this.currentSession.userId !== uid || !isAuthValidAndNonAnonymous()) {
+      return;
+    }
     const localBlocked = loadLocalBlockedUids(uid);
     this.blockedPeerUids = new Set(localBlocked);
 
-    this.stopUserBlocksSubscription();
-    if (!isAuthValidAndNonAnonymous()) return;
-
+    const switchNonce = this.activeSwitchNonce;
     this.unsubscribeUserBlocks = subscribeToUserBlocks(uid, (peerUids) => {
+      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== uid) {
+        return;
+      }
       this.blockedPeerUids = peerUids;
       this.syncBlockedStateAcrossViews(uid);
     });
@@ -2740,7 +2749,11 @@ export class Talk2TMApp {
           void syncPortableAuthInBackground(authRes.identity, pin);
         }
       }
-      if (this.currentSession && this.currentSession.userId === identity.uid) {
+      if (
+        this.activeSwitchNonce === switchNonce &&
+        this.currentSession &&
+        this.currentSession.userId === identity.uid
+      ) {
         this.attachOwnProfileSuspensionGuard(identity.talk2tmId);
         this.attachUserBlocksSubscription(identity.uid);
         this.syncWeeklyActivityTelemetry(identity.uid);
@@ -2821,7 +2834,11 @@ export class Talk2TMApp {
           void syncPortableAuthInBackground(resolvedIdentity, pin);
         }
       }
-      if (this.currentSession && this.currentSession.userId === identity.uid) {
+      if (
+        this.activeSwitchNonce === switchNonce &&
+        this.currentSession &&
+        this.currentSession.userId === identity.uid
+      ) {
         this.attachOwnProfileSuspensionGuard(identity.talk2tmId);
         this.attachUserBlocksSubscription(identity.uid);
         this.syncWeeklyActivityTelemetry(identity.uid);
@@ -2955,18 +2972,16 @@ export class Talk2TMApp {
       Boolean(this.currentSession && this.currentSession.userId === uid) &&
       !this.isEphemeralSession;
 
-    const cachedConvs = await getLocalConversationsForUser(uid).catch(() => []);
-    const convIds = Array.from(
-      new Set([
-        ...cachedConvs.map((c) => c.conversationId),
-        ...(isRemovingCurrent ? this.hubConversations.map((c) => c.conversationId) : []),
-        ...(isRemovingCurrent && this.currentSession?.conversationId
-          ? [this.currentSession.conversationId]
-          : []),
-      ])
-    );
+    const currentConvIds = isRemovingCurrent
+      ? [
+          ...this.hubConversations.map((c) => c.conversationId),
+          ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
+        ]
+      : [];
 
     if (isRemovingCurrent) {
+      // Tear down session state and Firestore listeners synchronously on tick 0
+      // before any await so no in-flight continuation can re-attach targets for the removed account.
       this.resetSessionStateForSwitch();
       this.clearAccountRuntimeAndCaches(uid);
       const auth = getFirebaseAuth();
@@ -2974,12 +2989,19 @@ export class Talk2TMApp {
         await signOut(auth).catch(() => {});
       }
       syncAuthState(null);
+      const cachedConvs = await getLocalConversationsForUser(uid).catch(() => []);
+      const convIds = Array.from(
+        new Set([...cachedConvs.map((c) => c.conversationId), ...currentConvIds])
+      );
       await forgetAccountFromDevice(uid, convIds);
       await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
       this.ui.showLockView();
       this.ui.showTemporaryNotice(t('devices.removedNotice'));
       return;
     }
+
+    const cachedConvs = await getLocalConversationsForUser(uid).catch(() => []);
+    const convIds = Array.from(new Set(cachedConvs.map((c) => c.conversationId)));
 
     await forgetAccountFromDevice(uid, convIds);
     this.ui.renderDeviceAccountsCard();
@@ -3417,11 +3439,24 @@ export class Talk2TMApp {
     // Pré-carrega conversas já sincronizadas no IndexedDB imediatamente (sem bloquear Auth/rede)
     void this.preloadLocalHubConversations(hubSession.userId);
 
+    const switchNonce = this.activeSwitchNonce;
+
     if (!isAuthValidAndNonAnonymous()) {
       await waitForAuthCompletion(3000);
     }
 
+    if (
+      this.activeSwitchNonce !== switchNonce ||
+      !this.currentSession ||
+      this.currentSession.userId !== hubSession.userId
+    ) {
+      return;
+    }
+
     const effectiveUid = getCurrentAuthUser()?.uid || hubSession.userId;
+    if (this.currentSession.userId !== effectiveUid) {
+      return;
+    }
     if (this.currentSession?.talk2tmId) {
       this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
     }
@@ -3432,7 +3467,7 @@ export class Talk2TMApp {
     if (this.mediaCoordinator.getPendingContextRequests().length > 0) {
       this.ui.updateIncomingMediaRequests(this.mediaCoordinator.getPendingContextRequests());
     }
-    if (isAuthValidAndNonAnonymous()) {
+    if (isAuthValidAndNonAnonymous() && this.activeSwitchNonce === switchNonce) {
       void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
       if (hubSession.talk2tmId) {
         void ensureInitialPublicDirectorySync({
@@ -3442,7 +3477,11 @@ export class Talk2TMApp {
           username: hubSession.username,
         })
           .then((syncedPrivacy) => {
-            if (this.currentSession?.userId === effectiveUid && this.ui.isConnectViewActive()) {
+            if (
+              this.activeSwitchNonce === switchNonce &&
+              this.currentSession?.userId === effectiveUid &&
+              this.ui.isConnectViewActive()
+            ) {
               this.currentPrivacySettings = syncedPrivacy;
               this.ui.updateAccountPrivacyState(syncedPrivacy);
               this.refreshDirectProfileLinkState(effectiveUid, syncedPrivacy);
@@ -3454,7 +3493,12 @@ export class Talk2TMApp {
       if (hubSession.talk2tmId && !loadSavedDatingProfile(effectiveUid)) {
         void getOwnDatingProfile(effectiveUid)
           .then((profile) => {
-            if (profile && this.currentSession?.userId === effectiveUid && this.ui.isConnectViewActive()) {
+            if (
+              profile &&
+              this.activeSwitchNonce === switchNonce &&
+              this.currentSession?.userId === effectiveUid &&
+              this.ui.isConnectViewActive()
+            ) {
               this.ui.refreshAccountAvatars(effectiveUid, getOwnCachedPhotoUrl(effectiveUid) ?? null);
             }
           })
@@ -3503,6 +3547,8 @@ export class Talk2TMApp {
   }
 
   private async refreshOwnReferralMetrics(uid: string, displayName: string): Promise<void> {
+    if (!this.currentSession || this.currentSession.userId !== uid) return;
+    const switchNonce = this.activeSwitchNonce;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const summary = await fetchOwnReferralMetrics(
       uid,
@@ -3510,13 +3556,21 @@ export class Talk2TMApp {
       origin,
       (inviteUrl) => t('referral.whatsappShareText', { url: inviteUrl })
     ).catch(() => null);
-    if (summary && this.ui.isConnectViewActive()) {
+    if (
+      summary &&
+      this.activeSwitchNonce === switchNonce &&
+      this.currentSession?.userId === uid &&
+      this.ui.isConnectViewActive()
+    ) {
       this.ui.updateReferralMetrics(summary);
     }
   }
 
   private attachConnectHubListeners(session: UserSession): void {
     this.stopConnectHubListeners();
+    if (!this.currentSession || this.currentSession.userId !== session.userId) {
+      return;
+    }
 
     if (!isAuthValidAndNonAnonymous()) {
       const auth = getFirebaseAuth();
