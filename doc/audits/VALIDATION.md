@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
 > **Data/Hora UTC (validação atual):** `2026-12-30T15:13:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Gates Atuais:** `SEC-001: PARTIAL` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -363,4 +363,22 @@
     3. Retry após soft-delete próprio (`deletedFor: arrayUnion(uidA)`) também reconcilia como `'already_synced'`.
     4. Negativos: tentativa de `B` sobre `messageId` de `A`, acesso de terceiro `C` e payload inválido (`text: ''`) em documento inexistente propagam `permission-denied`.
   - **Nota de ambiente local:** `NO_JAVA` neste contentor — execução real de `npm run test:rules` (`QA-P1-FS04`) aguarda `git push` e CI no GitHub Actions.
+
+## 15. Fecho CI Emulator `QA-P1-FS04` (`DAT-001-F01`) & Gate `DAT-001: DONE / PASS` (`2026-12-30T19:51:00Z`)
+
+> **Fonte:** resultados do GitHub Actions reportados pelo operador humano (commit `648bcc2`).
+> **Gates Atuais:** `QA-P1-ISO-03: DONE / PASS` · `INF-CI-LOCK: DONE` · `DAT-001-F01 / QA-P1-FS04: DONE / PASS` · **`DAT-001: DONE / PASS`** · `SEC-001: PARTIAL` *(prova criptográfica backend de `SEC-001-F07`)* · `INF/DOC-001: HOLD` *(`CFG-VITE-REV` em decisão humana / `.git AUSENTE` local)* · `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+### 15.1 Execuções Verdes (`648bcc2`)
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #122` | `648bcc2` | `2m 26s` | **`PASS`** | `npm run test:rules` (incl. `QA-P1-FS04` / `DAT-001-F01` no Firestore Emulator) e `e2e_isolation` verdes |
+| `Deploy to Firebase #126` | `648bcc2` | `1m 16s` | **`PASS`** | Publicação concluída em produção |
+
+### 15.2 Promoções Aplicadas
+
+- **`DAT-001-F01` (`QA-P1-FS04`):** promovido de `DONE (LOCAL) · AGUARDANDO CI` → **`DONE / PASS (CI & PRODUÇÃO)`**.
+- **`DAT-001`:** promovido de `PARTIAL` → **`DONE / PASS`** (reconciliação idempotente de ACK perdido validada no Firestore Emulator, regras em produção via `#112` e `#126`, e isolamento multi-conta E2E validado via `#119`/`#120`/`#121`).
+
 
