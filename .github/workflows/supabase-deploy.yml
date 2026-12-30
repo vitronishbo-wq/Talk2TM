@@ -26,7 +26,7 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: '3.6.0'
 
       - name: Resolve Project Ref & Deploy Edge Function (--no-verify-jwt)
         env:
