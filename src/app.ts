@@ -1864,14 +1864,18 @@ export class Talk2TMApp {
    * Persiste contexto mínimo para monitoramento passivo sem desbloquear sessão PIN
    */
   private persistMonitorContext(session: UserSession): void {
-    if (this.isEphemeralSession) return;
-    const channelId = session.conversationId || session.roomId;
-    if (!channelId) return;
+    if (this.isEphemeralSession || !session || typeof session !== 'object') return;
+    const rawChannelId = session.conversationId || session.roomId;
+    const channelId = typeof rawChannelId === 'string' ? rawChannelId.trim() : '';
+    const userId = typeof session.userId === 'string' ? session.userId.trim() : '';
+    if (!channelId || !userId) return;
+    const isConversation = Boolean(session.conversationId);
+    if (!isConversation && channelId.startsWith('room_tm_')) return;
     saveMonitorContext({
       channelId,
-      isConversation: Boolean(session.conversationId),
-      userId: session.userId,
-      displayName: session.displayName,
+      isConversation,
+      userId,
+      displayName: typeof session.displayName === 'string' ? session.displayName : '',
     });
   }
 
@@ -1905,6 +1909,12 @@ export class Talk2TMApp {
 
     const ctx = getMonitorContext();
     if (!ctx) return;
+
+    const currentAuth = getCurrentAuthUser();
+    if (currentAuth && !currentAuth.isAnonymous && currentAuth.uid !== ctx.userId) {
+      clearMonitorContext();
+      return;
+    }
 
     if (!isAuthValidAndNonAnonymous()) {
       const auth = getFirebaseAuth();
@@ -2297,7 +2307,13 @@ export class Talk2TMApp {
         const ctx = getMonitorContext();
         if (!ctx) return;
 
-        const effectiveUid = getCurrentAuthUser()?.uid || ctx.userId;
+        const currentAuth = getCurrentAuthUser();
+        if (currentAuth && !currentAuth.isAnonymous && currentAuth.uid !== ctx.userId) {
+          clearMonitorContext();
+          return;
+        }
+
+        const effectiveUid = currentAuth?.uid || ctx.userId;
         if (force || elapsedSinceLastWake > 15000 || !this.unsubscribeMonitorMessages) {
           this.startBackgroundMonitor(true);
         }
@@ -2431,20 +2447,32 @@ export class Talk2TMApp {
     // Layer 4 — 1. Restore Firebase Auth Session (onAuthStateChanged)
     await restoreAuthSession();
 
-    // Limpeza única de contas/caches antigos antes da época v2 (preserva Truman x Mãezinha)
-    const epochReset = applyLocalResetEpochIfNeeded(undefined, getCurrentAuthUser()?.email);
-    if (epochReset.cleared) {
-      if (epochReset.shouldSignOutAuth) {
-        const auth = getFirebaseAuth();
-        if (auth) {
-          await signOut(auth).catch(() => {});
-          syncAuthState(null);
-        }
-      }
-      await clearBilateralLocalStores().catch(() => {});
+    // Se o utilizador concluiu um login rápido enquanto initFirebase()/restoreAuthSession() decorriam,
+    // nunca invalida nem limpa a nova sessão ativa.
+    if (this.currentSession) {
+      return;
     }
 
-    // Segurança padrão: o PWA SEMPRE inicia bloqueado na calculadora.
+    // Limpeza única de contas/caches antigos antes da época v2 (apenas se não houver nova sessão iniciada)
+    if (!getSession()) {
+      const epochReset = applyLocalResetEpochIfNeeded(undefined, getCurrentAuthUser()?.email);
+      if (epochReset.cleared) {
+        if (epochReset.shouldSignOutAuth) {
+          const auth = getFirebaseAuth();
+          if (auth) {
+            await signOut(auth).catch(() => {});
+            syncAuthState(null);
+          }
+        }
+        await clearBilateralLocalStores().catch(() => {});
+      }
+    }
+
+    if (this.currentSession) {
+      return;
+    }
+
+    // Segurança padrão: o PWA SEMPRE inicia bloqueado.
     // Mensagens nunca são exibidas automaticamente ao abrir o app sem digitar o PIN.
     const savedSession = getSession();
     if (savedSession) {
@@ -2458,8 +2486,14 @@ export class Talk2TMApp {
     this.ui.clearMessages();
 
     // Limpa contexto legado de sala pessoal individual (modelo anterior substituído por conversa bilateral)
+    // ou contexto pertencente a outro UID diferente do Firebase Auth restaurado.
     const existingCtx = getMonitorContext();
-    if (existingCtx && !existingCtx.isConversation && existingCtx.channelId.startsWith('room_tm_')) {
+    const restoredAuthUser = getCurrentAuthUser();
+    if (
+      existingCtx &&
+      ((!existingCtx.isConversation && existingCtx.channelId.startsWith('room_tm_')) ||
+        (restoredAuthUser && !restoredAuthUser.isAnonymous && restoredAuthUser.uid !== existingCtx.userId))
+    ) {
       clearMonitorContext();
     }
 
@@ -2556,9 +2590,13 @@ export class Talk2TMApp {
       }
     }
 
+    if (this.currentSession) {
+      return;
+    }
+
     this.ui.showCalculatorView();
 
-    // Calculadora visível ao abrir PWA: ativa apenas o monitor passivo para o ponto no DEG
+    // Ecrã de bloqueio visível ao abrir PWA: ativa apenas o monitor passivo se houver contexto do mesmo UID
     if (getMonitorContext()) {
       this.startBackgroundMonitor();
       if (navigator.onLine && isAuthValidAndNonAnonymous()) {
@@ -2632,11 +2670,9 @@ export class Talk2TMApp {
     this.isEphemeralSession = isEphemeral;
     this.activeUnlockPin = pin || null;
 
-    if (!isEphemeral) {
-      const prevMonitor = getMonitorContext();
-      if (prevMonitor && prevMonitor.userId !== identity.uid) {
-        clearMonitorContext();
-      }
+    const prevMonitor = getMonitorContext();
+    if (prevMonitor && prevMonitor.userId !== identity.uid) {
+      clearMonitorContext();
     }
 
     // Nunca reutiliza Firebase Auth nem cache persistente de outro UID ao trocar de conta

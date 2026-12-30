@@ -9272,6 +9272,71 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       ctorBeforeUi.includes('clearSession()'),
       'Construtor de Talk2TMApp deve limpar talk2tm_session de forma síncrona antes de montar #ttm-lock-screen (ISO-08)'
     );
+
+    // 7. Validação de MonitorContext antes da limpeza, restoreAuthSession sem gravar sessão e init() seguro contra login concorrente
+    const persistStart = appSrc.indexOf('private persistMonitorContext(');
+    const persistEnd = appSrc.indexOf('private stopBackgroundMonitor()');
+    assert(persistStart > -1 && persistEnd > persistStart, 'Bloco persistMonitorContext não localizado');
+    const persistSlice = appSrc.slice(persistStart, persistEnd);
+    assert(
+      persistSlice.includes("typeof rawChannelId === 'string'") &&
+        persistSlice.includes("typeof session.userId === 'string'") &&
+        persistSlice.includes("channelId.startsWith('room_tm_')") &&
+        !persistSlice.includes('saveSession('),
+      'persistMonitorContext() deve validar campos mínimos, ignorar room_tm_ legado e nunca gravar talk2tm_session'
+    );
+
+    const restoreStart = fsSrc.indexOf('export async function restoreAuthSession(');
+    const restoreEnd = fsSrc.indexOf('export async function initFirebase(');
+    assert(restoreStart > -1 && restoreEnd > restoreStart, 'Bloco restoreAuthSession não localizado');
+    const restoreSlice = fsSrc.slice(restoreStart, restoreEnd);
+    assert(
+      !restoreSlice.includes('saveSession') &&
+        !restoreSlice.includes('saveMonitorContext') &&
+        !restoreSlice.includes('localStorage') &&
+        !restoreSlice.includes('talk2tm_session'),
+      'restoreAuthSession() nunca deve voltar a gravar sessão antiga em localStorage'
+    );
+
+    const initStart = appSrc.indexOf('public async init(): Promise<void>');
+    const initEnd = appSrc.indexOf('private getLastConversationStorageKey(');
+    assert(initStart > -1 && initEnd > initStart, 'Bloco init() não localizado');
+    const initSlice = appSrc.slice(initStart, initEnd);
+    assert(
+      initSlice.includes('if (this.currentSession)') &&
+        initSlice.includes('if (!getSession())') &&
+        initSlice.includes('restoredAuthUser.uid !== existingCtx.userId'),
+      'init() deve preservar sessão de login concorrente (ex.: Conta B após reload) e descartar MonitorContext de outro UID'
+    );
+
+    const monitorStart = appSrc.indexOf('public startBackgroundMonitor(');
+    const monitorEnd = appSrc.indexOf('private async handleRealtimeIncomingBatch(');
+    assert(monitorStart > -1 && monitorEnd > monitorStart, 'Bloco startBackgroundMonitor não localizado');
+    const monitorSlice = appSrc.slice(monitorStart, monitorEnd);
+    assert(
+      monitorSlice.includes('currentAuth.uid !== ctx.userId') &&
+        monitorSlice.includes('clearMonitorContext()'),
+      'startBackgroundMonitor() deve descartar MonitorContext quando o UID autenticado divergir'
+    );
+
+    const wakeStart = appSrc.indexOf('public async handleAppWakeUp(');
+    const wakeEnd = appSrc.indexOf('private setupActivityListeners()');
+    assert(wakeStart > -1 && wakeEnd > wakeStart, 'Bloco handleAppWakeUp não localizado');
+    const wakeSlice = appSrc.slice(wakeStart, wakeEnd);
+    assert(
+      wakeSlice.includes('currentAuth.uid !== ctx.userId') &&
+        wakeSlice.includes('clearMonitorContext()'),
+      'handleAppWakeUp() deve descartar MonitorContext quando o UID autenticado divergir'
+    );
+
+    const unlockStart = appSrc.indexOf('private async unlockWithLocalIdentity(');
+    const unlockEnd = appSrc.indexOf('public handlePwaInstalledTrigger()');
+    assert(unlockStart > -1 && unlockEnd > unlockStart, 'Bloco unlockWithLocalIdentity não localizado');
+    const unlockSlice = appSrc.slice(unlockStart, unlockEnd);
+    assert(
+      unlockSlice.includes('const prevMonitor = getMonitorContext();\n    if (prevMonitor && prevMonitor.userId !== identity.uid)'),
+      'unlockWithLocalIdentity() deve limpar MonitorContext de outro UID mesmo em sessão efémera'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
