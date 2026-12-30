@@ -44,3 +44,61 @@ jobs:
 
       - name: Test Build (Client Bundle)
         run: npm run build
+
+  e2e_isolation:
+    name: E2E Multi-Account Isolation (Emulator + Chromium)
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Java 25 (Firebase Emulators)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium Browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Multi-Account Isolation E2E (Auth + Firestore Emulators)
+        env:
+          CI: 'true'
+          E2E_FIREBASE_PROJECT_ID: gen-lang-client-0618196986
+          FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
+        run: >-
+          npx -y firebase-tools@16.0.1 emulators:exec --only auth,firestore
+          "npx playwright test tests/e2e/account-isolation.spec.ts"
+
+      - name: Upload Playwright HTML Report (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-isolation-report
+          path: |
+            playwright-report/
+            test-results/e2e-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload Failure Traces, Screenshots & Video (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-isolation-failure-artifacts
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+

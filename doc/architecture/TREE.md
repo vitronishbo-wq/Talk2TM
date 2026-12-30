@@ -35,6 +35,7 @@
 │   │   └── VALIDATION.md
 │   ├── execution/
 │   │   ├── CHANGELOG.md
+│   │   ├── E2E-ISOLATION-RUNBOOK.md
 │   │   ├── L3-EXERCISE.md
 │   │   ├── L4-EXERCISE.md
 │   │   ├── L4-R-FIX.md
@@ -55,6 +56,7 @@
 ├── index.html
 ├── metadata.json
 ├── package.json
+├── playwright.config.ts
 ├── public/
 │   ├── assets/
 │   │   ├── aistudio/ (31 ficheiros estáticos + .gitignore)
@@ -138,6 +140,13 @@
 │       ├── 20261204_photo_storage_quota.sql
 │       └── 20261211_universal_media_relay.sql
 ├── tests/
+│   ├── e2e/
+│   │   ├── account-isolation.spec.ts
+│   │   ├── fixtures/
+│   │   │   └── auth-isolation.fixture.ts
+│   │   └── helpers/
+│   │       ├── emulator-admin.ts
+│   │       └── storage-inspector.ts
 │   ├── firestore.rules.test.ts
 │   ├── media-engine.test.ts
 │   ├── talk2tm.test.ts

@@ -9183,6 +9183,74 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(transientThrew, 'Erro transitório de rede deve continuar a lançar erro para manter retry no outbox');
   });
 
+  await checkAsync('Regressão AEG (QA-P1-ISO-03): Firestore cache reset, leaveSession, troca de conta e SW isolam sessão sem fugas', async () => {
+    const fsSrc = fs.readFileSync(path.join(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/app.ts'), 'utf8');
+    const swSrc = fs.readFileSync(path.join(process.cwd(), 'public/sw.js'), 'utf8');
+
+    // 1. Firestore persistent cache reset
+    assert(
+      fsSrc.includes('export async function clearFirestorePersistenceAndReset') &&
+        fsSrc.includes('await terminate(prevDb)') &&
+        fsSrc.includes('await clearIndexedDbPersistence(prevDb)') &&
+        fsSrc.includes("name.startsWith('firestore/[DEFAULT]/')") &&
+        fsSrc.includes("prevApp.name === '[DEFAULT]'") &&
+        fsSrc.includes('await deleteApp(prevApp)'),
+      'src/firebase/firestore.ts deve encerrar (terminate), limpar IndexedDB (clearIndexedDbPersistence + varredura firestore/[DEFAULT]/), eliminar apenas [DEFAULT] e recriar instância limpa'
+    );
+
+    // 2. leaveSession sem reinício de outbox/monitor, sempre limpa rascunho/monitor e faz signOut
+    const leaveStart = appSrc.indexOf('public leaveSession(): void');
+    const leaveEnd = appSrc.indexOf('private lastMarkedReadTime');
+    assert(leaveStart > -1 && leaveEnd > leaveStart, 'Bloco leaveSession não localizado em src/app.ts');
+    const leaveSlice = appSrc.slice(leaveStart, leaveEnd);
+    assert(
+      leaveSlice.includes('this.clearAccountRuntimeAndCaches(prevUid)') &&
+        leaveSlice.includes('signOut(auth)') &&
+        leaveSlice.includes('syncAuthState(null)') &&
+        leaveSlice.includes('clearFirestorePersistenceAndReset') &&
+        !leaveSlice.includes('this.syncPendingOutbox()') &&
+        !leaveSlice.includes('this.startBackgroundMonitor()'),
+      'leaveSession() deve limpar caches/rascunho/monitor, invalidar Auth e não reiniciar outbox nem background monitor'
+    );
+
+    // 3. closeCurrentSessionBeforeAccountChange e handleForgetDeviceAccount limpam cache persistente
+    const switchStart = appSrc.indexOf('private async closeCurrentSessionBeforeAccountChange()');
+    const switchEnd = appSrc.indexOf('public async handleSwitchDeviceAccount(');
+    assert(switchStart > -1 && switchEnd > switchStart, 'Bloco closeCurrentSessionBeforeAccountChange não localizado');
+    const switchSlice = appSrc.slice(switchStart, switchEnd);
+    assert(
+      switchSlice.includes('this.clearAccountRuntimeAndCaches(prevUid)') &&
+        switchSlice.includes('await signOut(auth)') &&
+        switchSlice.includes('await clearFirestorePersistenceAndReset({ reinit: true })'),
+      'closeCurrentSessionBeforeAccountChange() deve limpar caches/monitor/rascunho, fazer signOut e reiniciar persistência Firestore'
+    );
+
+    const forgetStart = appSrc.indexOf('public async handleForgetDeviceAccount(');
+    const forgetEnd = appSrc.indexOf('public handleRequestAddAccount(): void');
+    assert(forgetStart > -1 && forgetEnd > forgetStart, 'Bloco handleForgetDeviceAccount não localizado');
+    const forgetSlice = appSrc.slice(forgetStart, forgetEnd);
+    assert(
+      forgetSlice.includes('this.clearAccountRuntimeAndCaches(uid)') &&
+        forgetSlice.includes('await clearFirestorePersistenceAndReset({ reinit: true })'),
+      'handleForgetDeviceAccount() deve limpar caches e persistência Firestore da conta ativa removida'
+    );
+
+    // 4. Service Worker exclui config JSON/API/Auth/Firestore e usa allowlist estática
+    assert(
+      swSrc.includes("'/firebase-applet-config.json'") &&
+        swSrc.includes("'/api/'") &&
+        swSrc.includes("'/auth/'") &&
+        swSrc.includes("'/firestore/'") &&
+        swSrc.includes("'/supabase/'") &&
+        swSrc.includes('isAllowlistedStaticAsset(url)') &&
+        swSrc.includes('isResponseCacheable(networkResponse)') &&
+        swSrc.includes("cacheControl.includes('no-store')") &&
+        swSrc.includes("cacheControl.includes('private')"),
+      'public/sw.js deve excluir configs dinâmicas/APIs e restringir catch-all a recursos estáticos com Cache-Control válido'
+    );
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
   return { passed, total };
 }

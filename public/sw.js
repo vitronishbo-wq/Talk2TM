@@ -95,19 +95,55 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
+const EXCLUDED_CACHE_PREFIXES = [
+  '/__/',
+  '/api/',
+  '/auth/',
+  '/firestore/',
+  '/functions/',
+  '/supabase/',
+  '/firebase-applet-config.json',
+];
+const ALLOWLISTED_STATIC_EXT_RE = /\.(svg|png|jpe?g|webp|ico|woff2?|css|js)$/i;
+
+function isExcludedFromCache(url) {
+  const path = url.pathname || '';
+  if (path === '/sw.js') return true;
+  if (EXCLUDED_CACHE_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix))) {
+    return true;
+  }
+  return false;
+}
+
+function isAllowlistedStaticAsset(url) {
+  const path = url.pathname || '';
+  if (path === '/manifest.json') return true;
+  if (url.search && url.search.length > 0) return false;
+  return ALLOWLISTED_STATIC_EXT_RE.test(path);
+}
+
+function isResponseCacheable(response) {
+  if (!response || !response.ok || response.status !== 200) return false;
+  if (response.type !== 'basic') return false;
+  const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
+  if (cacheControl.includes('no-store') || cacheControl.includes('private')) return false;
+  return true;
+}
+
 self.addEventListener('fetch', (event) => {
-  // Only handle GET navigation/shell requests. NEVER cache Firestore, backend calls, or /sw.js.
+  // Only handle GET navigation/static shell requests. NEVER cache config JSON, APIs, Auth, Firestore, or /sw.js.
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/sw.js') return;
+  if (isExcludedFromCache(url)) return;
 
   // 11.2 Para requisições de navegação (/ ou /index.html): Network-first com no-store e fallback para cache
   if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith(
       fetch(event.request, { cache: 'no-store' })
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
           }
@@ -126,7 +162,7 @@ self.addEventListener('fetch', (event) => {
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
         return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isResponseCacheable(networkResponse)) {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           }
@@ -137,11 +173,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Demais requisições estáticas locais
+  // Somente recursos estáticos explicitamente permitidos (exclui configs JSON dinâmicas e rotas de API)
+  if (!isAllowlistedStaticAsset(url)) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request, { cache: 'no-store' })
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
+        if (isResponseCacheable(networkResponse)) {
           const copy = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }

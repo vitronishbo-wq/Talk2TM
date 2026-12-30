@@ -306,3 +306,15 @@
 | `.github/workflows/firebase-deploy.yml` | Modificado (`firebase-tools@16.0.1`) | `e7441ace5278b68d18bbe435ceb28d54ed87c254561e6a5679d8d75e0531ed07` |
 | `doc/architecture/TREE.md` | Sincronizado (`-app.ts`, `-eliminar.tsx`) | `3d1bafeaea5892c198dc9070167b6b45c53dbe7277c6c0c95d6c8968491cac8b` |
 | `app.ts` / `eliminar.tsx` | Removidos | — |
+
+## 12. Endurecimento de Isolamento Multi-Conta (`QA-P1-ISO-03` — `PARTIAL`)
+
+> **Gates preservados (zero promoção indevida):** `QA-P1-ISO-03: PARTIAL` *(aguarda execução verde do job `e2e_isolation` no GitHub Actions após `git push`)* · `SEC-001: PARTIAL` · `DAT-001: PARTIAL` · `INF/DOC-001: HOLD` · `L4-FINAL: PARTIAL` · `L5: BLOQUEADO` · `Implementação funcional: LOCKED`.
+
+- **4 correções aplicadas sem enfraquecer asserções E2E nem `firestore.rules`:**
+  1. **`src/firebase/firestore.ts`:** adicionado `clearFirestorePersistenceAndReset()` (`terminate(db)` → `clearIndexedDbPersistence(db)` → varredura defensiva de `firestore/[DEFAULT]/...` → `deleteApp([DEFAULT])` preservando `talk2tm-admin` → recriação limpa serializada via `initFirebase()`); ligação a emuladores estritamente opt-in (`VITE_FIREBASE_USE_EMULATORS === 'true'` + loopback).
+  2. **`src/app.ts` (`leaveSession()`):** passou a invocar `clearAccountRuntimeAndCaches(prevUid)` (`stopBackgroundMonitor`, `clearReloadDraft`, `clearMonitorContext` e caches RAM/storage por UID), `signOut(auth)` + `syncAuthState(null)` e `clearFirestorePersistenceAndReset({ reinit: true })`, removendo reinício automático de `syncPendingOutbox()` e `startBackgroundMonitor()`.
+  3. **`src/app.ts` (`closeCurrentSessionBeforeAccountChange()`, `handleForgetDeviceAccount()` e troca rápida em `unlockWithLocalIdentity()`):** passam a purgar `talk2tm_monitor_v1`, `talk2tm_reload_draft_v1`, caches privados em memória/storage do UID anterior e persistência Firestore antes de permitir entrada da Conta B.
+  4. **`public/sw.js`:** excluídas rotas `/firebase-applet-config.json`, `/__/`, `/api/`, `/auth/`, `/firestore/`, `/functions/`, `/supabase/`; catch-all restrito a allowlist estática (`.svg`, `.png`, `.jpg/.jpeg`, `.webp`, `.ico`, `.woff/.woff2`, `.css`, `.js`, `/manifest.json`) validando `response.type === 'basic'` e rejeitando `Cache-Control: no-store/private`.
+- **Verificação:** regressão adicionada em `tests/talk2tm.test.ts`; suite Playwright `tests/e2e/account-isolation.spec.ts` preservada integralmente (`A-1`..`D-2` / `ISO-08`). Execução local de `npm run test:e2e:isolation` permanece indisponível no contentor (sem Java/Chromium) — promoção depende do job `e2e_isolation` no CI.
+

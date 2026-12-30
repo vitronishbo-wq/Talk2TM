@@ -1,6 +1,7 @@
-import { initializeApp, getApps, FirebaseApp, FirebaseOptions } from 'firebase/app';
+import { initializeApp, deleteApp, getApps, FirebaseApp, FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
+  connectAuthEmulator,
   signInWithEmailAndPassword,
   signOut,
   setPersistence,
@@ -11,8 +12,11 @@ import {
 } from 'firebase/auth';
 import {
   initializeFirestore,
+  connectFirestoreEmulator,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
+  clearIndexedDbPersistence,
   Firestore,
   doc,
   getDoc,
@@ -98,6 +102,32 @@ let activeAuthUser: User | null = null;
 let currentAuthState: AuthState = AuthState.UNINITIALIZED;
 let ongoingAuthPromise: Promise<User | null> | null = null;
 let isConfigured = false;
+let firestoreEmulatorConnected = false;
+let authEmulatorConnected = false;
+let ongoingInitPromise: Promise<{ db: Firestore | null; configured: boolean }> | null = null;
+let resetPersistencePromise: Promise<void> | null = null;
+let activeFirebaseConfig: Record<string, string | undefined> | null = null;
+
+function isLoopbackHost(hostname: string | undefined): boolean {
+  const clean = (hostname || '').trim().toLowerCase();
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1' || clean === '[::1]';
+}
+
+function parseEmulatorHostPort(raw: string | undefined, fallbackHost: string, fallbackPort: number): {
+  host: string;
+  port: number;
+} {
+  const cleaned = (raw || '').trim().replace(/^https?:\/\//, '');
+  const idx = cleaned.lastIndexOf(':');
+  if (idx > 0) {
+    const host = cleaned.slice(0, idx).trim();
+    const port = Number.parseInt(cleaned.slice(idx + 1).trim(), 10);
+    if (host && Number.isInteger(port) && port > 0 && port <= 65535) {
+      return { host, port };
+    }
+  }
+  return { host: fallbackHost, port: fallbackPort };
+}
 
 export function getAuthState(): AuthState {
   return currentAuthState;
@@ -282,11 +312,26 @@ export async function restoreAuthSession(timeoutMs: number = 1500): Promise<User
  * 3. Fallback para /firebase-applet-config.json gerado automaticamente no Google AI Studio
  */
 export async function initFirebase(): Promise<{ db: Firestore | null; configured: boolean }> {
+  if (resetPersistencePromise) {
+    await resetPersistencePromise.catch(() => {});
+  }
   if (firestoreDb) {
     return { db: firestoreDb, configured: isConfigured };
   }
+  if (ongoingInitPromise) {
+    return ongoingInitPromise;
+  }
 
-  let config: Record<string, string | undefined> | null = null;
+  ongoingInitPromise = initFirebaseInternal();
+  try {
+    return await ongoingInitPromise;
+  } finally {
+    ongoingInitPromise = null;
+  }
+}
+
+async function initFirebaseInternal(): Promise<{ db: Firestore | null; configured: boolean }> {
+  let config: Record<string, string | undefined> | null = activeFirebaseConfig ? { ...activeFirebaseConfig } : null;
 
   // 1. Prioridade: Variáveis de ambiente VITE_FIREBASE_* (Render, GitHub Actions, Vercel, .env)
   const metaEnv: Record<string, string | undefined> =
@@ -296,65 +341,67 @@ export async function initFirebase(): Promise<{ db: Firestore | null; configured
   const envProjectId = metaEnv.VITE_FIREBASE_PROJECT_ID || procEnv.VITE_FIREBASE_PROJECT_ID;
   const envApiKey = metaEnv.VITE_FIREBASE_API_KEY || procEnv.VITE_FIREBASE_API_KEY;
 
-  if (envProjectId && envApiKey) {
-    const rawAuthDomain = (metaEnv.VITE_FIREBASE_AUTH_DOMAIN || procEnv.VITE_FIREBASE_AUTH_DOMAIN)?.trim();
-    const cleanAuthDomain =
-      rawAuthDomain && !rawAuthDomain.startsWith('://') && rawAuthDomain !== '://firebaseapp.com' && rawAuthDomain.includes('.')
-        ? rawAuthDomain.replace(/^https?:\/\//, '')
-        : `${envProjectId}.firebaseapp.com`;
+  if (!config || !config.projectId) {
+    if (envProjectId && envApiKey) {
+      const rawAuthDomain = (metaEnv.VITE_FIREBASE_AUTH_DOMAIN || procEnv.VITE_FIREBASE_AUTH_DOMAIN)?.trim();
+      const cleanAuthDomain =
+        rawAuthDomain && !rawAuthDomain.startsWith('://') && rawAuthDomain !== '://firebaseapp.com' && rawAuthDomain.includes('.')
+          ? rawAuthDomain.replace(/^https?:\/\//, '')
+          : `${envProjectId}.firebaseapp.com`;
 
-    config = {
-      apiKey: envApiKey,
-      authDomain: cleanAuthDomain,
-      projectId: envProjectId,
-      storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || procEnv.VITE_FIREBASE_STORAGE_BUCKET || `${envProjectId}.firebasestorage.app`,
-      messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || procEnv.VITE_FIREBASE_MESSAGING_SENDER_ID,
-      appId: metaEnv.VITE_FIREBASE_APP_ID || procEnv.VITE_FIREBASE_APP_ID,
-    };
-  } else {
-    // 2. Fallback Firebase Hosting para domínios *.web.app ou *.firebaseapp.com
-    if (typeof window !== 'undefined' && window.location) {
-      const host = window.location.hostname;
-      if (host.includes('web.app') || host.includes('firebaseapp.com')) {
+      config = {
+        apiKey: envApiKey,
+        authDomain: cleanAuthDomain,
+        projectId: envProjectId,
+        storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || procEnv.VITE_FIREBASE_STORAGE_BUCKET || `${envProjectId}.firebasestorage.app`,
+        messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || procEnv.VITE_FIREBASE_MESSAGING_SENDER_ID,
+        appId: metaEnv.VITE_FIREBASE_APP_ID || procEnv.VITE_FIREBASE_APP_ID,
+      };
+    } else {
+      // 2. Fallback Firebase Hosting para domínios *.web.app ou *.firebaseapp.com
+      if (typeof window !== 'undefined' && window.location) {
+        const host = window.location.hostname;
+        if (host.includes('web.app') || host.includes('firebaseapp.com')) {
+          try {
+            const hostingRes = await fetch('/__/firebase/init.json');
+            if (hostingRes.ok) {
+              const hostingConfig = await hostingRes.json();
+              if (hostingConfig && hostingConfig.projectId) {
+                config = hostingConfig;
+              }
+            }
+          } catch {
+            // segue para os outros fallbacks
+          }
+        }
+      }
+
+      // 3. Fallback: carregar firebase-applet-config.json se existir no bundle/servidor
+      if (!config || !config.projectId) {
         try {
-          const hostingRes = await fetch('/__/firebase/init.json');
-          if (hostingRes.ok) {
-            const hostingConfig = await hostingRes.json();
-            if (hostingConfig && hostingConfig.projectId) {
-              config = hostingConfig;
+          const response = await fetch('/firebase-applet-config.json');
+          if (response.ok) {
+            const fetched = await response.json();
+            if (fetched && fetched.projectId) {
+              config = fetched;
             }
           }
         } catch {
-          // segue para os outros fallbacks
+          // Ignora erro se a requisição falhar
         }
       }
-    }
 
-    // 3. Fallback: carregar firebase-applet-config.json se existir no bundle/servidor
-    if (!config || !config.projectId) {
-      try {
-        const response = await fetch('/firebase-applet-config.json');
-        if (response.ok) {
-          const fetched = await response.json();
-          if (fetched && fetched.projectId) {
-            config = fetched;
-          }
-        }
-      } catch {
-        // Ignora erro se a requisição falhar
+      // 4. Fallback estático padrão do projeto gen-lang-client-0618196986
+      if (!config || !config.projectId) {
+        config = {
+          apiKey: 'AIzaSyCfwTvVhyrRZHk4zzzRweShyVdMnimnzm0',
+          authDomain: 'gen-lang-client-0618196986.firebaseapp.com',
+          projectId: 'gen-lang-client-0618196986',
+          storageBucket: 'gen-lang-client-0618196986.firebasestorage.app',
+          messagingSenderId: '511328922010',
+          appId: '1:511328922010:web:58c5982b1ab704d93f3223',
+        };
       }
-    }
-
-    // 4. Fallback estático padrão do projeto gen-lang-client-0618196986
-    if (!config || !config.projectId) {
-      config = {
-        apiKey: 'AIzaSyCfwTvVhyrRZHk4zzzRweShyVdMnimnzm0',
-        authDomain: 'gen-lang-client-0618196986.firebaseapp.com',
-        projectId: 'gen-lang-client-0618196986',
-        storageBucket: 'gen-lang-client-0618196986.firebasestorage.app',
-        messagingSenderId: '511328922010',
-        appId: '1:511328922010:web:58c5982b1ab704d93f3223',
-      };
     }
   }
 
@@ -363,6 +410,8 @@ export async function initFirebase(): Promise<{ db: Firestore | null; configured
     return { db: null, configured: false };
   }
 
+  activeFirebaseConfig = { ...config };
+
   try {
     const defaultApp = getApps().find((a) => a.name === '[DEFAULT]');
     if (!defaultApp) {
@@ -370,6 +419,12 @@ export async function initFirebase(): Promise<{ db: Firestore | null; configured
     } else {
       firebaseApp = defaultApp;
     }
+
+    const useEmulatorsFlag =
+      (metaEnv.VITE_FIREBASE_USE_EMULATORS || procEnv.VITE_FIREBASE_USE_EMULATORS || '').trim().toLowerCase() === 'true';
+    const currentHostname =
+      typeof window !== 'undefined' && window.location ? window.location.hostname : '127.0.0.1';
+    const shouldConnectEmulators = useEmulatorsFlag && isLoopbackHost(currentHostname);
 
     try {
       firestoreDb = initializeFirestore(firebaseApp, {
@@ -382,8 +437,29 @@ export async function initFirebase(): Promise<{ db: Firestore | null; configured
       firestoreDb = initializeFirestore(firebaseApp, {});
     }
 
+    if (shouldConnectEmulators && firestoreDb && !firestoreEmulatorConnected) {
+      const fsTarget = parseEmulatorHostPort(
+        metaEnv.VITE_FIRESTORE_EMULATOR_HOST || procEnv.VITE_FIRESTORE_EMULATOR_HOST,
+        '127.0.0.1',
+        8080
+      );
+      connectFirestoreEmulator(firestoreDb, fsTarget.host, fsTarget.port);
+      firestoreEmulatorConnected = true;
+    }
+
     try {
       firebaseAuth = getAuth(firebaseApp);
+      if (shouldConnectEmulators && firebaseAuth && !authEmulatorConnected) {
+        const authTarget = parseEmulatorHostPort(
+          metaEnv.VITE_FIREBASE_AUTH_EMULATOR_HOST || procEnv.VITE_FIREBASE_AUTH_EMULATOR_HOST,
+          '127.0.0.1',
+          9099
+        );
+        connectAuthEmulator(firebaseAuth, `http://${authTarget.host}:${authTarget.port}`, {
+          disableWarnings: true,
+        });
+        authEmulatorConnected = true;
+      }
       try {
         await setPersistence(firebaseAuth, browserLocalPersistence);
       } catch (pErr) {
@@ -399,11 +475,130 @@ export async function initFirebase(): Promise<{ db: Firestore | null; configured
     }
 
     isConfigured = true;
-    console.info('Talk2TM: Firestore inicializado com persistência local.');
+    console.info(
+      shouldConnectEmulators
+        ? 'Talk2TM: Firestore/Auth conectados ao Emulator Suite local.'
+        : 'Talk2TM: Firestore inicializado com persistência local.'
+    );
     return { db: firestoreDb, configured: true };
   } catch (err) {
     console.warn('Talk2TM: Inicialização remota falhou. Modo offline local ativo.', err);
     return { db: null, configured: false };
+  }
+}
+
+async function deleteResidualFirestoreIndexedDbs(timeoutMs: number = 1500): Promise<void> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+    return;
+  }
+  try {
+    const dbs = await indexedDB.databases();
+    const targetNames = dbs
+      .map((entry) => entry?.name || '')
+      .filter((name) => name.startsWith('firestore/[DEFAULT]/'));
+
+    await Promise.all(
+      targetNames.map(
+        (name) =>
+          new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+              }
+            };
+            const timer = setTimeout(finish, timeoutMs);
+            try {
+              const req = indexedDB.deleteDatabase(name);
+              req.onsuccess = finish;
+              req.onerror = finish;
+              req.onblocked = finish;
+            } catch {
+              finish();
+            }
+          })
+      )
+    );
+  } catch {
+    // Falha silenciosa se indexedDB.databases() não estiver disponível no contexto
+  }
+}
+
+/**
+ * Encerra a instância ativa do Firestore com segurança (`terminate`), limpa a persistência local
+ * (`clearIndexedDbPersistence` + varredura defensiva de bases `firestore/[DEFAULT]/...`),
+ * remove a app `[DEFAULT]` (preservando `talk2tm-admin`) e recria a instância limpa para a
+ * sessão seguinte sem deixar documentos privados da conta anterior em IndexedDB.
+ */
+export async function clearFirestorePersistenceAndReset(options?: {
+  reinit?: boolean;
+}): Promise<void> {
+  if (resetPersistencePromise) {
+    await resetPersistencePromise.catch(() => {});
+    if (options?.reinit !== false && !firestoreDb) {
+      await initFirebase().catch(() => {});
+    }
+    return;
+  }
+
+  const run = async (): Promise<void> => {
+    if (ongoingInitPromise) {
+      await ongoingInitPromise.catch(() => {});
+    }
+
+    const prevDb = firestoreDb;
+    const prevAuth = firebaseAuth;
+    const prevApp = firebaseApp;
+
+    firestoreDb = null;
+    firebaseAuth = null;
+    firebaseApp = null;
+    activeAuthUser = null;
+    currentAuthState = AuthState.UNINITIALIZED;
+    isConfigured = false;
+    firestoreEmulatorConnected = false;
+    authEmulatorConnected = false;
+    ongoingAuthPromise = null;
+
+    if (prevAuth?.currentUser) {
+      await signOut(prevAuth).catch(() => {});
+    }
+
+    if (prevDb) {
+      try {
+        await terminate(prevDb);
+      } catch {
+        // Ignora se já terminada
+      }
+      try {
+        await clearIndexedDbPersistence(prevDb);
+      } catch {
+        // Fallback defensivo abaixo remove bases residuais firestore/[DEFAULT]/...
+      }
+    }
+
+    await deleteResidualFirestoreIndexedDbs();
+
+    if (prevApp && prevApp.name === '[DEFAULT]') {
+      try {
+        await deleteApp(prevApp);
+      } catch {
+        // Ignora erro caso já tenha sido removida
+      }
+    }
+  };
+
+  resetPersistencePromise = run();
+  try {
+    await resetPersistencePromise;
+  } finally {
+    resetPersistencePromise = null;
+  }
+
+  if (options?.reinit !== false) {
+    await initFirebase().catch(() => {});
   }
 }
 

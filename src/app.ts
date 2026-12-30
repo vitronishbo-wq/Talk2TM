@@ -39,6 +39,7 @@ import {
 } from './types';
 import {
   cancelActivityProposal,
+  clearLocalActivitiesForUser,
   confirmActivityProposal,
   createActivityProposal,
   proposeActivityAlternative,
@@ -47,6 +48,7 @@ import {
   verifyActivityCheckIn,
 } from './activities';
 import {
+  clearLocalCachedUserPrivacy,
   ensureInitialPublicDirectorySync,
   fetchExplorableProfileDetails,
   fetchPublicDirectoryPeople,
@@ -69,6 +71,7 @@ import {
   buildDatingMatchId,
   cacheCandidatePhotoUrl,
   clearDatingSessionMemory,
+  clearLocalDatingCachesForUser,
   discoverDatingProfiles,
   ensureConversationForDatingMatch,
   getDatingMatchPartner,
@@ -98,6 +101,7 @@ import {
 } from './dating';
 import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
 import { MediaExchangeCoordinator, type ProcessedMediaAsset } from './media/engine';
+import { deleteAccountVaultMemory } from './media/engine/vault';
 import {
   canUseWebNotifications,
   dispatchDiscreetNotification,
@@ -176,6 +180,7 @@ import {
   getCurrentAuthUser,
   getFirebaseAuth,
   syncAuthState,
+  clearFirestorePersistenceAndReset,
   updateFirestoreLastRead,
   updateConversationLastRead,
   markFirestoreMessagesDeletedForUser,
@@ -1240,10 +1245,23 @@ export class Talk2TMApp {
     this.syncUnifiedAppBadge?.();
   }
 
+  private clearAccountRuntimeAndCaches(uid?: string | null): void {
+    this.stopBackgroundMonitor();
+    clearReloadDraft();
+    clearMonitorContext();
+    const cleanUid = (uid || '').trim();
+    if (cleanUid) {
+      clearLocalCachedUserPrivacy(cleanUid);
+      deleteAccountVaultMemory(cleanUid);
+      clearLocalActivitiesForUser(cleanUid);
+      clearLocalDatingCachesForUser(cleanUid);
+    }
+  }
+
   public leaveSession(): void {
     const wasEphemeral = this.isEphemeralSession;
-    const ephemeralUid = this.currentSession?.userId;
-    const ephemeralConvIds = Array.from(
+    const prevUid = this.currentSession?.userId;
+    const prevConvIds = Array.from(
       new Set([
         ...this.hubConversations.map((c) => c.conversationId),
         ...(this.currentSession?.conversationId ? [this.currentSession.conversationId] : []),
@@ -1251,26 +1269,33 @@ export class Talk2TMApp {
     );
 
     this.resetSessionStateForSwitch();
+    this.clearAccountRuntimeAndCaches(prevUid);
+
+    // Nunca mantém sessão Auth ativa nem reinicia outbox/monitor com referências anteriores após bloqueio/saída
+    const auth = getFirebaseAuth();
+    if (auth) {
+      void signOut(auth).catch(() => {});
+    }
+    syncAuthState(null);
 
     if (wasEphemeral) {
-      clearReloadDraft();
-      const auth = getFirebaseAuth();
-      if (auth) {
-        void signOut(auth).catch(() => {});
-      }
-      syncAuthState(null);
-      if (ephemeralUid) {
-        void forgetAccountFromDevice(ephemeralUid, ephemeralConvIds).catch(() => {});
+      if (prevUid) {
+        void forgetAccountFromDevice(prevUid, prevConvIds)
+          .catch(() => {})
+          .finally(() => {
+            void clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
+          });
       } else {
-        void clearAccountScopedIndexedDBData(ephemeralConvIds).catch(() => {});
+        void clearAccountScopedIndexedDBData(prevConvIds)
+          .catch(() => {})
+          .finally(() => {
+            void clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
+          });
       }
       return;
     }
 
-    // Continua tentando drenar outbox pendente em segundo plano apenas para o UID autenticado atual
-    void this.syncPendingOutbox();
-    // Inicia monitor passivo na calculadora sem manter sessão PIN desbloqueada
-    this.startBackgroundMonitor();
+    void clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
   }
 
   private lastMarkedReadTime: number = 0;
@@ -2595,14 +2620,20 @@ export class Talk2TMApp {
       }
     }
 
-    // Nunca reutiliza Firebase Auth de outro UID ao trocar de conta offline/otimisticamente
+    // Nunca reutiliza Firebase Auth nem cache persistente de outro UID ao trocar de conta
     const currentAuth = getCurrentAuthUser();
-    if (currentAuth && currentAuth.uid !== identity.uid) {
+    const isSwitchingAccount = Boolean(
+      (prevEphemeralUid && prevEphemeralUid !== identity.uid) ||
+      (currentAuth && currentAuth.uid !== identity.uid)
+    );
+    if (isSwitchingAccount) {
+      this.clearAccountRuntimeAndCaches(prevEphemeralUid || currentAuth?.uid);
       const auth = getFirebaseAuth();
       if (auth) {
         await signOut(auth).catch(() => {});
       }
       syncAuthState(null);
+      await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
       if (this.activeSwitchNonce !== switchNonce) return false;
     }
 
@@ -2867,7 +2898,7 @@ export class Talk2TMApp {
    */
   private async closeCurrentSessionBeforeAccountChange(): Promise<void> {
     const wasEphemeral = this.isEphemeralSession;
-    const prevUid = this.currentSession?.userId;
+    const prevUid = this.currentSession?.userId || getCurrentAuthUser()?.uid;
     const prevConvIds = Array.from(
       new Set([
         ...this.hubConversations.map((c) => c.conversationId),
@@ -2876,9 +2907,10 @@ export class Talk2TMApp {
     );
 
     this.resetSessionStateForSwitch();
+    this.clearAccountRuntimeAndCaches(prevUid);
 
     const auth = getFirebaseAuth();
-    if (auth?.currentUser) {
+    if (auth) {
       await signOut(auth).catch(() => {});
     }
     syncAuthState(null);
@@ -2890,6 +2922,8 @@ export class Talk2TMApp {
         await clearAccountScopedIndexedDBData(prevConvIds).catch(() => {});
       }
     }
+
+    await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
   }
 
   /**
@@ -2934,12 +2968,14 @@ export class Talk2TMApp {
 
     if (isRemovingCurrent) {
       this.resetSessionStateForSwitch();
+      this.clearAccountRuntimeAndCaches(uid);
       const auth = getFirebaseAuth();
-      if (auth?.currentUser?.uid === uid) {
+      if (auth) {
         await signOut(auth).catch(() => {});
-        syncAuthState(null);
       }
+      syncAuthState(null);
       await forgetAccountFromDevice(uid, convIds);
+      await clearFirestorePersistenceAndReset({ reinit: true }).catch(() => {});
       this.ui.showLockView();
       this.ui.showTemporaryNotice(t('devices.removedNotice'));
       return;
