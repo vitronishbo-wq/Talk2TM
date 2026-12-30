@@ -4,11 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       confirmacao:
-        description: 'Digite RESETAR_CONTAS para confirmar a limpeza de contas no ambiente alvo'
+        description: 'Digite RESETAR_CONTAS para confirmar a limpeza seletiva de contas não-Google'
         required: true
         type: string
+      dry_run:
+        description: 'Executar apenas simulação (dry-run) sem apagar dados'
+        required: false
+        type: boolean
+        default: true
       preserved_emails:
-        description: 'Opcional: e-mails a preservar no Auth (separados por vírgula)'
+        description: 'Opcional: e-mails adicionais a preservar (separados por vírgula). Contas google.com são sempre preservadas.'
         required: false
         type: string
         default: ''
@@ -19,14 +24,16 @@ concurrency:
 
 jobs:
   reset_accounts:
-    name: Limpar Contas (Auth + Firestore)
+    name: Limpar Contas Não-Google (Auth + Firestore)
     runs-on: ubuntu-latest
     if: ${{ github.repository != '' }}
 
     steps:
       - name: Validar Confirmação Explícita
+        env:
+          INPUT_CONFIRMACAO: ${{ github.event.inputs.confirmacao }}
         run: |
-          if [ "${{ github.event.inputs.confirmacao }}" != "RESETAR_CONTAS" ]; then
+          if [ "$INPUT_CONFIRMACAO" != "RESETAR_CONTAS" ]; then
             echo "::error::Confirmação inválida. Digite exatamente RESETAR_CONTAS."
             exit 1
           fi
@@ -39,30 +46,32 @@ jobs:
         with:
           node-version: 22
 
-      - name: Reset Firebase Auth e Coleções no Firestore
+      - name: Executar Reset Seletivo (Google preservado + Firestore + verificação de órfãos)
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           RESET_PRESERVED_EMAILS: ${{ github.event.inputs.preserved_emails }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
           if [ -z "$FIREBASE_SA_JSON" ]; then
             echo "::error::Secret FIREBASE_SERVICE_ACCOUNT não configurado em Settings > Secrets and variables > Actions."
             exit 1
           fi
           SA_FILE="${{ runner.temp }}/firebase-sa.json"
+          REPORT_FILE="${{ runner.temp }}/reset-report.json"
           trap 'rm -f "$SA_FILE"' EXIT
           printf '%s' "$FIREBASE_SA_JSON" > "$SA_FILE"
           chmod 600 "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
 
-          echo "=== 1/2: Limpando utilizadores no Firebase Auth ==="
-          node scripts/reset-accounts.mjs --confirm-reset
+          if [ "$INPUT_DRY_RUN" = "false" ]; then
+            node scripts/reset-accounts.mjs --confirm-reset --report-out "$REPORT_FILE"
+          else
+            node scripts/reset-accounts.mjs --report-out "$REPORT_FILE"
+          fi
 
-          echo "=== 2/2: Limpando coleções no Firestore ==="
-          for col in users userProfiles phoneLookup conversationInvites conversations; do
-            echo "Limpando coleção: $col"
-            npx -y firebase-tools@latest firestore:delete "$col" \
-              --recursive \
-              --force \
-              --project gen-lang-client-0618196986
-          done
-          echo "✔ Reset seletivo concluído com sucesso."
+          if [ -f "$REPORT_FILE" ]; then
+            echo "### Resultado do Reset Seletivo" >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
