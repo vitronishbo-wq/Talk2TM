@@ -31,3 +31,11 @@ Ao realizar qualquer alteração, correção ou pipeline no repositório, o agen
   - Comunicações com Firestore devem ocorrer em segundo plano com timeout de tolerância para nunca bloquear a navegação do usuário caso a rede esteja instável.
 - **Segurança e Regras do Firestore**:
   - `firestore.rules` deve validar o limite de 2 participantes por sala e esquemas de mensagem sem rejeitar campos de timestamp ou nulos opcionais.
+
+---
+
+## Governação AEG (L0/L1) & Documentação Centralizada
+
+- **Raiz documental obrigatória (`doc/`):** Todas as auditorias (`doc/audits/`), decisões, constituição e protocolo operacional (`doc/governance/`), planos e backlog (`doc/planning/`), arquitetura (`doc/architecture/`) e registos de execução (`doc/execution/`) residem exclusivamente em `doc/`. Não criar documentos de governação na raiz.
+- **Constituição (L0) & Protocolo Operacional (L1):** Consultar `doc/governance/AEG-CONSTITUTION.md`, `doc/governance/OPERATING-PROTOCOL.md` e `doc/governance/DECISIONS.md` para Contrato de Mandato, ciclo padrão L3/L4, regras `HOLD`/`LOCKED → OPEN` (sem auto-aprovação), estados estritos (`CONFIRMADO` | `PARCIAL` | `NÃO EXECUTADO` | `INCONCLUSIVO`), gate duplo (`Especialidade` + `Implementação`) e pendências abertas (`SEC-001: PARTIAL`, `DAT-001: PARTIAL`, `INF/DOC-001: HOLD`).
+- **Fronteira reservada:** Ficheiros YAML/CI nunca ampliam autoridade do agente sobre `git push`, produção, `secrets`, alterações/deploys em `firestore.rules`, Supabase Edge/RLS ou Render (passos 6–7 acima requerem aprovação humana explícita).

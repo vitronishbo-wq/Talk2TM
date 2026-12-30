@@ -1,6 +1,7 @@
 # TASKS — Talk2TM Backlog & Estado AEG (L2)
 
 > **Legenda de Estados:** `DONE (LOCAL)` | `ESCALADO (HUMANO)` | `BLOQUEADO (AMBIENTE)` | `PENDENTE` | **Localização:** `doc/planning/TASKS.md`.
+> **Regra Viva AEG:** `doc/` é a raiz obrigatória para todas as futuras auditorias (`doc/audits/`), decisões (`doc/governance/`), planos (`doc/planning/`), relatórios de execução (`doc/execution/`) e validações (`doc/audits/`); proibido dispersar documentos na raiz. Contrato de mandato e transição `LOCKED → OPEN` seguem `doc/governance/OPERATING-PROTOCOL.md` (`L1`).
 
 | ID | Prioridade | Descrição & Evidência | Estado | Dependência / Gate |
 | :--- | :--- | :--- | :--- | :--- |
@@ -15,4 +16,6 @@
 | `QA-P1-ISO-03` | **P1** | Teste E2E multi-conta real em browser (IndexedDB + DOM + Service Worker) | **`BLOQUEADO (AMBIENTE)`** | Sem Chromium / Playwright no contentor |
 | `SEC-001-F04/05/08` (`QA-P2-SUP-01..03`) | **P2** | Endurecer `dating-photo` Edge Function (rejeitar JWT anónimo, autenticar `relay-health`, validar posse `sender_uid` em `relay_objects`, ajustar `Cache-Control`) | **`ESCALADO (HUMANO)`** | Fora de escopo (`Edge`/`migrations`/`deploy`) + sem Deno/Supabase CLI |
 | `ARQ-002-F10` / `ARQ-001` | **P2** | Limpar `bun.lock`, `eliminar.tsx`, `app.ts` (raiz) e atualizar `README.md` se obsoletos | **`PENDENTE`** | Confirmar política de remoção de ficheiros legados |
-| `PERF-001-F06/F07` / `ARQ-002-F11` | **P2** | Diferir `warmAdminIsolatedClient()`, `prefetchLocaleChunks()` e modais pós-unlock; quebrar monolito `app.ts`/`dom.ts`/`dating-panel.ts` | **`PENDENTE`** | Implementação bloqueada até fecho de governação |
+| `PERF-001-F06/F07` / `ARQ-002-F11` | **P2** | Diferir `warmAdminIsolatedClient()`, `prefetchLocaleChunks()` e modais pós-unlock; quebrar monolito `app.ts`/`dom.ts`/`dating-panel.ts` | **`PENDENTE`** | `Implementação: LOCKED` (critérios `LOCKED → OPEN` em `doc/governance/OPERATING-PROTOCOL.md`) |
+| `GOV-L2-AUTO-DESIGN` | **P2** | Especificar contrato `scripts/check-governance.mjs` (`0`/`1`/`2`), limite `.git`, invariantes `TREE.md`, fronteira CI, desduplicação `AGENTS.md` e mandato futuro | **`DONE (LOCAL)`** | `GOV-L2-AUTO-DESIGN: PASS` em `doc/governance/CONTROL-TRACEABILITY.md §6` (`Implementação: LOCKED`) |
+| `GOV-L2-AUTO` / `doc-sync` | **P2** | Implementar `scripts/check-governance.mjs`, passo read-only em `.github/workflows/ci.yml`, desduplicar `AGENTS.md` e sincronizar `TREE.md`/`VALIDATION.md` | **`PENDENTE`** | `Implementação: LOCKED` (aguarda mandato `OPEN` conforme contrato em `CONTROL-TRACEABILITY.md §6.5`) |

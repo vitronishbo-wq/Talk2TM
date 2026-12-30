@@ -19,10 +19,29 @@
 ## DEC-004 — Organização Estrutural da Documentação AEG em `doc/`
 - **Contexto:** Os 8 artefactos vivos foram inicialmente gerados na raiz e depois movidos para `doc/` plano. A consolidação organizacional requer separação por finalidade sem duplicados nem pastas vazias.
 - **Decisão:** Adotar estrutura tipada sob `doc/`:
-  - `doc/governance/` (`DECISIONS.md`)
+  - `doc/governance/` (`AEG-CONSTITUTION.md`, `OPERATING-PROTOCOL.md`, `CONTROL-TRACEABILITY.md`, `DECISIONS.md`)
   - `doc/planning/` (`MASTER-PLAN.md`, `TASKS.md`)
   - `doc/architecture/` (`ARCHITECTURE.md`, `DEPENDENCY-MAP.md`, `TREE.md`)
   - `doc/execution/` (`CHANGELOG.md`)
   - `doc/audits/` (`VALIDATION.md`)
   - Subpasta `doc/reference/` omitida enquanto não houver documentos de referência autónomos fora de `doc/architecture/`.
 - **Referências estáveis:** `doc/architecture/TREE.md` e `doc/audits/VALIDATION.md` não devem depender de nomes ou hashes voláteis de chunks Vite em `dist/assets/`.
+
+## DEC-005 — Formalização da Constituição Operacional AEG (L0) & Gate Duplo
+- **Decisão:** Consolidar em `doc/governance/AEG-CONSTITUTION.md` a matriz de autoridade Agente vs. Humano (incluindo cláusula de que YAML/CI nunca ampliam autoridade), o protocolo de gate duplo (`Especialidade` + `Implementação`), os estados estritos (`CONFIRMADO` | `PARCIAL` | `NÃO EXECUTADO` | `INCONCLUSIVO`), a preservação de IDs históricos e o registo explícito de que `SEC-001` (`PARTIAL`), `DAT-001` (`PARTIAL`) e `INF/DOC-001` (`HOLD`) continuam abertos.
+- **Alinhamento raiz:** `AGENTS.md` referencia `doc/governance/` e `doc/` como raiz única de documentação de governação.
+
+## DEC-006 — Protocolo Operacional Executável AEG (L1)
+- **Decisão:** Traduzir a Constituição L0 em protocolo executável em `doc/governance/OPERATING-PROTOCOL.md` contendo: template mínimo de Contrato de Mandato, ciclo padrão L3/L4 em 6 etapas, gatilhos automáticos de `HOLD`/`LOCKED`, critérios objetivos para `LOCKED → OPEN` sem auto-aprovação, matriz de atualização automática em `doc/` e preservação explícita de `SEC-001` (`PARTIAL`), `DAT-001` (`PARTIAL`) e `INF/DOC-001` (`HOLD`).
+- **Alinhamento:** Referenciado em `AGENTS.md`, `doc/planning/MASTER-PLAN.md` e `doc/planning/TASKS.md` mantendo `Implementação: LOCKED`.
+
+## DEC-007 — Auditoria de Controlo & Mecanismo Mínimo de Rastreabilidade (L2)
+- **Decisão:** Registar em `doc/governance/CONTROL-TRACEABILITY.md` a classificação dos controlos (`executável` vs. `textual` vs. `inexistente`), a coerência e tensões de `AGENTS.md` face a `L0`/`L1`, o protocolo imediato check-in/check-out por `sha256sum` (sem `.git`) e a especificação mínima do futuro validador `scripts/check-governance.mjs` + passo em `.github/workflows/ci.yml` (`GOV-L2-AUTO`).
+- **Gate:** `GOVERNANCE-L2: PARTIAL` | `Implementação: LOCKED` (sem promoção indevida enquanto não existir imposição programática em CI/tooling).
+
+## DEC-008 — Design do Verificador Programático & Fronteira `.git`/CI (`GOV-L2-AUTO-DESIGN`)
+- **Decisão:** Definir em `doc/governance/CONTROL-TRACEABILITY.md §6` o contrato completo de `scripts/check-governance.mjs` (saídas `0`/`1`/`2`), a regra de que `.git AUSENTE` nunca prova ausência de alterações, a validação por invariantes de `TREE.md`, a fronteira passiva do CI, o plano de desduplicação `AGENTS.md` ↔ `doc/governance/` e o tratamento redigido de `AGENTS.md:24-27` sob `SEC-001-F06`.
+- **Gate:** `GOV-L2-AUTO-DESIGN: PASS` | `GOVERNANCE-L2: PARTIAL` | `Implementação: LOCKED`.
+
+
+

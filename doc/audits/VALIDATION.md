@@ -1,22 +1,30 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC:** `2026-12-30T13:57:31Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Data/Hora UTC (validação atual):** `2026-12-30T14:10:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
 
-## 1. Matriz de Execução & Estados Estritos
+## 1. Evidências Atuais (Execução Directa — `2026-12-30T14:10:00Z`)
 
-| Verificação / Caso | Comando / Método | Resultado | Notas / Evidência |
+| Verificação / Caso | Comando / Método | Resultado Atual | Notas / Escopo |
 | :--- | :--- | :--- | :--- |
-| TypeScript (`lint`) | `npm run lint` (`tsc --noEmit`) | **`PASS`** | `0` erros sobre `src/` e `tests/` (zero alterações de código nesta consolidação documental) |
+| TypeScript (`lint`) | `npm run lint` (`tsc --noEmit`) | **`PASS`** | `0` erros sobre `src/` e `tests/` (zero alterações funcionais na fase `DOCUMENTATION-STRUCTURE`) |
 | Suite Unitária & Crypto | `npm test` (`NODE_ENV=test tsx tests/talk2tm.test.ts`) | **`PASS`** | `73/73` síncronos + `8/8` Media Engine + `67/67` assíncronos |
-| Bundle Produção (`build`) | `npm run build` / `compile_applet` | **`PASS`** | Saída em `dist/` presente; nomes/hashes voláteis de chunks omitidos intencionalmente (`DEC-004`) |
-| Isolamento Local (`QA-P1-ISO-01/02`) | `npm test` (harness real contra `forgetAccountFromDevice`) | **`PASS`** | Provado em Node (`mockStorage` + `LocalMediaVault` RAM `memManifests`); browser real segue pendente em `QA-P1-ISO-03` |
+| Isolamento Local (`QA-P1-ISO-01/02`) | `npm test` (harness real contra `forgetAccountFromDevice`) | **`PASS`** | Provado em Node (`mockStorage` + `LocalMediaVault` RAM `memManifests`); browser real pendente em `QA-P1-ISO-03` |
 | Outbox ACK Perdido (`DAT-001-F01`) | `npm test` (`writeMessageIdempotentlyOnLostAck`) | **`PASS`** | Provado com stubs em memória (`writeDoc`, `checkRemoteExistsOwnedBySender`); Emulator real pendente (`QA-P1-FS04`) |
-| Bundle Secret Scan (`QA-P0-F06a`) | `grep -c "talk2tm.internal" dist/assets/index-*.js` | **`FAIL`** (conhecido) | `src/config.ts` inalterado (fora de escopo local — `SEC-001-F06` pendente de decisão humana) |
+| Estrutura & Links `doc/` | `find . -name "*.md"` + `find doc/ -type d -empty` + `grep` | **`PASS`** | 8 docs sob `doc/{architecture,audits,execution,governance,planning}/`; 0 pastas vazias; raiz com `AGENTS.md` e `README.md` apenas |
+| Bundle Produção (`build`) | Não re-executado nesta fase documental | **`NÃO EXECUTADO`** *(ver Registo Histórico L3 abaixo)* | Código-fonte `src/` inalterado desde o último `compile_applet`; saída em `dist/` preservada sem hashes voláteis em `doc/` |
 | Firestore Rules (`QA-P0-F06b`, `QA-P1-FS01..05`, `DAT-001-F06`) | `npm run test:rules` | **`NÃO EXECUTADO`** | `java: not found` (`NO_JAVA` — Firestore Emulator indisponível); `firestore.rules` fora de escopo |
 | Supabase Edge / Deno (`QA-P2-SUP-01..03`) | `deno test` / `supabase functions serve` | **`NÃO EXECUTADO`** | `deno` e `supabase` CLI ausentes; Edge/migrations fora de escopo |
 | Browser E2E Multi-Conta (`QA-P1-ISO-03`) | Browser headless | **`INCONCLUSIVO`** | Sem Chromium / Playwright no contentor |
 
-## 2. Integridade Real em Disco — Artefactos Estáveis (`2026-12-30T13:57:31Z`)
+## 2. Registo Histórico (Fases Anteriores — Não Re-executado na Consolidação Documental)
+
+| Fase / Caso | Data UTC | Resultado Histórico | Evidência / Observação |
+| :--- | :--- | :--- | :--- |
+| `INF/DOC-001` (Baseline Snapshot) | `2026-12-30T13:33:11Z` | **`HOLD`** | Âncora SHA-256 de 17 artefactos pré-L3; `.git` `AUSENTE`, `NO_JAVA`, sem Deno/Playwright |
+| Entrega L3 (`npm run build` / `compile_applet`) | `2026-12-30T13:42Z–13:44Z` | **`PASS`** *(histórico)* | `436 modules transformed`; gerou `dist/` actual sem novas edições em `src/` posteriores |
+| Bundle Secret Scan (`QA-P0-F06a`) | `2026-12-30T13:49:38Z` (`DIFF-CHECK`) | **`FAIL`** *(conhecido)* | `grep -c "talk2tm.internal"` = `29` no bundle `dist/`; `src/config.ts` inalterado (`SEC-001-F06` escalado ao humano) |
+
+## 3. Integridade Real em Disco — Artefactos Estáveis (`2026-12-30T14:10:00Z`)
 
 *(Calculados com `sha256sum` e `wc -c` sobre ficheiros-fonte, configuração, testes e documentação em `doc/`; artefactos gerados em `dist/` omitidos por volatilidade de hash de chunk).*
 
@@ -40,5 +48,5 @@
 | `doc/architecture/TREE.md` | `CONSOLIDADO` | `4696` | `38a24ccb447ef0e027c724e55fe594c5e2cf922a9eb3a2c62936b665362a81af` |
 | `doc/execution/CHANGELOG.md` | `CONSOLIDADO` | `3296` | `8b20af3a6fa287dfb47e513c860af1c86e6e2109615a0c3242634b10cdd45e70` |
 | `doc/governance/DECISIONS.md` | `CONSOLIDADO` | `3811` | `51d1424158f62eac393d5a7e38e43658d73a7ed234a4800a675e9fa5916dccad` |
-| `doc/planning/MASTER-PLAN.md` | `CONSOLIDADO` | `3049` | `f560f5bb821807cf2f1c7b60d5f244e02d968b50152d03058edec5935179364f` |
-| `doc/planning/TASKS.md` | `CONSOLIDADO` | `3434` | `063d7515341be2f23d296e8fa13903f72281026d6a5e36e276cf2f2e2fb67608` |
+| `doc/planning/MASTER-PLAN.md` | `ATUALIZADO (Regra Viva)` | `3451` | `d0efeb5305f59532000ec51280a2c837dd28febfb1737beeb9834f1f893a7a9e` |
+| `doc/planning/TASKS.md` | `ATUALIZADO (Regra Viva)` | `3709` | `1cc33e6b6662b70511d4aa387537191fcc8a3bcf5d1fc3e466271f96154e7b0a` |
