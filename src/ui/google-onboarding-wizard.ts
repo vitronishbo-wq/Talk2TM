@@ -131,6 +131,10 @@ export class GoogleOnboardingWizard {
   // Step state controls
   private pin6Boxes: HTMLInputElement[] = [];
   private pin6WrapEl: HTMLElement | null = null;
+  private pinFocusTimerId: ReturnType<typeof setTimeout> | null = null;
+  private pinTransitionTimerId: ReturnType<typeof setTimeout> | null = null;
+  private pinStageAbortController: AbortController | null = null;
+  private pinRenderGen: number = 0;
   private handleInput: HTMLInputElement | null = null;
   private phoneField: PhoneInputField | null = null;
   private nationalitySelect: HTMLSelectElement | null = null;
@@ -153,7 +157,33 @@ export class GoogleOnboardingWizard {
     this.callbacks = callbacks;
   }
 
+  private clearPinTransientTimersAndListeners(): void {
+    this.pinRenderGen += 1;
+    if (this.pinFocusTimerId !== null) {
+      clearTimeout(this.pinFocusTimerId);
+      this.pinFocusTimerId = null;
+    }
+    if (this.pinTransitionTimerId !== null) {
+      clearTimeout(this.pinTransitionTimerId);
+      this.pinTransitionTimerId = null;
+    }
+    if (this.pinStageAbortController) {
+      this.pinStageAbortController.abort();
+      this.pinStageAbortController = null;
+    }
+    for (const box of this.pin6Boxes) {
+      box.value = '';
+      box.defaultValue = '';
+      if (typeof box.blur === 'function') {
+        box.blur();
+      }
+    }
+    this.pin6Boxes = [];
+    this.pin6WrapEl = null;
+  }
+
   private resetTransientState(): void {
+    this.clearPinTransientTimersAndListeners();
     if (this.photoPreviewUrl && typeof URL !== 'undefined') {
       URL.revokeObjectURL(this.photoPreviewUrl);
     }
@@ -170,8 +200,6 @@ export class GoogleOnboardingWizard {
     this.googleAuth = null;
     this.progress = null;
     this.currentStep = 1;
-    this.pin6Boxes = [];
-    this.pin6WrapEl = null;
     this.handleInput = null;
     this.phoneField = null;
     this.nationalitySelect = null;
@@ -405,12 +433,24 @@ export class GoogleOnboardingWizard {
     }
   }
 
-  private setBusy(busy: boolean): void {
-    this.isBusy = busy;
-    this.primaryBtn.disabled = busy;
-    this.skipBtn.disabled = busy;
-    this.backBtn.disabled = busy;
-    if (busy) {
+  private isCurrentPinStageValid(): boolean {
+    if (this.mode !== 'pin_setup') return true;
+    const pin6 = this.getPinSetupValue();
+    if (!/^\d{6}$/.test(pin6)) return false;
+    if (this.pinStage === 'confirm') {
+      return /^\d{6}$/.test(this.pendingPinFirst) && pin6 === this.pendingPinFirst;
+    }
+    return true;
+  }
+
+  private syncPrimaryButtonState(): void {
+    if (!this.primaryBtn) return;
+    const pinInvalid = this.mode === 'pin_setup' && !this.isCurrentPinStageValid();
+    const shouldDisable = this.isBusy || pinInvalid;
+    this.primaryBtn.disabled = shouldDisable;
+    this.primaryBtn.setAttribute?.('aria-disabled', String(shouldDisable));
+    this.primaryBtn.classList?.toggle?.('is-disabled', shouldDisable);
+    if (this.isBusy) {
       this.primaryBtn.textContent = t('wizard.savingBtn');
     } else if (this.mode === 'pin_setup') {
       this.primaryBtn.textContent =
@@ -421,7 +461,15 @@ export class GoogleOnboardingWizard {
     }
   }
 
+  private setBusy(busy: boolean): void {
+    this.isBusy = busy;
+    this.skipBtn.disabled = busy;
+    this.backBtn.disabled = busy;
+    this.syncPrimaryButtonState();
+  }
+
   private renderCurrentScreen(): void {
+    this.clearPinTransientTimersAndListeners();
     this.setError('');
     this.bodyEl.innerHTML = '';
     this.phoneField = null;
@@ -443,10 +491,8 @@ export class GoogleOnboardingWizard {
       this.subtitleEl.textContent = t('wizard.pinSubtitle');
       this.backBtn.style.visibility = isConfirm ? 'visible' : 'hidden';
       this.skipBtn.style.display = 'none';
-      this.primaryBtn.textContent = isConfirm
-        ? t('wizard.pinContinue')
-        : t('wizard.continueBtn');
       this.renderPinSetupBody();
+      this.syncPrimaryButtonState();
       return;
     }
 
@@ -488,15 +534,78 @@ export class GoogleOnboardingWizard {
         this.renderPhotoStep();
         break;
     }
+    this.syncPrimaryButtonState();
+  }
+
+  private scheduleEnterToConfirmTransition(pin6: string, expectedGen: number): void {
+    if (this.pinTransitionTimerId !== null) {
+      clearTimeout(this.pinTransitionTimerId);
+    }
+    const active =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    if (active && typeof active.blur === 'function') {
+      active.blur();
+    }
+    // Adia a troca DOM por 1 tick para que o teclado virtual/IME conclua o 6.º dígito
+    // antes de montar os campos vazios de confirmação.
+    this.pinTransitionTimerId = setTimeout(() => {
+      this.pinTransitionTimerId = null;
+      if (
+        expectedGen !== this.pinRenderGen ||
+        this.mode !== 'pin_setup' ||
+        this.pinStage !== 'enter' ||
+        this.isBusy
+      ) {
+        return;
+      }
+      this.pendingPinFirst = pin6;
+      this.pinStage = 'confirm';
+      this.renderCurrentScreen();
+    }, 0);
   }
 
   private renderPinSetupBody(): void {
+    const renderGen = this.pinRenderGen;
+    const stage = this.pinStage;
+    const abortController =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.pinStageAbortController = abortController;
+    const listenerOpts = abortController ? { signal: abortController.signal } : undefined;
+
     const wrap = document.createElement('div');
     wrap.className = 'ttm-lock-pin6';
     wrap.setAttribute('role', 'group');
-    wrap.setAttribute('aria-label', t('wizard.pinTitle'));
+    wrap.setAttribute(
+      'aria-label',
+      stage === 'confirm' ? t('onboarding.pinConfirmPlaceholder') : t('wizard.pinTitle')
+    );
+    wrap.setAttribute('data-wizard-pin-stage', stage);
     this.pin6WrapEl = wrap;
     this.pin6Boxes = [];
+
+    const handleStageInputChange = (currentIndex: number, fromUserEntry: boolean) => {
+      if (renderGen !== this.pinRenderGen || this.mode !== 'pin_setup') return;
+      const pin6 = this.getPinSetupValue();
+      if (this.pinStage === 'confirm') {
+        if (pin6.length === 6 && pin6 !== this.pendingPinFirst) {
+          this.setError(t('onboarding.errPinMismatch'));
+        } else if (pin6.length < 6 || pin6 === this.pendingPinFirst) {
+          this.setError('');
+        }
+      } else {
+        this.setError('');
+      }
+      this.syncPrimaryButtonState();
+
+      if (!fromUserEntry || pin6.length !== 6 || !/^\d{6}$/.test(pin6)) return;
+      if (this.pinStage === 'enter') {
+        this.scheduleEnterToConfirmTransition(pin6, renderGen);
+        return;
+      }
+      if (currentIndex >= 0 && pin6 === this.pendingPinFirst) {
+        void this.handlePrimarySubmit();
+      }
+    };
 
     for (let i = 0; i < 6; i++) {
       const box = document.createElement('input');
@@ -505,70 +614,109 @@ export class GoogleOnboardingWizard {
       box.inputMode = 'numeric';
       box.pattern = '[0-9]*';
       box.maxLength = 1;
+      box.value = '';
+      box.defaultValue = '';
+      // Evita autofill/injeção de dígitos residuais entre etapas criar -> confirmar PIN
+      box.autocomplete = 'off';
+      box.name = `ttm-wizard-pin-${stage}-${renderGen}-${i}`;
+      box.setAttribute('data-wizard-pin-stage', stage);
+      box.setAttribute('data-lpignore', 'true');
+      box.setAttribute('data-1p-ignore', 'true');
+      box.setAttribute('data-form-type', 'other');
       box.setAttribute(
-        this.pinStage === 'confirm' ? 'data-wizard-pin-confirm-index' : 'data-wizard-pin-index',
+        stage === 'confirm' ? 'data-wizard-pin-confirm-index' : 'data-wizard-pin-index',
         String(i)
       );
       box.setAttribute('aria-label', t('lock.pinDigitAria', { index: i + 1 }));
 
-      box.addEventListener('input', () => {
-        this.setError('');
-        const digits = (box.value || '').replace(/\D/g, '');
-        if (!digits) {
-          box.value = '';
-          return;
-        }
-        if (digits.length > 1) {
+      box.addEventListener(
+        'input',
+        () => {
+          if (renderGen !== this.pinRenderGen || this.mode !== 'pin_setup') return;
+          const digits = (box.value || '').replace(/\D/g, '');
+          if (!digits) {
+            box.value = '';
+            handleStageInputChange(i, false);
+            return;
+          }
+          if (digits.length > 1) {
+            let cursor = digits.length >= 6 ? 0 : i;
+            for (let k = 0; k < digits.length && cursor < 6; k++, cursor++) {
+              const targetBox = this.pin6Boxes[cursor];
+              if (targetBox) targetBox.value = digits[k];
+            }
+            this.pin6Boxes[Math.min(5, cursor)]?.focus?.();
+          } else {
+            box.value = digits;
+            if (i < 5) this.pin6Boxes[i + 1]?.focus?.();
+          }
+          handleStageInputChange(i, true);
+        },
+        listenerOpts
+      );
+
+      box.addEventListener(
+        'keydown',
+        (e) => {
+          if (renderGen !== this.pinRenderGen || this.mode !== 'pin_setup') return;
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            const currentBox = this.pin6Boxes[i];
+            if (!currentBox) return;
+            if (currentBox.value) {
+              e.preventDefault?.();
+              currentBox.value = '';
+              handleStageInputChange(i, false);
+            } else if (e.key === 'Backspace' && i > 0) {
+              e.preventDefault?.();
+              const prevBox = this.pin6Boxes[i - 1];
+              if (prevBox) {
+                prevBox.value = '';
+                prevBox.focus?.();
+              }
+              handleStageInputChange(i - 1, false);
+            } else {
+              handleStageInputChange(i, false);
+            }
+          }
+        },
+        listenerOpts
+      );
+
+      box.addEventListener(
+        'paste',
+        (e) => {
+          if (renderGen !== this.pinRenderGen || this.mode !== 'pin_setup') return;
+          e.preventDefault?.();
+          const digits = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
+          if (!digits) return;
           let cursor = digits.length >= 6 ? 0 : i;
           for (let k = 0; k < digits.length && cursor < 6; k++, cursor++) {
-            this.pin6Boxes[cursor].value = digits[k];
+            const targetBox = this.pin6Boxes[cursor];
+            if (targetBox) targetBox.value = digits[k];
           }
-          this.pin6Boxes[Math.min(5, cursor)]?.focus();
-        } else {
-          box.value = digits;
-          if (i < 5) this.pin6Boxes[i + 1]?.focus();
-        }
-        if (this.getPinSetupValue().length === 6) {
-          void this.handlePrimarySubmit();
-        }
-      });
-
-      box.addEventListener('keydown', (e) => {
-        if (e.key === 'Backspace') {
-          if (box.value) {
-            box.value = '';
-          } else if (i > 0) {
-            e.preventDefault();
-            this.pin6Boxes[i - 1].value = '';
-            this.pin6Boxes[i - 1].focus();
-          }
-        }
-      });
-
-      box.addEventListener('paste', (e) => {
-        e.preventDefault();
-        const digits = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
-        if (!digits) return;
-        let cursor = digits.length >= 6 ? 0 : i;
-        for (let k = 0; k < digits.length && cursor < 6; k++, cursor++) {
-          this.pin6Boxes[cursor].value = digits[k];
-        }
-        this.pin6Boxes[Math.min(5, cursor)]?.focus();
-        if (this.getPinSetupValue().length === 6) {
-          void this.handlePrimarySubmit();
-        }
-      });
+          this.pin6Boxes[Math.min(5, cursor)]?.focus?.();
+          handleStageInputChange(i, true);
+        },
+        listenerOpts
+      );
 
       this.pin6Boxes.push(box);
       wrap.appendChild(box);
     }
 
     this.bodyEl.appendChild(wrap);
-    setTimeout(() => this.pin6Boxes[0]?.focus(), 30);
+    this.syncPrimaryButtonState();
+    this.pinFocusTimerId = setTimeout(() => {
+      this.pinFocusTimerId = null;
+      if (renderGen !== this.pinRenderGen || this.mode !== 'pin_setup') return;
+      if (this.getPinSetupValue().length === 0) {
+        this.pin6Boxes[0]?.focus?.();
+      }
+    }, 30);
   }
 
   private getPinSetupValue(): string {
-    return this.pin6Boxes.map((b) => b.value || '').join('');
+    return this.pin6Boxes.map((b) => (b?.value || '').replace(/\D/g, '')).join('');
   }
 
   private renderHandleStep(): void {
@@ -886,23 +1034,31 @@ export class GoogleOnboardingWizard {
 
   private async handlePrimarySubmit(): Promise<void> {
     if (this.isBusy) return;
+    if (this.mode === 'pin_setup') {
+      const pin6 = this.getPinSetupValue();
+      if (!/^\d{6}$/.test(pin6)) {
+        this.syncPrimaryButtonState();
+        this.setError(t('onboarding.errPinFormat'));
+        return;
+      }
+      if (this.pinStage === 'enter') {
+        this.setError('');
+        this.pendingPinFirst = pin6;
+        this.pinStage = 'confirm';
+        this.renderCurrentScreen();
+        return;
+      }
+      if (!/^\d{6}$/.test(this.pendingPinFirst) || pin6 !== this.pendingPinFirst) {
+        this.syncPrimaryButtonState();
+        this.setError(t('onboarding.errPinMismatch'));
+        return;
+      }
+    }
     this.setError('');
     this.setBusy(true);
     try {
       if (this.mode === 'pin_setup') {
         const pin6 = this.getPinSetupValue();
-        if (!/^\d{6}$/.test(pin6)) {
-          throw new Error(t('onboarding.errPinFormat'));
-        }
-        if (this.pinStage === 'enter') {
-          this.pendingPinFirst = pin6;
-          this.pinStage = 'confirm';
-          this.renderCurrentScreen();
-          return;
-        }
-        if (pin6 !== this.pendingPinFirst) {
-          throw new Error(t('onboarding.errPinMismatch'));
-        }
         const uid = this.googleAuth?.uid || this.activeIdentity?.uid;
         const email = this.googleAuth?.email || this.activeIdentity?.internalEmail || '';
         if (!uid) {
@@ -1232,10 +1388,14 @@ export class GoogleOnboardingWizard {
           this.pendingPinFirst = '';
           this.renderCurrentScreen();
         } else if (this.pin6WrapEl) {
-          this.pin6Boxes.forEach((b) => (b.value = ''));
+          this.pin6Boxes.forEach((b) => {
+            b.value = '';
+            b.defaultValue = '';
+          });
           this.pin6WrapEl.classList.remove('is-shake');
           this.pin6WrapEl.classList.add('is-shake');
-          this.pin6Boxes[0]?.focus();
+          this.pin6Boxes[0]?.focus?.();
+          this.syncPrimaryButtonState();
         }
       }
       this.setError(

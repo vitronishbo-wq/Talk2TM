@@ -149,6 +149,8 @@ import {
   rotateCleanLocalPin,
   recoverCleanAccountState,
   markAccountRegistrationCompleted,
+  getDefaultVaultProvider,
+  setDefaultVaultProvider,
   validateSixDigitPinWithConfirm,
   LocalIdentity,
 } from '../src/identity';
@@ -11152,6 +11154,259 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       rulesSrc.includes('match /loginDirectory/'),
       'firestore.rules deve permanecer intacto com loginDirectory funcional'
     );
+  });
+
+  await checkAsync('Regressão PinPad6 (criar -> confirmar PIN): transição limpa, zero dígito residual, backspace até 0 e bloqueio de submissão incompleta', async () => {
+    const prevDoc = (globalThis as any).document;
+    const prevLS = (globalThis as any).localStorage;
+    const lsMap = new Map<string, string>();
+    const fakeLS = {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+    };
+
+    const makeFakeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      const listeners = new Map<string, Array<{ fn: (e: any) => void; signal?: AbortSignal }>>();
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        style: {},
+        className: '',
+        textContent: '',
+        value: '',
+        defaultValue: '',
+        name: '',
+        autocomplete: '',
+        type: '',
+        inputMode: '',
+        pattern: '',
+        maxLength: 0,
+        disabled: false,
+        children: [] as any[],
+        parentElement: null as any,
+        focused: false,
+        blurred: false,
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+          toggle: (n: string, force?: boolean) => {
+            const next = force === undefined ? !classes.has(n) : Boolean(force);
+            if (next) classes.add(n);
+            else classes.delete(n);
+            return next;
+          },
+          contains: (n: string) => classes.has(n),
+        },
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, String(v));
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => {
+          attrs.delete(k);
+        },
+        appendChild: (child: any) => {
+          child.parentElement = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild: (child: any) => {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) el.children.splice(idx, 1);
+          child.parentElement = null;
+          return child;
+        },
+        addEventListener: (type: string, fn: (e: any) => void, opts?: { signal?: AbortSignal }) => {
+          const arr = listeners.get(type) || [];
+          arr.push({ fn, signal: opts?.signal });
+          listeners.set(type, arr);
+        },
+        dispatch: (type: string, evt: any = {}) => {
+          const arr = listeners.get(type) || [];
+          for (const entry of arr) {
+            if (entry.signal?.aborted) continue;
+            entry.fn({ preventDefault: () => {}, ...evt });
+          }
+        },
+        focus: () => {
+          el.focused = true;
+          fakeDoc.activeElement = el;
+        },
+        blur: () => {
+          el.blurred = true;
+          if (fakeDoc.activeElement === el) fakeDoc.activeElement = null;
+        },
+        set innerHTML(_v: string) {
+          el.children = [];
+        },
+        get innerHTML() {
+          return '';
+        },
+      };
+      return el;
+    };
+
+    const fakeDoc: any = {
+      activeElement: null,
+      createElement: (tag: string) => makeFakeEl(tag),
+    };
+
+    (globalThis as any).document = fakeDoc;
+    (globalThis as any).localStorage = fakeLS;
+
+    let sealCalls = 0;
+    const origDefaultVault = getDefaultVaultProvider();
+    const fakeVault: any = {
+      kind: 'web-crypto',
+      hardwareBacked: false,
+      hasVault: () => false,
+      getMetadata: () => null,
+      seal: async () => {
+        sealCalls += 1;
+        throw new Error('seal não deveria ser chamado para PIN incompleto/divergente');
+      },
+      unseal: async () => {
+        throw new Error('unused');
+      },
+      rotatePin: async () => {
+        throw new Error('unused');
+      },
+      clear: () => {},
+    };
+    setDefaultVaultProvider(fakeVault);
+
+    try {
+      const container = makeFakeEl('div');
+      const wizard = new GoogleOnboardingWizard(container as any, {
+        onCompleted: async () => {},
+      });
+      const wAny = wizard as any;
+
+      wizard.openAfterEmailPasswordlessAuth({
+        uid: 'uid_pin_reg',
+        talk2tmId: 'TM-PINR-0001',
+        createdAt: '2026-04-02T00:00:00.000Z',
+        displayName: 'Pin User',
+        email: 'pin@example.com',
+        emailVerified: true,
+        needsPinSetup: true,
+        registrationCompleted: false,
+      });
+
+      // 1. Estado inicial criar PIN: 6 campos vazios, botão disabled
+      assert(
+        wAny.pinStage === 'enter' &&
+          wAny.pin6Boxes.length === 6 &&
+          wAny.pin6Boxes.every((b: any) => b.value === '' && b.defaultValue === '' && b.autocomplete === 'off') &&
+          wAny.primaryBtn.disabled === true &&
+          wAny.primaryBtn.getAttribute('aria-disabled') === 'true',
+        'Etapa criar PIN deve iniciar com 6 caixas vazias e botão desativado'
+      );
+
+      // 2. Preencher 1..5 dígitos mantém botão desativado
+      const enterBoxes = [...wAny.pin6Boxes];
+      for (let i = 0; i < 5; i++) {
+        enterBoxes[i].value = String(i + 1);
+        enterBoxes[i].dispatch('input');
+      }
+      assert(
+        wAny.primaryBtn.disabled === true && wAny.pinStage === 'enter',
+        'Menos de 6 dígitos na criação deve manter botão desativado'
+      );
+
+      // 3. Digitar o 6.º dígito transita para confirmar PIN com 6 caixas estritamente vazias e botão disabled
+      enterBoxes[5].value = '6';
+      enterBoxes[5].dispatch('input');
+      await new Promise((r) => setTimeout(r, 45));
+
+      assert(
+        wAny.pinStage === 'confirm' &&
+          wAny.pendingPinFirst === '123456' &&
+          wAny.pin6Boxes.length === 6 &&
+          wAny.pin6Boxes.every((b: any) => b.value === '' && b.defaultValue === '' && b.autocomplete === 'off') &&
+          wAny.pin6Boxes[0].name !== enterBoxes[0].name &&
+          wAny.primaryBtn.disabled === true &&
+          wAny.primaryBtn.getAttribute('aria-disabled') === 'true',
+        'Transição criar -> confirmar deve limpar todos os 6 campos, renovar refs/nomes e manter botão desativado'
+      );
+
+      // 4. Evento residual disparado num input antigo da etapa criar NÃO pode contaminar confirmar
+      enterBoxes[0].value = '9';
+      enterBoxes[0].dispatch('input');
+      assert(
+        wAny.pin6Boxes.every((b: any) => b.value === '') &&
+          wAny.primaryBtn.disabled === true,
+        'Evento residual na etapa anterior não pode preencher o 1.º dígito da confirmação'
+      );
+
+      // 5. Tentar submeter vazio / 1 dígito / divergente nunca chama seal()
+      await wAny.handlePrimarySubmit();
+      wAny.pin6Boxes[0].value = '1';
+      wAny.pin6Boxes[0].dispatch('input');
+      assert(wAny.primaryBtn.disabled === true, '1 dígito na confirmação deve manter botão desativado');
+      await wAny.handlePrimarySubmit();
+
+      const wrongDigits = '654321';
+      for (let i = 0; i < 6; i++) {
+        wAny.pin6Boxes[i].value = wrongDigits[i];
+        wAny.pin6Boxes[i].dispatch('input');
+      }
+      assert(
+        wAny.primaryBtn.disabled === true &&
+          Boolean(wAny.errorEl.textContent) &&
+          sealCalls === 0,
+        'PIN divergente deve manter botão desativado, mostrar erro e nunca chamar seal()'
+      );
+      await wAny.handlePrimarySubmit();
+      assert(sealCalls === 0, 'Submissão divergente não pode chamar VaultProvider.seal()');
+
+      // 6. Backspace de 6 dígitos até 0 (+ Backspace extra no índice 0) não lança exceção
+      for (let i = 5; i >= 0; i--) {
+        wAny.pin6Boxes[i].dispatch('keydown', { key: 'Backspace' });
+      }
+      wAny.pin6Boxes[0].dispatch('keydown', { key: 'Backspace' });
+      wAny.pin6Boxes[0].dispatch('keydown', { key: 'Backspace' });
+      assert(
+        wAny.pin6Boxes.every((b: any) => b.value === '') &&
+          wAny.primaryBtn.disabled === true &&
+          sealCalls === 0,
+        'Backspace até 0 não deve lançar exceção e deve manter botão desativado'
+      );
+
+      // 7. Digitar exatamente os 6 dígitos coincidentes habilita o botão
+      const matchingDigits = '123456';
+      for (let i = 0; i < 5; i++) {
+        wAny.pin6Boxes[i].value = matchingDigits[i];
+        wAny.pin6Boxes[i].dispatch('input');
+      }
+      assert(wAny.primaryBtn.disabled === true, '5 dígitos coincidentes ainda devem manter botão desativado');
+      wAny.pin6Boxes[5].value = matchingDigits[5];
+      wAny.syncPrimaryButtonState();
+      assert(
+        wAny.isCurrentPinStageValid() === true &&
+          wAny.primaryBtn.disabled === false &&
+          wAny.primaryBtn.getAttribute('aria-disabled') === 'false',
+        '6 dígitos coincidentes devem validar o estado do PIN e ativar o botão Guardar PIN e continuar'
+      );
+
+      // 8. Estilo CSS explícito para botão primário desativado
+      const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
+      assert(
+        cssSrc.includes('.ttm-btn-primary:disabled') && cssSrc.includes('cursor: not-allowed'),
+        'src/style.css deve aplicar estilo visual claro para .ttm-btn-primary:disabled'
+      );
+
+      wizard.close();
+    } finally {
+      setDefaultVaultProvider(origDefaultVault);
+      (globalThis as any).document = prevDoc;
+      (globalThis as any).localStorage = prevLS;
+    }
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);
