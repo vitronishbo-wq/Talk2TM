@@ -525,3 +525,17 @@
 - **Decisão de Gate:** **`UX-AUTH-01` → `DONE / PASS (CI & PRODUÇÃO)`**.
 - **Demais gates preservados sem alteração:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
+## 20. Decisão Humana & Encerramento — `DEC-010` (`CFG-VITE-REV`) & `INF/DOC-001`
+
+> **Estado:** **`CFG-VITE-REV: DONE`** · **`INF/DOC-001: DONE / PASS`** *(decisão humana — registo puramente documental; zero alteração de código ou configuração)*.
+> **Nota de escopo:** `§1–§19` preservadas integralmente; zero alteração em `vite.config.ts`, `src/`, `tests/`, `firestore.rules`, `supabase/` ou `.github/`; `Implementação funcional: LOCKED`, `GOVERNANCE-L4: PARTIAL` e `L5: BLOQUEADO` mantidos.
+
+### 20.1 Decisão Registada (`2026-12-31`)
+
+- **`CFG-VITE-REV` (`DEC-010`):** **manter** `host: '0.0.0.0'`, `port: 3000` e `allowedHosts: true` no bloco `server` de `vite.config.ts`.
+- **Justificação:** configuração necessária ao preview do ambiente AI Studio; aplica-se apenas ao servidor de desenvolvimento e não afeta o artefacto de produção (`dist/`).
+- **Consolidação de `INF/DOC-001`:** com `INF-CI-LOCK` (`DONE (CI)`), `INF-CI-PIN` (`DONE (CI)`), `ARQ-002-F10` / `ARQ-001` (`DONE (LOCAL) · LOCKFILE REMOTO`) e agora `CFG-VITE-REV` (`DONE`), todos os pendentes de `DEC-010` estão resolvidos e **`INF/DOC-001`** transiciona de `HOLD` para **`DONE / PASS`**.
+- **Limite local mantido:** `.git` permanece `AUSENTE` neste contentor (`ENV-GIT-CHECK` / whitelist Git não executados localmente); `npm run check:governance` valida os invariantes estruturais de `doc/`, `TREE.md` e `.gitignore`.
+- **Gates atuais após `§20`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+
+
