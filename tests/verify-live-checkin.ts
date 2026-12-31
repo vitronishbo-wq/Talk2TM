@@ -1,47 +1,42 @@
 /**
  * Talk2TM — Verificação E2E / Integração em Runtime de `activity-checkin` (SEC-001-F07)
  *
- * Valida ponta-a-ponta o endpoint real da Supabase Edge Function `activity-checkin`
- * em conjunto com Firebase Auth (ID Token RS256), Firestore publicado e rate limit
- * persistente em Postgres (`public.activity_checkin_attempts`):
+ * Autenticação: exclusivamente via Custom Tokens RS256 (especificação Firebase Admin
+ * `createCustomToken`) + Client SDK `signInWithCustomToken`, sem fallback
+ * `signInWithEmailAndPassword` e sem adicionar `firebase-admin` ao `package.json`
+ * (usa Node 22 `crypto` nativo + Google OAuth2/Identity Toolkit/Firestore REST APIs,
+ * seguindo o mesmo padrão de `scripts/reset-accounts.mjs`).
  *
- * 1. Rejeição 401 sem token e com token inválido.
- * 2. Rejeição 400 para códigos inválidos/curtos em `probeActivityId` único (`crypto.randomUUID()`).
- * 3. Ativação e persistência do rate limit / cooldown (HTTP 429 + `Retry-After`)
- *    na 5.ª tentativa consecutiva e bloqueio na 6.ª tentativa antes de ler o Firestore.
- * 4. Bloqueio direto de escrita do cliente em `checkIn.verifiedBy` (`permission-denied`).
- * 5. Rejeição 403 (`CHECKIN_INVALID_CODE`) para código errado de tamanho válido
- *    contra atividade real confirmada dentro da janela `[scheduledAt - 15m, expiresAt]`.
- * 6. Sucesso 200 com token Firebase válido + código correto, confirmando via
- *    `getDocFromServer` que `FIREBASE_SERVICE_ACCOUNT_JSON` gravou `uidB` em
- *    `checkIn.verifiedBy` no Firestore sem alterar `checkIn.codeHash`.
- * 7. Idempotência (2.ª chamada válida retorna 200 com `alreadyVerified: true`).
- * 8. Limpeza rigorosa em `finally` (nunca engole erros):
- *    - Tenta cancelar a atividade via cliente (Conta A).
- *    - Se falhar/recusar (ou se `FIREBASE_SERVICE_ACCOUNT_JSON` estiver presente),
- *      aplica fallback físico `DELETE` via service account.
- *    - Limpa as linhas de sonda em `public.activity_checkin_attempts` via
+ * Validações executadas em runtime contra o endpoint real `activity-checkin`:
+ * 1. Fail-fast explícito para secrets (`FIREBASE_SERVICE_ACCOUNT_JSON` ou
+ *    `FIREBASE_SERVICE_ACCOUNT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`) e
+ *    validação estrita `serviceAccount.project_id === clientConfig.projectId`.
+ * 2. Rejeição 401 sem token e com token inválido.
+ * 3. Rejeição 400 (`1..4`) e cooldown persistente 429 + `Retry-After` (`5..6`) em
+ *    `probeActivityId` único (`crypto.randomUUID()`).
+ * 4. Contas Firebase descartáveis A/B com `users/{uid}` e `userProfiles/{talk2tmId}`
+ *    semeados via credencial admin (cumprindo `isCallerActive()` em `firestore.rules`).
+ * 5. Bloqueio direto de escrita do cliente em `checkIn.verifiedBy` (`permission-denied`).
+ * 6. Rejeição 403 (`CHECKIN_INVALID_CODE`) para código errado de tamanho válido.
+ * 7. Aprovação 200 com código correto + confirmação via `getDocFromServer` em
+ *    `checkIn.verifiedBy` (`codeHash` intacto) + idempotência (`alreadyVerified: true`).
+ * 8. Limpeza rigorosa em `finally` (nunca mascara ausência de limpeza admin):
+ *    - Cancela a atividade via cliente (Conta A).
+ *    - Remove fisicamente todos os docs Firestore criados (`activities/*`, `users/*`,
+ *      `userProfiles/*`) via Service Account REST API.
+ *    - Remove as contas Firebase descartáveis via `accounts:batchDelete`.
+ *    - Limpa todas as linhas de sonda em `public.activity_checkin_attempts` via
  *      `SUPABASE_SERVICE_ROLE_KEY`.
- *    - Se qualquer passo de limpeza falhar ou ficar pendente, lista explicitamente
- *      todos os recursos não limpos e sai com código de erro (`1`).
+ *    - Lista explicitamente qualquer recurso pendente/erro e sai com código `1`.
  *
- * Variáveis obrigatórias:
- * - LIVE_CHECKIN_EMAIL_A, LIVE_CHECKIN_PASS_A (criador)
- * - LIVE_CHECKIN_EMAIL_B, LIVE_CHECKIN_PASS_B (participante que faz check-in)
- * - SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (para limpeza garantida de rate limit)
- *
- * Variáveis recomendadas / fallback:
- * - FIREBASE_SERVICE_ACCOUNT_JSON (fallback físico DELETE no Firestore)
- * - LIVE_CHECKIN_ENDPOINT (padrão: DEFAULT_ACTIVITY_CHECKIN_ENDPOINT)
- *
- * Segurança de logs: nunca regista senhas, tokens JWT, chaves, segredos ou códigos em claro.
+ * Nunca regista chaves, tokens JWT, segredos ou códigos de check-in em claro.
  */
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { getAuth, signInWithCustomToken, signOut } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -54,7 +49,16 @@ import {
 const DEFAULT_ENDPOINT =
   'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/activity-checkin';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
+const CUSTOM_TOKEN_AUDIENCE =
+  'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit';
+const ADMIN_SCOPES =
+  'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore';
+
+interface ServiceAccountConfig {
+  projectId: string;
+  clientEmail: string;
+  privateKeyPem: string;
+}
 
 interface AuditEntry {
   timestamp: string;
@@ -89,17 +93,62 @@ function logAudit(entry: Omit<AuditEntry, 'timestamp'>): void {
   console.log(`[AUDIT] ${JSON.stringify(payload)}`);
 }
 
-function getFirebaseConfig() {
+function getFirebaseConfig(): { projectId: string; [key: string]: unknown } {
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+  const projectId = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
+  if (!projectId) {
+    throw new Error('firebase-applet-config.json não define projectId.');
+  }
+  return { ...parsed, projectId };
 }
 
 function getRequiredEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new Error(`Variável de ambiente obrigatória ausente: ${name}`);
+    throw new Error(`Secret/variável obrigatória ausente: ${name}`);
   }
   return value;
+}
+
+function resolveServiceAccountRaw(): string {
+  const primary = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || '';
+  if (primary) return primary;
+  const fallback = process.env.FIREBASE_SERVICE_ACCOUNT?.trim() || '';
+  if (fallback) return fallback;
+  throw new Error(
+    'Secret obrigatório ausente: FIREBASE_SERVICE_ACCOUNT_JSON (ou FIREBASE_SERVICE_ACCOUNT).'
+  );
+}
+
+function loadAndValidateServiceAccount(
+  rawJson: string,
+  expectedClientProjectId: string
+): ServiceAccountConfig {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  } catch {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON inválido (JSON malformado).');
+  }
+
+  const projectId = typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '';
+  const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
+  const privateKeyRaw = typeof parsed.private_key === 'string' ? parsed.private_key : '';
+  const privateKeyPem = privateKeyRaw.replace(/\\n/g, '\n').trim();
+
+  if (!projectId || !clientEmail || !privateKeyPem.includes('BEGIN PRIVATE KEY')) {
+    throw new Error(
+      'Service account inválida: project_id, client_email e private_key PEM são obrigatórios.'
+    );
+  }
+  if (projectId !== expectedClientProjectId) {
+    throw new Error(
+      `Divergência de projeto Firebase: serviceAccount.project_id (${projectId}) !== clientConfig.projectId (${expectedClientProjectId}).`
+    );
+  }
+
+  return { projectId, clientEmail, privateKeyPem };
 }
 
 function resolveEndpoint(): string {
@@ -116,6 +165,158 @@ function resolveEndpoint(): string {
     throw new Error('LIVE_CHECKIN_ENDPOINT deve usar HTTPS (ou localhost/127.0.0.1).');
   }
   return parsed.toString().replace(/\/+$/, '');
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function signRs256Jwt(claims: Record<string, unknown>, privateKeyPem: string): string {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(JSON.stringify(claims));
+  const signingInput = `${header}.${payload}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  return `${signingInput}.${base64UrlEncode(signer.sign(privateKeyPem))}`;
+}
+
+/**
+ * Equivalente nativo a Firebase Admin SDK `getAuth().createCustomToken(uid)`.
+ * Aceito diretamente pelo Client SDK `signInWithCustomToken(auth, token)`.
+ */
+function createCustomToken(sa: ServiceAccountConfig, uid: string): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return signRs256Jwt(
+    {
+      iss: sa.clientEmail,
+      sub: sa.clientEmail,
+      aud: CUSTOM_TOKEN_AUDIENCE,
+      iat: nowSec,
+      exp: nowSec + 3600,
+      uid,
+    },
+    sa.privateKeyPem
+  );
+}
+
+async function getGoogleAdminAccessToken(sa: ServiceAccountConfig): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const assertion = signRs256Jwt(
+    {
+      iss: sa.clientEmail,
+      scope: ADMIN_SCOPES,
+      aud: GOOGLE_TOKEN_URL,
+      iat: nowSec,
+      exp: nowSec + 3600,
+    },
+    sa.privateKeyPem
+  );
+
+  const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }).toString(),
+  });
+  if (!tokenResp.ok) {
+    throw new Error(`Falha ao obter token OAuth2 admin (HTTP ${tokenResp.status}).`);
+  }
+  const tokenData = (await tokenResp.json()) as { access_token?: string };
+  if (!tokenData.access_token) {
+    throw new Error('Resposta OAuth2 admin sem access_token.');
+  }
+  return tokenData.access_token;
+}
+
+function buildFirestoreDocUrl(projectId: string, docPath: string): string {
+  const encodedPath = docPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodedPath}`;
+}
+
+async function upsertFirestoreAdminDoc(
+  projectId: string,
+  accessToken: string,
+  docPath: string,
+  fields: Record<string, unknown>
+): Promise<void> {
+  const resp = await fetch(buildFirestoreDocUrl(projectId, docPath), {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Falha ao semear ${docPath} via admin (HTTP ${resp.status}).`);
+  }
+}
+
+async function deleteFirestoreAdminDoc(
+  projectId: string,
+  accessToken: string,
+  docPath: string
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const resp = await fetch(buildFirestoreDocUrl(projectId, docPath), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (resp.ok || resp.status === 404) {
+    return { ok: true, status: resp.status };
+  }
+  return { ok: false, status: resp.status, error: `DELETE ${docPath} recusado (HTTP ${resp.status})` };
+}
+
+async function deleteDisposableAuthUsers(
+  projectId: string,
+  accessToken: string,
+  uids: string[]
+): Promise<{ ok: boolean; failedUids: string[]; error?: string }> {
+  if (uids.length === 0) return { ok: true, failedUids: [] };
+  const resp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:batchDelete`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ localIds: uids, force: true }),
+    }
+  );
+  if (!resp.ok) {
+    return {
+      ok: false,
+      failedUids: [...uids],
+      error: `accounts:batchDelete falhou (HTTP ${resp.status})`,
+    };
+  }
+  const result = (await resp.json()) as {
+    errors?: Array<{ localId?: string; message?: string }>;
+  };
+  if (Array.isArray(result.errors) && result.errors.length > 0) {
+    const realErrors = result.errors.filter(
+      (e) => !String(e?.message || '').toUpperCase().includes('USER_NOT_FOUND')
+    );
+    if (realErrors.length > 0) {
+      return {
+        ok: false,
+        failedUids: realErrors.map((e) => String(e.localId || 'unknown')),
+        error: `accounts:batchDelete retornou ${realErrors.length} erro(s)`,
+      };
+    }
+  }
+  return { ok: true, failedUids: [] };
 }
 
 function sha256HexUtf8(input: string): string {
@@ -135,6 +336,11 @@ function generateTestCheckInCode(): string {
     out += alphabet[bytes[i] % alphabet.length];
   }
   return out;
+}
+
+function generateProbeTalk2tmId(suffix: string): string {
+  const digits = String(crypto.randomInt(1000, 9999));
+  return `TM-PRB${suffix}-${digits}`;
 }
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -172,80 +378,6 @@ async function postCheckIn(
   return { status: resp.status, headers: resp.headers, json };
 }
 
-function base64UrlEncode(input: Buffer | string): string {
-  return Buffer.from(input)
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-}
-
-async function deleteFirestoreDocWithServiceAccount(
-  projectId: string,
-  activityId: string,
-  rawServiceAccountJson: string
-): Promise<{ ok: boolean; status?: number; error?: string }> {
-  let sa: { client_email?: string; private_key?: string };
-  try {
-    sa = JSON.parse(rawServiceAccountJson) as {
-      client_email?: string;
-      private_key?: string;
-    };
-  } catch {
-    return { ok: false, error: 'FIREBASE_SERVICE_ACCOUNT_JSON inválido (JSON malformado)' };
-  }
-
-  const clientEmail = String(sa.client_email || '').trim();
-  const privateKey = String(sa.private_key || '').replace(/\\n/g, '\n').trim();
-  if (!clientEmail || !privateKey.includes('BEGIN PRIVATE KEY')) {
-    return { ok: false, error: 'FIREBASE_SERVICE_ACCOUNT_JSON sem client_email ou private_key válidos' };
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claim = base64UrlEncode(
-    JSON.stringify({
-      iss: clientEmail,
-      scope: FIRESTORE_SCOPE,
-      aud: GOOGLE_TOKEN_URL,
-      iat: nowSec,
-      exp: nowSec + 300,
-    })
-  );
-  const signingInput = `${header}.${claim}`;
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(signingInput);
-  signer.end();
-  const signature = base64UrlEncode(signer.sign(privateKey));
-  const assertion = `${signingInput}.${signature}`;
-
-  const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }).toString(),
-  });
-  if (!tokenResp.ok) {
-    return { ok: false, status: tokenResp.status, error: `Falha ao obter token OAuth2 (HTTP ${tokenResp.status})` };
-  }
-  const tokenData = (await tokenResp.json()) as { access_token?: string };
-  if (!tokenData.access_token) {
-    return { ok: false, error: 'Resposta OAuth2 sem access_token' };
-  }
-
-  const delUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/activities/${encodeURIComponent(activityId)}`;
-  const delResp = await fetch(delUrl, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${tokenData.access_token}` },
-  });
-  if (delResp.ok || delResp.status === 404) {
-    return { ok: true, status: delResp.status };
-  }
-  return { ok: false, status: delResp.status, error: `DELETE físico recusado (HTTP ${delResp.status})` };
-}
-
 async function resetSupabaseRateLimitRow(
   supabaseUrl: string,
   serviceRoleKey: string,
@@ -276,22 +408,31 @@ async function resetSupabaseRateLimitRow(
 }
 
 async function main(): Promise<void> {
-  const emailA = getRequiredEnv('LIVE_CHECKIN_EMAIL_A');
-  const passA = getRequiredEnv('LIVE_CHECKIN_PASS_A');
-  const emailB = getRequiredEnv('LIVE_CHECKIN_EMAIL_B');
-  const passB = getRequiredEnv('LIVE_CHECKIN_PASS_B');
-  if (emailA.toLowerCase() === emailB.toLowerCase()) {
-    throw new Error('LIVE_CHECKIN_EMAIL_A e LIVE_CHECKIN_EMAIL_B devem ser duas contas distintas.');
+  // 1. Fail-fast de todos os secrets obrigatórios (zero valores impressos).
+  const supabaseUrl = getRequiredEnv('SUPABASE_URL');
+  const serviceRoleKey = getRequiredEnv('SUPABASE_SERVICE_ROLE_KEY');
+  const saRaw = resolveServiceAccountRaw();
+  const parsedSupabaseUrl = new URL(supabaseUrl);
+  if (parsedSupabaseUrl.protocol !== 'https:' && parsedSupabaseUrl.hostname !== 'localhost') {
+    throw new Error('SUPABASE_URL deve usar HTTPS.');
   }
 
   const endpoint = resolveEndpoint();
   const cfg = getFirebaseConfig();
-  const projectId = String(cfg.projectId || 'gen-lang-client-0618196986');
+  const sa = loadAndValidateServiceAccount(saRaw, cfg.projectId);
+  const adminAccessToken = await getGoogleAdminAccessToken(sa);
+
   const app = getApps().length ? getApps()[0] : initializeApp(cfg);
   const auth = getAuth(app);
   const db = getFirestore(app);
 
-  // IDs únicos por execução via crypto.randomUUID() para evitar qualquer colisão de rate limit ou doc.
+  // IDs únicos por execução via crypto.randomUUID() para evitar qualquer colisão.
+  const runTokenA = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+  const runTokenB = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+  const uidA = `probe_ck_a_${runTokenA}`;
+  const uidB = `probe_ck_b_${runTokenB}`;
+  const talk2tmIdA = generateProbeTalk2tmId('A');
+  const talk2tmIdB = generateProbeTalk2tmId('B');
   const activityId = `act_live_ck_${crypto.randomUUID()}`;
   const probeActivityId = `act_live_rl_${crypto.randomUUID()}`;
   const validCode = generateTestCheckInCode();
@@ -300,11 +441,10 @@ async function main(): Promise<void> {
     `talk2tm:activity-invalidated:v1:${activityId}:${crypto.randomUUID()}`
   );
 
-  let uidA = '';
-  let uidB = '';
+  const createdFirestoreDocs: string[] = [];
+  const createdAuthUids: string[] = [];
   let activityCreated = false;
   let activityCancelled = false;
-  let activityHardDeleted = false;
   let probeRateLimitTouched = false;
   let activityRateLimitTouched = false;
   let checkInSucceeded = false;
@@ -317,11 +457,13 @@ async function main(): Promise<void> {
     event: 'run_start',
     activityId,
     probeActivityId,
-    detail: `endpoint=${endpoint} projectId=${projectId}`,
+    uidA,
+    uidB,
+    detail: `project_match=true auth_mode=custom_token endpoint=${endpoint}`,
   });
 
   try {
-    // 1. Sem token -> 401
+    // 2. Sem token -> 401
     const noTokenRes = await postCheckIn(endpoint, { activityId: probeActivityId, code: 'BAD' });
     logAudit({
       event: 'no_token_probe',
@@ -334,7 +476,7 @@ async function main(): Promise<void> {
       `Esperava 401 AUTH_REQUIRED sem token, recebeu ${noTokenRes.status} (${String(noTokenRes.json.code || '')})`
     );
 
-    // 2. Token inválido -> 401
+    // 3. Token inválido -> 401
     const badTokenRes = await postCheckIn(
       endpoint,
       { activityId: probeActivityId, code: 'BAD' },
@@ -351,16 +493,50 @@ async function main(): Promise<void> {
       `Esperava 401 AUTH_REQUIRED com token inválido, recebeu ${badTokenRes.status} (${String(badTokenRes.json.code || '')})`
     );
 
-    // 3. Autentica Conta A e Conta B (distintas e não-anónimas)
-    const credA = await signInWithEmailAndPassword(auth, emailA, passA);
-    assert(!credA.user.isAnonymous, 'Conta A não pode ser anónima.');
-    uidA = credA.user.uid;
+    // 4. Semeia perfis mínimos ativos para que isCallerActive() passe nas regras do Firestore
+    const seedIso = new Date().toISOString();
+    createdFirestoreDocs.push(
+      `users/${uidA}`,
+      `userProfiles/${talk2tmIdA}`,
+      `users/${uidB}`,
+      `userProfiles/${talk2tmIdB}`
+    );
+    await upsertFirestoreAdminDoc(cfg.projectId, adminAccessToken, `users/${uidA}`, {
+      uid: { stringValue: uidA },
+      talk2tmId: { stringValue: talk2tmIdA },
+      accountStatus: { stringValue: 'active' },
+      createdAt: { stringValue: seedIso },
+    });
+    await upsertFirestoreAdminDoc(cfg.projectId, adminAccessToken, `userProfiles/${talk2tmIdA}`, {
+      talk2tmId: { stringValue: talk2tmIdA },
+      uid: { stringValue: uidA },
+      displayName: { stringValue: 'Probe A' },
+      active: { booleanValue: true },
+      createdAt: { stringValue: seedIso },
+    });
+    await upsertFirestoreAdminDoc(cfg.projectId, adminAccessToken, `users/${uidB}`, {
+      uid: { stringValue: uidB },
+      talk2tmId: { stringValue: talk2tmIdB },
+      accountStatus: { stringValue: 'active' },
+      createdAt: { stringValue: seedIso },
+    });
+    await upsertFirestoreAdminDoc(cfg.projectId, adminAccessToken, `userProfiles/${talk2tmIdB}`, {
+      talk2tmId: { stringValue: talk2tmIdB },
+      uid: { stringValue: uidB },
+      displayName: { stringValue: 'Probe B' },
+      active: { booleanValue: true },
+      createdAt: { stringValue: seedIso },
+    });
+
+    // 5. Autentica contas descartáveis exclusivamente via createCustomToken + signInWithCustomToken
+    createdAuthUids.push(uidA);
+    const credA = await signInWithCustomToken(auth, createCustomToken(sa, uidA));
+    assert(!credA.user.isAnonymous && credA.user.uid === uidA, 'Custom token Conta A inválido.');
     await signOut(auth);
 
-    const credB = await signInWithEmailAndPassword(auth, emailB, passB);
-    assert(!credB.user.isAnonymous, 'Conta B não pode ser anónima.');
-    uidB = credB.user.uid;
-    assert(uidA !== uidB, 'Conta A e Conta B devem ter UIDs distintos.');
+    createdAuthUids.push(uidB);
+    const credB = await signInWithCustomToken(auth, createCustomToken(sa, uidB));
+    assert(!credB.user.isAnonymous && credB.user.uid === uidB, 'Custom token Conta B inválido.');
     const idTokenB = await credB.user.getIdToken(true);
 
     logAudit({
@@ -371,7 +547,7 @@ async function main(): Promise<void> {
       probeActivityId,
     });
 
-    // 4. Rate limit persistente em probeActivityId único (sem poluir a atividade real)
+    // 6. Rate limit persistente em probeActivityId único
     probeRateLimitTouched = true;
     for (let attempt = 1; attempt <= 4; attempt++) {
       const rlRes = await postCheckIn(
@@ -433,16 +609,17 @@ async function main(): Promise<void> {
       `Tentativa 6 (durante cooldown): esperava 429 CHECKIN_COOLDOWN, recebeu ${rlBlockedRes.status} (${String(rlBlockedRes.json.code || '')})`
     );
 
-    // 5. Cria atividade temporária como Conta A (scheduledAt = agora + 10 min)
+    // 7. Cria atividade temporária como Conta A (scheduledAt = agora + 10 min)
     await signOut(auth);
-    await signInWithEmailAndPassword(auth, emailA, passA);
+    await signInWithCustomToken(auth, createCustomToken(sa, uidA));
     const nowMs = Date.now();
+    createdFirestoreDocs.push(`activities/${activityId}`);
     await setDoc(doc(db, 'activities', activityId), {
       activityId,
       creatorId: uidA,
       participantIds: [uidA, uidB],
       type: 'coffee',
-      description: 'SEC-001-F07 live verification probe (auto-cancelled)',
+      description: 'SEC-001-F07 live verification probe (auto-deleted)',
       location: { city: 'ProbeCity', publicSpot: 'Public Spot' },
       scheduledAt: Timestamp.fromMillis(nowMs + 10 * 60_000),
       expiresAt: Timestamp.fromMillis(nowMs + 24 * 3600_000),
@@ -455,9 +632,9 @@ async function main(): Promise<void> {
     activityCreated = true;
     logAudit({ event: 'activity_created', activityId, uidA, uidB });
 
-    // 6. Conta B confirma a atividade
+    // 8. Conta B confirma a atividade
     await signOut(auth);
-    const credB2 = await signInWithEmailAndPassword(auth, emailB, passB);
+    const credB2 = await signInWithCustomToken(auth, createCustomToken(sa, uidB));
     const freshTokenB = await credB2.user.getIdToken(true);
     await updateDoc(doc(db, 'activities', activityId), {
       confirmations: { [uidA]: 'accepted', [uidB]: 'accepted' },
@@ -466,7 +643,7 @@ async function main(): Promise<void> {
     });
     logAudit({ event: 'activity_confirmed', activityId, uidB });
 
-    // 7. Confirma que escrita direta do cliente em checkIn.verifiedBy falha em produção
+    // 9. Confirma que escrita direta do cliente em checkIn.verifiedBy falha em produção
     let directWriteBlocked = false;
     try {
       await updateDoc(doc(db, 'activities', activityId), {
@@ -494,7 +671,7 @@ async function main(): Promise<void> {
     });
     assert(directWriteBlocked, 'Escrita direta de checkIn.verifiedBy pelo cliente deveria ter sido bloqueada.');
 
-    // 8. Código errado de tamanho válido -> 403 CHECKIN_INVALID_CODE
+    // 10. Código errado de tamanho válido -> 403 CHECKIN_INVALID_CODE
     activityRateLimitTouched = true;
     const wrongCodeRes = await postCheckIn(
       endpoint,
@@ -513,7 +690,7 @@ async function main(): Promise<void> {
       `Esperava 403 CHECKIN_INVALID_CODE para código errado, recebeu ${wrongCodeRes.status} (${String(wrongCodeRes.json.code || '')})`
     );
 
-    // 9. Código correto -> 200 e escrita efetiva em Firestore via FIREBASE_SERVICE_ACCOUNT_JSON
+    // 11. Código correto -> 200 e escrita efetiva no Firestore via FIREBASE_SERVICE_ACCOUNT_JSON
     const okRes = await postCheckIn(
       endpoint,
       { activityId, code: validCode },
@@ -537,7 +714,7 @@ async function main(): Promise<void> {
     );
     checkInSucceeded = true;
 
-    // 10. Lê diretamente do servidor Firestore para provar escrita privilegiada + hash intacto
+    // 12. Confirmação direta no servidor Firestore (verifiedBy contém uidB e codeHash intacto)
     const serverSnap = await getDocFromServer(doc(db, 'activities', activityId));
     assert(serverSnap.exists(), 'Atividade temporária deve existir no servidor Firestore.');
     const serverData = serverSnap.data() as {
@@ -558,7 +735,7 @@ async function main(): Promise<void> {
       detail: 'verifiedBy_contains_uidB=true codeHash_intact=true',
     });
 
-    // 11. Idempotência: repetir o mesmo pedido válido retorna 200 com alreadyVerified: true
+    // 13. Idempotência: 2.ª chamada válida retorna 200 com alreadyVerified: true
     const idemRes = await postCheckIn(
       endpoint,
       { activityId, code: validCode },
@@ -583,11 +760,11 @@ async function main(): Promise<void> {
     testErrors.push(message);
     logAudit({ event: 'test_failure', activityId, probeActivityId, uidA, uidB, error: message });
   } finally {
-    // a) Sempre tenta cancelar a atividade temporária via cliente (Conta A).
+    // a) Sempre tenta cancelar a atividade temporária via cliente (Conta A) usando custom token.
     if (activityCreated) {
       try {
         await signOut(auth);
-        await signInWithEmailAndPassword(auth, emailA, passA);
+        await signInWithCustomToken(auth, createCustomToken(sa, uidA));
         await updateDoc(doc(db, 'activities', activityId), {
           status: 'cancelled',
           checkIn: { codeHash: cancelledHash, verifiedBy: [] },
@@ -603,106 +780,86 @@ async function main(): Promise<void> {
       }
     }
 
-    // b) Fallback físico via FIREBASE_SERVICE_ACCOUNT_JSON:
-    //    - Obrigatório se o cancelamento via cliente falhou.
-    //    - Executado também sempre que a variável estiver definida para não deixar doc residual.
-    const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || '';
-    if (activityCreated && (!activityCancelled || saJson)) {
-      if (!saJson) {
-        uncleanedResources.push(
-          `firestore:activities/${activityId} (cancelamento via cliente falhou e FIREBASE_SERVICE_ACCOUNT_JSON ausente)`
+    // b) Remove fisicamente TODOS os docs Firestore criados (activities/*, users/*, userProfiles/*).
+    for (const docPath of [...createdFirestoreDocs].reverse()) {
+      try {
+        const delResult = await deleteFirestoreAdminDoc(cfg.projectId, adminAccessToken, docPath);
+        if (delResult.ok) {
+          logAudit({
+            event: 'cleanup_firestore_doc_deleted',
+            status: delResult.status,
+            detail: docPath,
+          });
+        } else {
+          const msg = delResult.error || `falha ao remover ${docPath}`;
+          cleanupErrors.push(`delete_firestore(${docPath}): ${msg}`);
+          uncleanedResources.push(`firestore:${docPath} (${msg})`);
+          logAudit({ event: 'cleanup_firestore_doc_failed', status: delResult.status, detail: docPath, error: msg });
+        }
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err);
+        cleanupErrors.push(`delete_firestore(${docPath}): ${msg}`);
+        uncleanedResources.push(`firestore:${docPath} (${msg})`);
+        logAudit({ event: 'cleanup_firestore_doc_failed', detail: docPath, error: msg });
+      }
+    }
+
+    // c) Remove contas Firebase Auth descartáveis via Identity Toolkit accounts:batchDelete.
+    if (createdAuthUids.length > 0) {
+      try {
+        const authClean = await deleteDisposableAuthUsers(
+          cfg.projectId,
+          adminAccessToken,
+          createdAuthUids
         );
-      } else {
-        try {
-          const delResult = await deleteFirestoreDocWithServiceAccount(projectId, activityId, saJson);
-          if (delResult.ok) {
-            activityHardDeleted = true;
-            logAudit({
-              event: 'cleanup_firestore_hard_delete_ok',
-              status: delResult.status,
-              activityId,
-            });
-          } else {
-            const msg = delResult.error || 'falha desconhecida no DELETE físico';
-            cleanupErrors.push(`delete_fisico(${activityId}): ${msg}`);
-            uncleanedResources.push(`firestore:activities/${activityId} (${msg})`);
-            logAudit({
-              event: 'cleanup_firestore_hard_delete_failed',
-              status: delResult.status,
-              activityId,
-              error: msg,
-            });
+        if (authClean.ok) {
+          logAudit({
+            event: 'cleanup_auth_users_deleted',
+            detail: `uids=${createdAuthUids.join(',')}`,
+          });
+        } else {
+          const msg = authClean.error || 'falha em accounts:batchDelete';
+          cleanupErrors.push(`delete_auth_users: ${msg}`);
+          for (const failedUid of authClean.failedUids) {
+            uncleanedResources.push(`firebase_auth:${failedUid} (${msg})`);
           }
-        } catch (err) {
-          const msg = sanitizeErrorMessage(err);
-          cleanupErrors.push(`delete_fisico(${activityId}): ${msg}`);
-          uncleanedResources.push(`firestore:activities/${activityId} (${msg})`);
-          logAudit({ event: 'cleanup_firestore_hard_delete_failed', activityId, error: msg });
+          logAudit({ event: 'cleanup_auth_users_failed', error: msg });
         }
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err);
+        cleanupErrors.push(`delete_auth_users: ${msg}`);
+        for (const u of createdAuthUids) {
+          uncleanedResources.push(`firebase_auth:${u} (${msg})`);
+        }
+        logAudit({ event: 'cleanup_auth_users_failed', error: msg });
       }
-    } else if (activityCreated && activityCancelled && !activityHardDeleted) {
-      logAudit({
-        event: 'cleanup_firestore_cancelled_only',
-        activityId,
-        detail: 'allow delete: if false para clientes; doc ficou cancelado/inativo',
-      });
     }
 
-    // c) Limpeza obrigatória das linhas de sonda em public.activity_checkin_attempts
-    const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+    // d) Limpa linhas temporárias em public.activity_checkin_attempts.
     const rowsToClean: string[] = [];
-    if (probeRateLimitTouched && uidB) rowsToClean.push(probeActivityId);
-    if (activityRateLimitTouched && uidB && (!checkInSucceeded || (supabaseUrl && serviceRoleKey))) {
-      rowsToClean.push(activityId);
-    }
+    if (probeRateLimitTouched) rowsToClean.push(probeActivityId);
+    if (activityRateLimitTouched || checkInSucceeded) rowsToClean.push(activityId);
 
-    if (rowsToClean.length > 0) {
-      if (!supabaseUrl || !serviceRoleKey) {
-        for (const id of rowsToClean) {
-          const resource = `supabase:public.activity_checkin_attempts(${uidB}, ${id}) (SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY ausente)`;
-          uncleanedResources.push(resource);
-          cleanupErrors.push(`limpeza_rate_limit(${id}): credenciais Supabase ausentes`);
+    for (const id of rowsToClean) {
+      try {
+        const rlClean = await resetSupabaseRateLimitRow(supabaseUrl, serviceRoleKey, uidB, id);
+        if (rlClean.ok) {
+          logAudit({ event: 'cleanup_ratelimit_ok', status: rlClean.status, activityId: id, uidB });
+        } else {
+          const msg = rlClean.error || 'falha ao limpar rate limit';
+          cleanupErrors.push(`limpeza_rate_limit(${id}): ${msg}`);
+          uncleanedResources.push(`supabase:public.activity_checkin_attempts(${uidB}, ${id}) (${msg})`);
+          logAudit({ event: 'cleanup_ratelimit_failed', status: rlClean.status, activityId: id, uidB, error: msg });
         }
-        logAudit({
-          event: 'cleanup_ratelimit_skipped_missing_env',
-          uidB,
-          detail: `pendentes=${rowsToClean.join(',')}`,
-        });
-      } else {
-        for (const id of rowsToClean) {
-          try {
-            const rlClean = await resetSupabaseRateLimitRow(supabaseUrl, serviceRoleKey, uidB, id);
-            if (rlClean.ok) {
-              logAudit({
-                event: 'cleanup_ratelimit_ok',
-                status: rlClean.status,
-                activityId: id,
-                uidB,
-              });
-            } else {
-              const msg = rlClean.error || 'falha desconhecida ao limpar rate limit';
-              cleanupErrors.push(`limpeza_rate_limit(${id}): ${msg}`);
-              uncleanedResources.push(`supabase:public.activity_checkin_attempts(${uidB}, ${id}) (${msg})`);
-              logAudit({
-                event: 'cleanup_ratelimit_failed',
-                status: rlClean.status,
-                activityId: id,
-                uidB,
-                error: msg,
-              });
-            }
-          } catch (err) {
-            const msg = sanitizeErrorMessage(err);
-            cleanupErrors.push(`limpeza_rate_limit(${id}): ${msg}`);
-            uncleanedResources.push(`supabase:public.activity_checkin_attempts(${uidB}, ${id}) (${msg})`);
-            logAudit({ event: 'cleanup_ratelimit_failed', activityId: id, uidB, error: msg });
-          }
-        }
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err);
+        cleanupErrors.push(`limpeza_rate_limit(${id}): ${msg}`);
+        uncleanedResources.push(`supabase:public.activity_checkin_attempts(${uidB}, ${id}) (${msg})`);
+        logAudit({ event: 'cleanup_ratelimit_failed', activityId: id, uidB, error: msg });
       }
     }
 
-    // d) Sign out explícito (sem engolir erro)
+    // e) Sign out explícito.
     try {
       await signOut(auth);
     } catch (err) {
@@ -729,7 +886,7 @@ async function main(): Promise<void> {
       probeActivityId,
       uidA,
       uidB,
-      detail: `testErrors=${testErrors.length} cleanupErrors=${cleanupErrors.length} uncleanedResources=${uncleanedResources.length}`,
+      detail: `activityCancelled=${activityCancelled} testErrors=${testErrors.length} cleanupErrors=${cleanupErrors.length} uncleanedResources=${uncleanedResources.length}`,
     });
     process.exit(1);
   }
@@ -740,9 +897,9 @@ async function main(): Promise<void> {
     probeActivityId,
     uidA,
     uidB,
-    detail: `activityCancelled=${activityCancelled} activityHardDeleted=${activityHardDeleted}`,
+    detail: `activityCancelled=${activityCancelled} firestoreDocsCleaned=${createdFirestoreDocs.length} authUsersCleaned=${createdAuthUids.length}`,
   });
-  console.log('\n\x1b[32m✔ Verificação E2E/integração live de SEC-001-F07 concluída e limpa com 100% de aprovação.\x1b[0m');
+  console.log('\n\x1b[32m✔ Verificação E2E/integração live de SEC-001-F07 concluída e 100% limpa.\x1b[0m');
   process.exit(0);
 }
 

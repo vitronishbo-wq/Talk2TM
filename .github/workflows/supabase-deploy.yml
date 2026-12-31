@@ -9,22 +9,11 @@ on:
       - '.github/workflows/supabase-deploy.yml'
   workflow_dispatch:
     inputs:
-      email_a:
-        description: 'Email da Conta A de teste (opcional — preencha os 4 campos para correr verify-live-checkin)'
+      run_live_checkin:
+        description: 'Executar verify_live_checkin após o deploy (usa tokens customizados admin + contas descartáveis)'
         required: false
-        type: string
-      pass_a:
-        description: 'Password da Conta A de teste (use conta descartável de teste)'
-        required: false
-        type: string
-      email_b:
-        description: 'Email da Conta B de teste (distinta da Conta A)'
-        required: false
-        type: string
-      pass_b:
-        description: 'Password da Conta B de teste (use conta descartável de teste)'
-        required: false
-        type: string
+        type: boolean
+        default: false
 
 concurrency:
   group: supabase-production-deploy
@@ -112,60 +101,43 @@ jobs:
     name: Verify Live Check-in (SEC-001-F07)
     runs-on: ubuntu-latest
     needs: deploy_supabase
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_checkin == true && github.repository != '' }}
     permissions:
       contents: read
 
     steps:
-      - name: Validate Optional Inputs & Mask Passwords
-        id: gate
+      - name: Fail-Fast Secret Presence Check (no values printed)
         env:
-          LIVE_CHECKIN_EMAIL_A: ${{ inputs.email_a }}
-          LIVE_CHECKIN_PASS_A: ${{ inputs.pass_a }}
-          LIVE_CHECKIN_EMAIL_B: ${{ inputs.email_b }}
-          LIVE_CHECKIN_PASS_B: ${{ inputs.pass_b }}
+          CHECK_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          CHECK_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CHECK_FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON || secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
-          if [ -z "$LIVE_CHECKIN_EMAIL_A" ] && [ -z "$LIVE_CHECKIN_PASS_A" ] && [ -z "$LIVE_CHECKIN_EMAIL_B" ] && [ -z "$LIVE_CHECKIN_PASS_B" ]; then
-            echo "::notice::Inputs de teste live não preenchidos — pulando verify_live_checkin."
-            echo "run_check=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ -z "$LIVE_CHECKIN_EMAIL_A" ] || [ -z "$LIVE_CHECKIN_PASS_A" ] || [ -z "$LIVE_CHECKIN_EMAIL_B" ] || [ -z "$LIVE_CHECKIN_PASS_B" ]; then
-            echo "::error::Preencha todos os 4 inputs (email_a, pass_a, email_b, pass_b) ou deixe todos vazios para pular verify_live_checkin."
+          MISSING=""
+          [ -z "$CHECK_SUPABASE_URL" ] && MISSING="${MISSING} SUPABASE_URL"
+          [ -z "$CHECK_SUPABASE_SERVICE_ROLE_KEY" ] && MISSING="${MISSING} SUPABASE_SERVICE_ROLE_KEY"
+          [ -z "$CHECK_FIREBASE_SA_JSON" ] && MISSING="${MISSING} FIREBASE_SERVICE_ACCOUNT_JSON(ou FIREBASE_SERVICE_ACCOUNT)"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Secrets obrigatórios em falta (repository-level, sem environment:):${MISSING}. Configure em Settings > Secrets and variables > Actions."
             exit 1
           fi
-
-          echo "::add-mask::$LIVE_CHECKIN_PASS_A"
-          echo "::add-mask::$LIVE_CHECKIN_PASS_B"
-          echo "run_check=true" >> "$GITHUB_OUTPUT"
+          echo "Todos os secrets obrigatórios estão presentes (valores omitidos)."
 
       - name: Checkout Code
-        if: steps.gate.outputs.run_check == 'true'
         uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        if: steps.gate.outputs.run_check == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: Install Dependencies
-        if: steps.gate.outputs.run_check == 'true'
         run: npm ci
 
       - name: Run Live Check-in Verification (tests/verify-live-checkin.ts)
-        if: steps.gate.outputs.run_check == 'true'
         env:
-          LIVE_CHECKIN_EMAIL_A: ${{ inputs.email_a }}
-          LIVE_CHECKIN_PASS_A: ${{ inputs.pass_a }}
-          LIVE_CHECKIN_EMAIL_B: ${{ inputs.email_b }}
-          LIVE_CHECKIN_PASS_B: ${{ inputs.pass_b }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          echo "::add-mask::$LIVE_CHECKIN_PASS_A"
-          echo "::add-mask::$LIVE_CHECKIN_PASS_B"
-          npx tsx tests/verify-live-checkin.ts
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON || secrets.FIREBASE_SERVICE_ACCOUNT }}
+          LIVE_CHECKIN_ENDPOINT: ${{ secrets.VITE_ACTIVITY_CHECKIN_ENDPOINT }}
+        run: npx tsx tests/verify-live-checkin.ts
