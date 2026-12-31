@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import * as ts from 'typescript';
 import { runMediaEnginePhase1Tests } from './media-engine.test';
 import {
   CONFIG,
@@ -5516,8 +5517,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         supaDeployWorkflow.includes('--yes') &&
         supaDeployWorkflow.includes('SUPABASE_ACCESS_TOKEN') &&
         supaDeployWorkflow.includes('SUPABASE_PROJECT_REF') &&
-        supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD'),
-      'Workflow supabase-deploy.yml deve implantar dating-photo com --no-verify-jwt, --use-api, --yes e suportar migração SQL opcional'
+        !supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD') &&
+        !supaDeployWorkflow.includes('supabase db push') &&
+        supaDeployWorkflow.includes('target_function:') &&
+        supaDeployWorkflow.includes("default: 'none'") &&
+        supaDeployWorkflow.includes('action:') &&
+        supaDeployWorkflow.includes('verify_live_checkin:'),
+      'Workflow supabase-deploy.yml deve implantar dating-photo via target_function (default none) com --no-verify-jwt, --use-api, --yes, sem SUPABASE_DB_PASSWORD/db push automático e com action/verify_live_checkin isolado'
     );
     const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
     assert(
@@ -9369,6 +9375,239 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         fnSrc.includes('isAllowedOrigin(origin)') &&
         !fnSrc.includes("'Access-Control-Allow-Origin': '*'"),
       'activity-checkin deve validar JWT RS256 não-anónimo, rate limit persistente, hash v1 constante, PATCH com updateTime e CORS estrito'
+    );
+    assert(
+      !/\.rpc\([\s\S]*?\)\s*\.catch\(/.test(fnSrc),
+      'activity-checkin não deve encadear .catch() diretamente em supabaseAdmin.rpc() (PostgrestFilterBuilder não implementa .catch)'
+    );
+    assert(
+      fnSrc.includes('Deno.serve(') &&
+        fnSrc.includes('requestId: crypto.randomUUID()') &&
+        fnSrc.includes('phase: ctx.phase') &&
+        fnSrc.includes('extractSafeErrorCode(err)') &&
+        fnSrc.includes('extractSafeErrorName(err)') &&
+        fnSrc.includes('ALLOWED_ERROR_NAMES') &&
+        !fnSrc.includes('sensitiveValues') &&
+        !fnSrc.includes('secret.length >= 4') &&
+        !fnSrc.includes('sanitizeLogMessage') &&
+        !fnSrc.includes('stack:') &&
+        !fnSrc.includes('message:') &&
+        !fnSrc.includes('.run.app') &&
+        fnSrc.includes("'Content-Type': 'application/json; charset=utf-8'") &&
+        fnSrc.includes('INTERNAL_ERROR') &&
+        fnSrc.includes("jsonResponse(500, { ok: false, code: 'INTERNAL_ERROR' }, origin)"),
+      'activity-checkin deve manter log exterior restrito a { requestId, phase, code, name } (sem message/stack/sensitiveValues), CORS sem *.run.app e resposta JSON 500 INTERNAL_ERROR'
+    );
+
+    // 1. Simulação comportamental de extractSafeErrorName, extractSafeErrorCode e resetAttempts()
+    const helpersStart = fnSrc.indexOf('const SAFE_ERROR_CODE_REGEX =');
+    const helpersEnd = fnSrc.indexOf('async function handleRequest(');
+    assert(helpersStart > -1 && helpersEnd > helpersStart, 'Bloco de helpers/resetAttempts não localizado em activity-checkin');
+    const helpersTs = fnSrc
+      .slice(helpersStart, helpersEnd)
+      .replace('ReturnType<typeof createClient>', 'any');
+    const transpiledHelpers = ts.transpileModule(
+      `${helpersTs}\nreturn { extractSafeErrorName, extractSafeErrorCode, resetAttempts };`,
+      {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.CommonJS,
+        },
+      }
+    ).outputText;
+
+    const capturedWarnings: Array<{ tag: string; payload: Record<string, unknown> }> = [];
+    const mockConsole = {
+      warn: (tag: string, payload: Record<string, unknown>) => {
+        capturedWarnings.push({ tag, payload });
+      },
+    };
+    const {
+      extractSafeErrorName: realExtractSafeErrorName,
+      extractSafeErrorCode: realExtractSafeErrorCode,
+      resetAttempts: realResetAttempts,
+    } = new Function('console', transpiledHelpers)(mockConsole) as {
+      extractSafeErrorName: (err: unknown) => string;
+      extractSafeErrorCode: (err: unknown) => string;
+      resetAttempts: (client: any, uid: string, activityId: string, ctx?: { requestId: string; phase: string }) => Promise<void>;
+    };
+
+    const customSensitiveErr = new Error('unprefixed_secret_XK92_token_payload');
+    customSensitiveErr.name = 'unprefixed_secret_name_XK92';
+    const joseErr = new Error('unprefixed_secret_payload');
+    joseErr.name = 'JWTExpired';
+    assert(
+      realExtractSafeErrorName(new TypeError('x')) === 'TypeError' &&
+        realExtractSafeErrorName(joseErr) === 'JWTExpired' &&
+        realExtractSafeErrorName(customSensitiveErr) === 'UnknownError' &&
+        realExtractSafeErrorName('plain string secret') === 'UnknownError',
+      'extractSafeErrorName deve permitir apenas nomes na allowlist e normalizar qualquer outro valor para UnknownError'
+    );
+    const badCodeErr = Object.assign(new Error('secret'), { code: 'secret with spaces / token' });
+    assert(
+      realExtractSafeErrorCode({ code: 'PGRST500' }) === 'PGRST500' &&
+        realExtractSafeErrorCode(badCodeErr) === 'INTERNAL_ERROR',
+      'extractSafeErrorCode deve aceitar apenas códigos compatíveis com SAFE_ERROR_CODE_REGEX'
+    );
+
+    const traceCtx = { requestId: 'req-reset-resilience-01', phase: 'rate_limit_reset' };
+
+    // Cenário A: thenable sem .catch() (PostgrestFilterBuilder) devolvendo { error }
+    await realResetAttempts(
+      {
+        rpc: () => ({
+          then(onFulfilled: (v: unknown) => unknown) {
+            return Promise.resolve({ error: { code: 'PGRST500', message: 'unprefixed_secret_db_msg' } }).then(onFulfilled);
+          },
+        }),
+      },
+      'uid_test_a',
+      'act_test_001',
+      traceCtx
+    );
+    // Cenário B: thenable sem .catch() rejeitando com erro customizado e mensagem sensível sem prefixo
+    await realResetAttempts(
+      {
+        rpc: () => ({
+          then(_onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) {
+            return Promise.reject(customSensitiveErr).then(_onFulfilled, onRejected);
+          },
+        }),
+      },
+      'uid_test_a',
+      'act_test_001',
+      traceCtx
+    );
+    // Cenário C: rpc() lançando exceção síncrona
+    await realResetAttempts(
+      {
+        rpc: () => {
+          throw new TypeError('sync_unprefixed_secret_XK92');
+        },
+      },
+      'uid_test_a',
+      'act_test_001',
+      traceCtx
+    );
+    const serializedWarnings = JSON.stringify(capturedWarnings);
+    assert(
+      capturedWarnings.length === 3 &&
+        capturedWarnings[0].tag === '[activity-checkin] reset_attempts_failed' &&
+        capturedWarnings[0].payload.requestId === 'req-reset-resilience-01' &&
+        capturedWarnings[0].payload.phase === 'rate_limit_reset' &&
+        capturedWarnings[0].payload.code === 'PGRST500' &&
+        capturedWarnings[1].tag === '[activity-checkin] reset_attempts_exception' &&
+        capturedWarnings[1].payload.phase === 'rate_limit_reset' &&
+        capturedWarnings[1].payload.name === 'UnknownError' &&
+        capturedWarnings[2].tag === '[activity-checkin] reset_attempts_exception' &&
+        capturedWarnings[2].payload.name === 'TypeError' &&
+        !serializedWarnings.includes('XK92') &&
+        !serializedWarnings.includes('unprefixed_secret') &&
+        !serializedWarnings.includes('message'),
+      'resetAttempts() deve absorver erros RPC, rejeições de thenable sem .catch() e exceções síncronas sem vazar mensagens/nomes sensíveis'
+    );
+
+    // 2. Simulação comportamental de isAllowedOrigin (sem wildcard *.run.app)
+    const corsStart = fnSrc.indexOf('const STATIC_ALLOWED_ORIGINS =');
+    const corsEnd = fnSrc.indexOf('function buildCorsHeaders(');
+    assert(corsStart > -1 && corsEnd > corsStart, 'Bloco STATIC_ALLOWED_ORIGINS/isAllowedOrigin não localizado');
+    const corsTs = fnSrc.slice(corsStart, corsEnd);
+    const transpiledCors = ts.transpileModule(`${corsTs}\nreturn { isAllowedOrigin };`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const { isAllowedOrigin: realIsAllowedOrigin } = new Function('Deno', transpiledCors)({
+      env: {
+        get: (k: string) => (k === 'ALLOWED_ORIGINS' ? 'https://preview-explicit.example.com' : ''),
+      },
+    }) as { isAllowedOrigin: (origin: string | null) => boolean };
+    assert(
+      realIsAllowedOrigin('https://talk2tm.web.app') === true &&
+        realIsAllowedOrigin('https://talk2tm.onrender.com') === true &&
+        realIsAllowedOrigin('https://preview-explicit.example.com') === true &&
+        realIsAllowedOrigin('https://evil.run.app') === false &&
+        realIsAllowedOrigin('https://ais-preview.run.app') === false &&
+        realIsAllowedOrigin(null) === false,
+      'isAllowedOrigin deve rejeitar *.run.app genérico e aceitar apenas STATIC_ALLOWED_ORIGINS e ALLOWED_ORIGINS'
+    );
+
+    // 3. Simulação comportamental de patchActivityVerifiedBy (Firestore HTTP 400 estruturado + updateMask estrito)
+    const patchFnStart = fnSrc.indexOf('function buildActivityDocUrl(');
+    const patchFnEnd = fnSrc.indexOf('interface FailureRecordResult {');
+    assert(patchFnStart > -1 && patchFnEnd > patchFnStart, 'Bloco patchActivityVerifiedBy não localizado');
+    const patchFnTs = fnSrc.slice(patchFnStart, patchFnEnd);
+    const transpiledPatch = ts.transpileModule(`${patchFnTs}\nreturn { patchActivityVerifiedBy };`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+
+    const observedUrls: string[] = [];
+    const runPatchCase = async (status: number, bodyText: string) => {
+      const mockFetch = async (input: string) => {
+        observedUrls.push(input);
+        return {
+          ok: status >= 200 && status < 300,
+          status,
+          json: async () => JSON.parse(bodyText),
+        };
+      };
+      const { patchActivityVerifiedBy: realPatch } = new Function('fetch', transpiledPatch)(mockFetch) as {
+        patchActivityVerifiedBy: (
+          projectId: string,
+          activityId: string,
+          accessToken: string,
+          nextVerifiedBy: string[],
+          expectedUpdateTime: string
+        ) => Promise<'ok' | 'conflict' | 'error'>;
+      };
+      return await realPatch('proj-1', 'act_test_001', 'tok', ['uid_b'], '2026-12-31T02:00:00.000Z');
+    };
+
+    const [
+      resOk,
+      res400Precond,
+      res400Aborted,
+      res400InvalidArg,
+      res400BadJson,
+      res409,
+      res412,
+      res500,
+    ] = await Promise.all([
+      runPatchCase(200, '{}'),
+      runPatchCase(400, JSON.stringify({ error: { status: 'FAILED_PRECONDITION' } })),
+      runPatchCase(400, JSON.stringify({ error: { status: 'ABORTED' } })),
+      runPatchCase(400, JSON.stringify({ error: { status: 'INVALID_ARGUMENT' } })),
+      runPatchCase(400, 'not-json'),
+      runPatchCase(409, '{}'),
+      runPatchCase(412, '{}'),
+      runPatchCase(500, '{}'),
+    ]);
+    const parsedPatchUrl = new URL(observedUrls[0]);
+    const fieldPaths = parsedPatchUrl.searchParams.getAll('updateMask.fieldPaths');
+    assert(
+      resOk === 'ok' &&
+        res400Precond === 'conflict' &&
+        res400Aborted === 'conflict' &&
+        res400InvalidArg === 'error' &&
+        res400BadJson === 'error' &&
+        res409 === 'conflict' &&
+        res412 === 'conflict' &&
+        res500 === 'error' &&
+        fieldPaths.length === 2 &&
+        fieldPaths[0] === 'checkIn.verifiedBy' &&
+        fieldPaths[1] === 'updatedAt' &&
+        parsedPatchUrl.searchParams.get('currentDocument.updateTime') === '2026-12-31T02:00:00.000Z',
+      'patchActivityVerifiedBy deve classificar HTTP 400 como conflict apenas em FAILED_PRECONDITION/ABORTED e atualizar apenas checkIn.verifiedBy e updatedAt'
+    );
+
+    // Confirma que patchResult === 'ok' chama resetAttempts() resiliente e devolve HTTP 200
+    const patchOkStart = fnSrc.indexOf("if (patchResult === 'ok')");
+    const patchOkEnd = fnSrc.indexOf("if (patchResult === 'conflict'", patchOkStart);
+    assert(patchOkStart > -1 && patchOkEnd > patchOkStart, "Bloco patchResult === 'ok' não localizado");
+    const patchOkSlice = fnSrc.slice(patchOkStart, patchOkEnd);
+    assert(
+      patchOkSlice.includes('await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId, ctx);') &&
+        patchOkSlice.includes('200,') &&
+        patchOkSlice.includes('alreadyVerified: false'),
+      "Check-in já persistido (patchResult === 'ok') deve chamar resetAttempts() resiliente e devolver HTTP 200"
     );
 
     // Paridade exata da fórmula de hash entre cliente e Edge Function

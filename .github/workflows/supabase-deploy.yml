@@ -1,4 +1,4 @@
-name: Deploy Supabase (Edge Function & Migrations)
+name: Supabase CI, Manual Deploy & Live Verification
 
 on:
   push:
@@ -9,21 +9,85 @@ on:
       - '.github/workflows/supabase-deploy.yml'
   workflow_dispatch:
     inputs:
-      run_live_checkin:
-        description: 'Executar verify_live_checkin após o deploy (usa tokens customizados admin + contas descartáveis)'
+      action:
+        description: 'Operação explícita a executar'
+        required: true
+        type: choice
+        default: 'validate_only'
+        options:
+          - validate_only
+          - deploy_function
+          - verify_live_checkin
+      target_function:
+        description: 'Função alvo quando action=deploy_function (none | activity-checkin | dating-photo; sem db push)'
         required: false
-        type: boolean
-        default: false
+        type: choice
+        default: 'none'
+        options:
+          - none
+          - activity-checkin
+          - dating-photo
 
-concurrency:
-  group: supabase-production-deploy
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  deploy_supabase:
-    name: Deploy Edge Functions (dating-photo, activity-checkin) & SQL Migrations
+  ci_validate:
+    name: CI Validate (Governance, Lint, Tests & esbuild — no deploy)
     runs-on: ubuntu-latest
-    if: ${{ github.repository != '' }}
+    if: >-
+      github.repository != '' &&
+      (
+        github.event_name == 'push' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.action == 'validate_only' || inputs.action == 'deploy_function')
+        )
+      )
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Check AEG Governance Invariants (Read-Only)
+        run: npm run check:governance
+
+      - name: Lint & Typecheck
+        run: npm run lint
+
+      - name: Run Unit & Crypto Tests
+        run: npm test
+
+      - name: Bundle Check (esbuild — activity-checkin & dating-photo)
+        run: |
+          npx esbuild supabase/functions/activity-checkin/index.ts \
+            --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
+          npx esbuild supabase/functions/dating-photo/index.ts \
+            --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
+
+  deploy_function:
+    name: Manual Deploy Single Edge Function (no auto db push)
+    runs-on: ubuntu-latest
+    needs: ci_validate
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action == 'deploy_function' &&
+      (inputs.target_function == 'activity-checkin' || inputs.target_function == 'dating-photo') &&
+      github.repository != ''
+    concurrency:
+      group: supabase-production-deploy-${{ inputs.target_function }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout Code
@@ -34,12 +98,13 @@ jobs:
         with:
           version: '3.6.0'
 
-      - name: Resolve Project Ref & Deploy Edge Function (--no-verify-jwt)
+      - name: Deploy Target Edge Function Only (--no-verify-jwt)
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           RAW_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           RAW_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           RAW_PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
+          TARGET_FUNCTION: ${{ inputs.target_function }}
         run: |
           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
             echo "::error::Secret SUPABASE_ACCESS_TOKEN não configurado em GitHub Settings > Secrets and variables > Actions."
@@ -59,49 +124,38 @@ jobs:
             exit 1
           fi
 
-          echo "Deploying Edge Function dating-photo to project $PROJECT_REF..."
-          supabase functions deploy dating-photo \
-            --project-ref "$PROJECT_REF" \
-            --no-verify-jwt \
-            --use-api \
-            --yes
+          case "$TARGET_FUNCTION" in
+            activity-checkin)
+              echo "Deploying ONLY Edge Function activity-checkin to project $PROJECT_REF..."
+              supabase functions deploy activity-checkin \
+                --project-ref "$PROJECT_REF" \
+                --no-verify-jwt \
+                --use-api \
+                --yes
+              ;;
+            dating-photo)
+              echo "Deploying ONLY Edge Function dating-photo to project $PROJECT_REF..."
+              supabase functions deploy dating-photo \
+                --project-ref "$PROJECT_REF" \
+                --no-verify-jwt \
+                --use-api \
+                --yes
+              ;;
+            *)
+              echo "::error::Função alvo inválida ou não especificada: '${TARGET_FUNCTION}'. Use 'activity-checkin' ou 'dating-photo'."
+              exit 1
+              ;;
+          esac
 
-          echo "Deploying Edge Function activity-checkin to project $PROJECT_REF..."
-          supabase functions deploy activity-checkin \
-            --project-ref "$PROJECT_REF" \
-            --no-verify-jwt \
-            --use-api \
-            --yes
-
-      - name: Apply SQL Migrations (Optional Automatic Push)
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-          RAW_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-          RAW_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          RAW_PHOTO_ENDPOINT: ${{ secrets.VITE_PHOTO_STORAGE_ENDPOINT }}
-        run: |
-          if [ -z "$SUPABASE_DB_PASSWORD" ]; then
-            echo "::notice::SUPABASE_DB_PASSWORD não configurado. Execute manualmente uma única vez os scripts em supabase/migrations/ (incl. 20261230_activity_checkin_ratelimit.sql) no SQL Editor da Supabase."
-            exit 0
-          fi
-
-          PROJECT_REF="$RAW_PROJECT_REF"
-          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_SUPABASE_URL" ]; then
-            PROJECT_REF="$(printf '%s' "$RAW_SUPABASE_URL" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
-          fi
-          if [ -z "$PROJECT_REF" ] && [ -n "$RAW_PHOTO_ENDPOINT" ]; then
-            PROJECT_REF="$(printf '%s' "$RAW_PHOTO_ENDPOINT" | sed -nE 's#^https://([a-z0-9-]+)\.supabase\.co.*#\1#p')"
-          fi
-
-          supabase link --project-ref "$PROJECT_REF"
-          supabase db push --remote --yes
+          echo "::notice::Migrações SQL automáticas (db push) estão desativadas neste workflow; aplique migrations manualmente se necessário."
 
   verify_live_checkin:
-    name: Verify Live Check-in (SEC-001-F07)
+    name: Verify Live Check-in Isolated (SEC-001-F07)
     runs-on: ubuntu-latest
-    needs: deploy_supabase
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_checkin == true && github.repository != '' }}
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action == 'verify_live_checkin' &&
+      github.repository != ''
     permissions:
       contents: read
 

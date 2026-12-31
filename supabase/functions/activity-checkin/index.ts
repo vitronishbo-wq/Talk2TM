@@ -57,14 +57,6 @@ function isAllowedOrigin(origin: string | null): origin is string {
     .filter(Boolean);
   if (extra.includes(origin)) return true;
 
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
   return false;
 }
 
@@ -347,8 +339,18 @@ async function patchActivityVerifiedBy(
   });
 
   if (resp.ok) return 'ok';
-  if (resp.status === 400 || resp.status === 409 || resp.status === 412) {
+  if (resp.status === 409 || resp.status === 412) {
     return 'conflict';
+  }
+  if (resp.status === 400) {
+    const errBody = (await resp.json().catch(() => null)) as {
+      error?: { status?: unknown };
+    } | null;
+    const errStatus = typeof errBody?.error?.status === 'string' ? errBody.error.status : '';
+    if (errStatus === 'FAILED_PRECONDITION' || errStatus === 'ABORTED') {
+      return 'conflict';
+    }
+    return 'error';
   }
   return 'error';
 }
@@ -384,22 +386,84 @@ async function recordFailure(
   return { retryAfterSec };
 }
 
+const SAFE_ERROR_CODE_REGEX = /^[A-Za-z0-9_.:-]{1,64}$/;
+const ALLOWED_ERROR_NAMES = new Set<string>([
+  'Error',
+  'TypeError',
+  'SyntaxError',
+  'RangeError',
+  'ReferenceError',
+  'URIError',
+  'AbortError',
+  'TimeoutError',
+  'DOMException',
+  'PostgrestError',
+  'AuthError',
+  'JOSEError',
+  'JWTExpired',
+  'JWTInvalid',
+  'JWSSignatureVerificationFailed',
+]);
+
+interface RequestTraceContext {
+  requestId: string;
+  phase: string;
+}
+
+function extractSafeErrorName(err: unknown): string {
+  if (err instanceof Error && ALLOWED_ERROR_NAMES.has(err.name)) {
+    return err.name;
+  }
+  return 'UnknownError';
+}
+
+function extractSafeErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && SAFE_ERROR_CODE_REGEX.test(rawCode)) {
+      return rawCode;
+    }
+    if (typeof rawCode === 'number' && Number.isFinite(rawCode)) {
+      return String(rawCode);
+    }
+  }
+  return 'INTERNAL_ERROR';
+}
+
 async function resetAttempts(
   supabaseAdmin: ReturnType<typeof createClient>,
   uid: string,
-  activityId: string
+  activityId: string,
+  ctx?: RequestTraceContext
 ): Promise<void> {
-  await supabaseAdmin
-    .rpc('reset_activity_checkin_attempts', {
+  try {
+    const { error } = await supabaseAdmin.rpc('reset_activity_checkin_attempts', {
       p_uid: uid,
       p_activity_id: activityId,
-    })
-    .catch(() => {});
+    });
+    if (error) {
+      console.warn('[activity-checkin] reset_attempts_failed', {
+        requestId: ctx?.requestId || 'unknown',
+        phase: 'rate_limit_reset',
+        code: typeof error.code === 'string' && SAFE_ERROR_CODE_REGEX.test(error.code) ? error.code : 'unknown',
+      });
+    }
+  } catch (err) {
+    console.warn('[activity-checkin] reset_attempts_exception', {
+      requestId: ctx?.requestId || 'unknown',
+      phase: 'rate_limit_reset',
+      code: extractSafeErrorCode(err),
+      name: extractSafeErrorName(err),
+    });
+  }
 }
 
-Deno.serve(async (req: Request) => {
-  const origin = req.headers.get('origin');
-
+async function handleRequest(
+  req: Request,
+  origin: string | null,
+  ctx: RequestTraceContext
+): Promise<Response> {
+  ctx.phase = 'preflight';
   if (req.method === 'OPTIONS') {
     if (origin && !isAllowedOrigin(origin)) {
       return new Response(null, { status: 403 });
@@ -415,6 +479,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(405, { ok: false, code: 'METHOD_NOT_ALLOWED' }, origin);
   }
 
+  ctx.phase = 'config';
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
   const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
   const serviceAccount = loadServiceAccountConfig();
@@ -428,11 +493,13 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(503, { ok: false, code: 'CHECKIN_BACKEND_NOT_CONFIGURED' }, origin);
   }
 
+  ctx.phase = 'auth';
   const verifiedUser = await verifyFirebaseAuthHeader(req, firebaseProjectId);
   if (!verifiedUser) {
     return jsonResponse(401, { ok: false, code: 'AUTH_REQUIRED' }, origin);
   }
 
+  ctx.phase = 'parse_body';
   const contentLengthRaw = req.headers.get('content-length');
   if (contentLengthRaw) {
     const contentLength = Number.parseInt(contentLengthRaw, 10);
@@ -473,6 +540,7 @@ Deno.serve(async (req: Request) => {
   });
 
   // 1. Verifica bloqueio persistente por (uid, activityId) antes de qualquer consulta ao Firestore.
+  ctx.phase = 'rate_limit_read';
   const { data: attemptRow, error: attemptReadErr } = await supabaseAdmin
     .from('activity_checkin_attempts')
     .select('locked_until')
@@ -498,11 +566,13 @@ Deno.serve(async (req: Request) => {
   }
 
   // 2. Valida formato do código normalizado (tentativas inválidas contam para o rate limit).
+  ctx.phase = 'code_validate';
   const normalizedCode = normalizeCheckInCode(rawCode);
   if (
     normalizedCode.length < MIN_NORMALIZED_CODE_LENGTH ||
     normalizedCode.length > MAX_NORMALIZED_CODE_LENGTH
   ) {
+    ctx.phase = 'rate_limit_record';
     const fail = await recordFailure(supabaseAdmin, verifiedUser.uid, activityId);
     if (!fail) {
       return jsonResponse(503, { ok: false, code: 'RATE_LIMIT_UNAVAILABLE' }, origin);
@@ -518,6 +588,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(400, { ok: false, code: 'CHECKIN_INVALID_CODE' }, origin);
   }
 
+  ctx.phase = 'google_token';
   let accessToken: string;
   try {
     accessToken = await getGoogleAccessToken(serviceAccount);
@@ -525,9 +596,11 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(503, { ok: false, code: 'CHECKIN_BACKEND_NOT_CONFIGURED' }, origin);
   }
 
+  ctx.phase = 'hash_compute';
   const candidateHash = await computeActivityCheckInHash(activityId, normalizedCode);
 
   for (let attempt = 0; attempt < MAX_CONCURRENCY_RETRIES; attempt++) {
+    ctx.phase = 'firestore_read';
     const docResult = await readActivityDoc(firebaseProjectId, activityId, accessToken);
     if (docResult.status === 'not_found') {
       return jsonResponse(404, { ok: false, code: 'NOT_FOUND' }, origin);
@@ -567,7 +640,9 @@ Deno.serve(async (req: Request) => {
         : '';
     const currentVerifiedBy = parseStringArray(checkInFields.verifiedBy);
 
+    ctx.phase = 'hash_compare';
     if (!VALID_HEX_64_REGEX.test(storedCodeHash) || !constantTimeEquals(candidateHash, storedCodeHash)) {
+      ctx.phase = 'rate_limit_record';
       const fail = await recordFailure(supabaseAdmin, verifiedUser.uid, activityId);
       if (!fail) {
         return jsonResponse(503, { ok: false, code: 'RATE_LIMIT_UNAVAILABLE' }, origin);
@@ -584,7 +659,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (currentVerifiedBy.includes(verifiedUser.uid)) {
-      await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId);
+      ctx.phase = 'rate_limit_reset';
+      await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId, ctx);
+      ctx.phase = 'done';
       return jsonResponse(
         200,
         { ok: true, activityId, verifiedBy: currentVerifiedBy, alreadyVerified: true },
@@ -596,6 +673,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(502, { ok: false, code: 'BACKEND_ERROR' }, origin);
     }
 
+    ctx.phase = 'firestore_patch';
     const nextVerifiedBy = [...currentVerifiedBy, verifiedUser.uid];
     const patchResult = await patchActivityVerifiedBy(
       firebaseProjectId,
@@ -606,7 +684,9 @@ Deno.serve(async (req: Request) => {
     );
 
     if (patchResult === 'ok') {
-      await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId);
+      ctx.phase = 'rate_limit_reset';
+      await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId, ctx);
+      ctx.phase = 'done';
       return jsonResponse(
         200,
         { ok: true, activityId, verifiedBy: nextVerifiedBy, alreadyVerified: false },
@@ -626,4 +706,23 @@ Deno.serve(async (req: Request) => {
   }
 
   return jsonResponse(409, { ok: false, code: 'CONFLICT' }, origin);
+}
+
+Deno.serve(async (req: Request) => {
+  const origin = req.headers.get('origin');
+  const ctx: RequestTraceContext = {
+    requestId: crypto.randomUUID(),
+    phase: 'init',
+  };
+  try {
+    return await handleRequest(req, origin, ctx);
+  } catch (err) {
+    console.error('[activity-checkin] unhandled_exception', {
+      requestId: ctx.requestId,
+      phase: ctx.phase,
+      code: extractSafeErrorCode(err),
+      name: extractSafeErrorName(err),
+    });
+    return jsonResponse(500, { ok: false, code: 'INTERNAL_ERROR' }, origin);
+  }
 });
