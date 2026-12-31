@@ -503,3 +503,25 @@
 - **Decisão de Gate:** nenhum subgate de `SEC-001` permanece pendente; **`SEC-001-F07` → `DONE / PASS`** e **`SEC-001` → `DONE / PASS`**.
 - **Demais gates preservados sem alteração:** `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 - *(Nota documental: tabelas históricas pré-execução em `AEG-CONSTITUTION.md` `L0` e `OPERATING-PROTOCOL.md` `L1` permanecem preservadas como snapshot normativo; o estado vivo dos gates reside em `doc/planning/TASKS.md` e nesta secção.)*
+
+## 19. Evidência Real CI & Produção & Encerramento — `UX-AUTH-01` (`Opção A` + `PinPad6`)
+
+> **Estado:** **`DONE / PASS (CI & PRODUÇÃO)`** *(evidências de CI, deploy e validação funcional reportadas pelo responsável humano — registo puramente documental; zero alteração de código funcional)*.
+> **Nota de escopo:** `§1–§18` preservadas integralmente; `Implementação funcional: LOCKED` mantido; zero promoção automática de `INF/DOC-001`, `GOVERNANCE-L4` ou `L5`.
+> **Limite de verificação local (`.git AUSENTE`):** neste contentor, `.git` está ausente, pelo que a verificação de whitelist/diff Git (`ENV-GIT-CHECK` / `--whitelist`) **não foi executada localmente**; `npm run check:governance` valida apenas os invariantes estruturais de `doc/`, `TREE.md` e `.gitignore`.
+
+### 19.1 Commits, CI & Deploys Reportados (`main`)
+
+| Commit | Descrição | Pipeline CI | Deploy | Veredicto |
+| :--- | :--- | :--- | :--- | :--- |
+| `230c95e` | *improve Google authentication and onboarding flow* | `CI #129` (**`PASS`**) | `Deploy #133` (**`PASS`**) | **`PASS`** |
+| `08c2633` | *add passwordless email sign-in support* | `CI #130` (**`PASS`**) | `Deploy #134` (**`PASS`**) | **`PASS`** |
+| `20cd426` | *add disabled button styles and fix pin pad state cleanup* | `CI #131` (**`PASS`**, `2m 16s`, unit tests + `test:rules` + Playwright `ISO-01..08`) | `Deploy Firebase Hosting #135` (**`PASS`**, `1m 22s`) | **`PASS`** |
+
+### 19.2 Validação Funcional em Produção & Consolidação
+
+- **Produção (`talk2tm.web.app`):** fluxo completo de subscrição, autenticação (Email Link passwordless / Google OAuth) e definição/confirmação de PIN local (`PinPad6`) validado no browser pelo responsável humano.
+- **Alinhamento estrutural:** `src/vault-provider.ts` adicionado a `doc/architecture/TREE.md` sob `src/` e `UX-AUTH-01` registado em `doc/planning/TASKS.md`.
+- **Decisão de Gate:** **`UX-AUTH-01` → `DONE / PASS (CI & PRODUÇÃO)`**.
+- **Demais gates preservados sem alteração:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+

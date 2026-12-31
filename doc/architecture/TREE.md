@@ -130,6 +130,7 @@
 │   │   ├── phone.ts
 │   │   ├── sanitize.ts
 │   │   └── unread.ts
+│   ├── vault-provider.ts
 │   └── vite-env.d.ts
 ├── storage.rules
 ├── supabase/
