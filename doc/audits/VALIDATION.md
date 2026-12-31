@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-30T15:13:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: PARTIAL` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T12:47:31Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -465,34 +465,41 @@
 - Cobertura em runtime contra o endpoint real da Supabase (`activity-checkin`): `401` (sem token / token inválido), `400` + `429 CHECKIN_COOLDOWN` persistente (`Retry-After`), bloqueio direto em `firestore.rules`, `403` (código errado válido), `200` com confirmação via `getDocFromServer` em `checkIn.verifiedBy`, idempotência (`alreadyVerified: true`) e limpeza segura em `finally`.
 - **`SEC-001-F07` e `SEC-001` permanecem `PARTIAL`** até registo da execução real verde deste script pelo operador.
 
-## 18. Auditoria Pré-Execução & Template de Log Bruto — `tests/verify-live-checkin.ts` (`SEC-001-F07`)
+## 18. Evidência Real em Produção & Encerramento — `tests/verify-live-checkin.ts` (`SEC-001-F07` & `SEC-001`)
 
-> **Estado:** **NÃO EXECUTADO** *(aguarda autorização humana explícita)*.
-> **Regras inspecionadas (`firestore.rules`):** `isValidActivityCancelUpdate` (`2113–2120`) permite à Conta A cancelar a atividade `confirmed` mesmo após `checkIn.verifiedBy` conter `[uidB]`, desde que envie `status: 'cancelled'`, `lastEditedByUid: uidA`, `checkIn.verifiedBy: []`, `checkIn.codeHash` rotacionado (`64` hex chars) e `updatedAt` timestamp; `allow delete: if false` bloqueia remoção física por clientes (exigindo fallback `FIREBASE_SERVICE_ACCOUNT_JSON`).
-> **Hardening aplicado ao teste:** `probeActivityId` e `activityId` únicos via `crypto.randomUUID()`, limpeza fail-loud em `finally` (cancelamento cliente + fallback físico Firestore + RPC `reset_activity_checkin_attempts` via `SUPABASE_SERVICE_ROLE_KEY`, listando recursos não limpos e saindo com código `1` se falhar) e logs `[AUDIT]` com redação automática de tokens.
-> **Proibição estrita:** **nunca** registar chaves, tokens JWT, passwords, service account JSON, `SUPABASE_SERVICE_ROLE_KEY` ou códigos de check-in em claro abaixo.
+> **Estado:** **`DONE / PASS`** *(evidência runtime real reportada pelo operador humano — zero segredos, tokens ou credenciais registados)*.
+> **Workflow:** `Supabase CI, Manual Deploy & Live Verification #20` (`main`, commit **`2268f54`**, **`2026-12-31T12:47:11Z` → `2026-12-31T12:47:31Z`**), executado de forma isolada após o deploy cirúrgico **`#19`** de `activity-checkin`.
+> **IDs de teste descartáveis:** `activityId`: `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` · `probeActivityId`: `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c`.
+> **Regras inspecionadas (`firestore.rules`):** `isValidActivityCancelUpdate` (`2113–2120`) permite à Conta A cancelar a atividade `confirmed` mesmo após `checkIn.verifiedBy` conter `[uidB]`, desde que envie `status: 'cancelled'`, `lastEditedByUid: uidA`, `checkIn.verifiedBy: []`, `checkIn.codeHash` rotacionado (`64` hex chars) e `updatedAt` timestamp; `allow delete: if false` bloqueia remoção física por clientes (exigindo limpeza administrativa via service account no `finally`).
+> **Proibição estrita:** nenhum token JWT, password, service account JSON, `SUPABASE_SERVICE_ROLE_KEY` ou código de check-in em claro é armazenado neste registo.
 
-### 18.1 Registo de Log Bruto (preencher após execução autorizada)
+### 18.1 Resultados Auditados (`[AUDIT]` — Run `#20` / `2268f54`)
 
-| Timestamp (UTC) | Evento | Status HTTP | Código / Resultado | `uidA` / `uidB` | `activityId` / `probeActivityId` | Erro Sanitizado |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `<ISO-8601>` | `run_start` | — | — | — | `act_live_ck_<uuid>` / `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `no_token_probe` | `401` *(esperado)* | `AUTH_REQUIRED` | — | `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `bad_token_probe` | `401` *(esperado)* | `AUTH_REQUIRED` | — | `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `auth_ready` | — | — | `<uidA>` / `<uidB>` | `act_live_ck_<uuid>` / `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `ratelimit_attempt_1..4` | `400` *(esperado)* | `CHECKIN_INVALID_CODE` | `<uidB>` | `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `ratelimit_lock_attempt_5` | `429` *(esperado)* | `CHECKIN_COOLDOWN` (`retryAfterSec>0`) | `<uidB>` | `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `ratelimit_blocked_attempt_6` | `429` *(esperado)* | `CHECKIN_COOLDOWN` | `<uidB>` | `act_live_rl_<uuid>` | — |
-| `<ISO-8601>` | `activity_created` / `activity_confirmed` | — | — | `<uidA>` / `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `direct_client_write_blocked` | — | `blocked=true` | `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `wrong_valid_code` | `403` *(esperado)* | `CHECKIN_INVALID_CODE` | `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `valid_checkin` | `200` *(esperado)* | `OK` (`alreadyVerified=false`) | `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `firestore_server_verified` | — | `verifiedBy_contains_uidB=true codeHash_intact=true` | `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `idempotent_checkin` | `200` *(esperado)* | `OK` (`alreadyVerified=true`) | `<uidB>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `cleanup_client_cancel_ok` / `cleanup_firestore_hard_delete_ok` | — | — | `<uidA>` | `act_live_ck_<uuid>` | — |
-| `<ISO-8601>` | `cleanup_ratelimit_ok` | `204/200` *(esperado)* | — | `<uidB>` | `act_live_rl_<uuid>` (+ `act_live_ck_<uuid>`) | — |
-| `<ISO-8601>` | `run_passed` / `run_failed` | — | — | `<uidA>` / `<uidB>` | — | `<nenhum ou resumo>` |
+| Evento `[AUDIT]` | Status HTTP | Código / Resultado | ID de Referência | Veredicto |
+| :--- | :--- | :--- | :--- | :--- |
+| `no_token_probe` | `401` | `AUTH_REQUIRED` | `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c` | **`PASS`** |
+| `bad_token_probe` | `401` | `AUTH_REQUIRED` | `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c` | **`PASS`** |
+| `ratelimit_attempt_1..4` | `400` | `CHECKIN_INVALID_CODE` *(rate limit persistente)* | `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c` | **`PASS`** |
+| `ratelimit_lock_attempt_5` | `429` | `CHECKIN_COOLDOWN` (`retryAfterSec=60`) | `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c` | **`PASS`** |
+| `ratelimit_blocked_attempt_6` | `429` | `CHECKIN_COOLDOWN` (`retryAfterSec=60`) | `act_live_rl_2e7a733e-e094-4b06-9900-bf60079f1a9c` | **`PASS`** |
+| `direct_client_write_blocked` | — | `PERMISSION_DENIED` (`blocked=true`) | `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` | **`PASS`** |
+| `wrong_valid_code` | `403` | `CHECKIN_INVALID_CODE` | `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` | **`PASS`** |
+| `valid_checkin` | `200` | `OK` (`alreadyVerified=false`) | `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` | **`PASS`** |
+| `firestore_server_verified` | — | `verifiedBy_contains_uidB=true`, `codeHash_intact=true` | `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` | **`PASS`** |
+| `idempotent_checkin` | `200` | `OK` (`alreadyVerified=true`) | `act_live_ck_c04ca56a-b210-4a5c-a457-7d9241c1a0bb` | **`PASS`** |
+| `run_passed` *(limpeza `finally`)* | `204` *(rate limit)* | `activityCancelled=true`, `firestoreDocsCleaned=5`, `authUsersCleaned=2` | ambos os IDs descartáveis | **`PASS`** |
 
-*(Anexar aqui as linhas `[AUDIT] {...}` efetivas após execução autorizada, sem qualquer segredo.)*
+### 18.2 Verificação Integral dos Subgates de `SEC-001` & Promoção
 
+| Subgate | Escopo | Evidência Consolidada | Estado |
+| :--- | :--- | :--- | :--- |
+| `SEC-001-F01` | `userBlocks/{blockId}` `allow delete` em `firestore.rules` | Emulator Java 25 + `Deploy to Firebase #112` (`f3bce75`, `§9`) | **`DONE (PRODUÇÃO)`** |
+| `SEC-001-F02` | `userRateLimits.dayKey` UTC ±1 dia em `firestore.rules` | Emulator Java 25 + `Deploy to Firebase #112` (`f3bce75`, `§9`) | **`DONE (PRODUÇÃO)`** |
+| `SEC-001-F04/05/08` (`QA-P2-SUP-01..03`) | Edge `dating-photo` (`RS256`, sem anónimo, `relay-health` autenticado, posse `relay_objects`, `every()`, `cacheControl: '300'`, sem fuga de `detail`) | `tests/media-engine.test.ts` + `supabase-deploy.yml #6/#7` (`2905f14`, `§10`) | **`DONE (PRODUÇÃO)`** |
+| `SEC-001-F06` (`QA-P0-F06a..b`) | Expurgo legado cliente/bundle + limpeza Auth/Firestore (`380` docs, `orphanCheck: PASS (0)`) + regras fechando `/rooms` e `/messages` | `§5`, `§6`, `§7` + `Deploy to Firebase #112` (`f3bce75`, `§9`) | **`DONE (PRODUÇÃO)`** |
+| `SEC-001-F07` | Edge `activity-checkin` + rate limit Postgres RLS + bloqueio direto `firestore.rules` + prova live E2E ponta-a-ponta | `CI #125` (`af29972`, `§17`) + Deploy `#19` + Live Verification **`#20`** (`2268f54`, `run_passed`, `§18.1`) | **`DONE / PASS`** |
+| `SEC-001-F09` (`QA-P1-ISO-02`) | Purga de caches locais/RAM em esquecimento/troca de conta | Coberto em `tests/talk2tm.test.ts` + confirmado em browser E2E multi-conta `QA-P1-ISO-03` (`#119`/`#120`/`#121`/`#125`, `§13`, `§17`) | **`DONE (LOCAL) · E2E PASS`** |
 
+- **Decisão de Gate:** nenhum subgate de `SEC-001` permanece pendente; **`SEC-001-F07` → `DONE / PASS`** e **`SEC-001` → `DONE / PASS`**.
+- **Demais gates preservados sem alteração:** `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+- *(Nota documental: tabelas históricas pré-execução em `AEG-CONSTITUTION.md` `L0` e `OPERATING-PROTOCOL.md` `L1` permanecem preservadas como snapshot normativo; o estado vivo dos gates reside em `doc/planning/TASKS.md` e nesta secção.)*

@@ -138,6 +138,10 @@ import {
   getLocalOnboardingProgress,
   saveLocalOnboardingProgress,
   clearLocalOnboardingProgress,
+  signInWithGooglePopupAccount,
+  completeGooglePinSetupAndUpsert,
+  updateGoogleOnboardingHandle,
+  updateGoogleOnboardingPhone,
   LocalIdentity,
 } from '../src/identity';
 import {
@@ -257,7 +261,12 @@ import {
   buildWizardDatingProfileInput,
   canCreateRemoteDatingProfileFromWizardState,
 } from '../src/dating';
-import { canSkipOnboardingStep, ONBOARDING_WIZARD_STEPS } from '../src/ui/google-onboarding-wizard';
+import {
+  canSkipOnboardingStep,
+  findFirstMissingDatingStepForWizard,
+  GoogleOnboardingWizard,
+  ONBOARDING_WIZARD_STEPS,
+} from '../src/ui/google-onboarding-wizard';
 import {
   ACTIVITY_CHECKIN_CODE_LENGTH,
   checkActivityCheckInRateLimit,
@@ -9675,6 +9684,675 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !verifySlice.includes('runTransaction(') &&
         !verifySlice.includes('tx.update('),
       'verifyActivityCheckIn deve chamar exclusivamente a Edge Function com Bearer token sem fallback de escrita direta no Firestore'
+    );
+  });
+
+  await checkAsync('UX-AUTH-01 Fase 1: fail-loud Google auth/onboarding, bloqueio deleting, username privado, PIN 6+confirmação e isolamento de estado', async () => {
+    const createMemoryStorage = () => {
+      const store = new Map<string, string>();
+      return {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      };
+    };
+
+    const expectReject = async (fn: () => Promise<unknown>, expectedMsg: string, label: string) => {
+      let caught: unknown = null;
+      try {
+        await fn();
+      } catch (err) {
+        caught = err;
+      }
+      assert(caught instanceof Error && caught.message.includes(expectedMsg), `${label}: esperado "${expectedMsg}", obtido "${caught instanceof Error ? caught.message : String(caught)}"`);
+    };
+
+    // 1. signInWithGooglePopupAccount: falha de leitura de users/{uid} faz signOut e bloqueia
+    let signOutCount = 0;
+    await expectReject(
+      () =>
+        signInWithGooglePopupAccount({
+          storage: createMemoryStorage(),
+          deps: {
+            signInPopup: async () => ({
+              uid: 'uid_g_err',
+              email: 'g@example.com',
+              displayName: 'Sofia',
+              photoURL: null,
+            }),
+            getUserDoc: async () => {
+              const e = new Error('network down') as Error & { code?: string };
+              e.code = 'unavailable';
+              throw e;
+            },
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('err.firebaseUnavailable'),
+      'signInWithGooglePopupAccount falha users/{uid}'
+    );
+    assert(signOutCount === 1, 'signInWithGooglePopupAccount deve fazer signOut ao falhar leitura de users/{uid}');
+
+    // 2. signInWithGooglePopupAccount: conta deleting faz signOut e bloqueia
+    signOutCount = 0;
+    await expectReject(
+      () =>
+        signInWithGooglePopupAccount({
+          storage: createMemoryStorage(),
+          deps: {
+            signInPopup: async () => ({
+              uid: 'uid_g_del',
+              email: 'del@example.com',
+              displayName: 'Del',
+              photoURL: null,
+            }),
+            getUserDoc: async () => ({
+              exists: true,
+              data: { uid: 'uid_g_del', talk2tmId: 'TTM-DEL123', accountStatus: 'deleting' },
+            }),
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('login.errInvalidCredentials'),
+      'signInWithGooglePopupAccount conta deleting'
+    );
+    assert(signOutCount === 1, 'signInWithGooglePopupAccount deve fazer signOut para conta deleting');
+
+    // 3. completeGooglePinSetupAndUpsert: pinConfirm obrigatório, 6 dígitos exatos e igual
+    const pinStorage = createMemoryStorage();
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_pin',
+          email: 'pin@example.com',
+          pin: '246810',
+          pinConfirm: undefined as unknown as string,
+          storage: pinStorage,
+          deps: { getCurrentUid: () => 'uid_g_pin' },
+        }),
+      t('onboarding.errPinFormat'),
+      'PIN sem confirmação (undefined) rejeitado'
+    );
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_pin',
+          email: 'pin@example.com',
+          pin: '246810',
+          pinConfirm: '',
+          storage: pinStorage,
+          deps: { getCurrentUid: () => 'uid_g_pin' },
+        }),
+      t('onboarding.errPinFormat'),
+      'PIN confirmação vazia rejeitada'
+    );
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_pin',
+          email: 'pin@example.com',
+          pin: '12345',
+          pinConfirm: '12345',
+          storage: pinStorage,
+          deps: { getCurrentUid: () => 'uid_g_pin' },
+        }),
+      t('onboarding.errPinFormat'),
+      'PIN 5 dígitos rejeitado'
+    );
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_pin',
+          email: 'pin@example.com',
+          pin: '123456',
+          pinConfirm: '654321',
+          storage: pinStorage,
+          deps: { getCurrentUid: () => 'uid_g_pin' },
+        }),
+      t('onboarding.errPinMismatch'),
+      'PIN confirmação divergente rejeitada'
+    );
+
+    // 3b. completeGooglePinSetupAndUpsert: falha de leitura de users/{uid} faz signOut e nunca assume conta nova
+    signOutCount = 0;
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_read_fail',
+          email: 'readfail@example.com',
+          pin: '246810',
+          pinConfirm: '246810',
+          existingUserDoc: null,
+          storage: pinStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_read_fail',
+            getUserDoc: async () => {
+              const e = new Error('network down') as Error & { code?: string };
+              e.code = 'unavailable';
+              throw e;
+            },
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('err.firebaseUnavailable'),
+      'completeGooglePinSetupAndUpsert falha leitura users/{uid}'
+    );
+    assert(
+      signOutCount === 1 && getAllLocalIdentities(pinStorage).length === 0,
+      'Falha de leitura de users/{uid} em completeGooglePinSetupAndUpsert deve fazer signOut e não salvar identidade local'
+    );
+
+    // 4. completeGooglePinSetupAndUpsert: bloqueia deleting e faz signOut sem gravar localmente
+    signOutCount = 0;
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_del2',
+          email: 'del2@example.com',
+          pin: '246810',
+          pinConfirm: '246810',
+          existingUserDoc: { uid: 'uid_g_del2', talk2tmId: 'TTM-DEL2', accountStatus: 'deleting' },
+          storage: pinStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_del2',
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('login.errInvalidCredentials'),
+      'PIN setup conta deleting'
+    );
+    assert(
+      signOutCount === 1 && getAllLocalIdentities(pinStorage).length === 0,
+      'PIN setup para conta deleting deve fazer signOut e não persistir identidade local'
+    );
+
+    // 5. completeGooglePinSetupAndUpsert: falha remota parcial + retry idempotente preservando talk2tmId e docs existentes
+    const retryStorage = createMemoryStorage();
+    const fakeUsers = new Map<string, Record<string, unknown>>();
+    const fakeProfiles = new Map<string, Record<string, unknown>>();
+    const fakePrivacy = new Map<string, Record<string, unknown>>();
+    let profileFailOnce = true;
+    let privacyFailOnce = true;
+    let setUserCalls = 0;
+    let setProfileCalls = 0;
+    let setPrivacyCalls = 0;
+    const retryDeps = {
+      getCurrentUid: () => 'uid_g_retry',
+      getUserDoc: async (uid: string) => ({
+        exists: fakeUsers.has(uid),
+        data: fakeUsers.get(uid) || null,
+      }),
+      getUserProfileDoc: async (talk2tmId: string) => ({
+        exists: fakeProfiles.has(talk2tmId),
+        data: fakeProfiles.get(talk2tmId) || null,
+      }),
+      getUserPrivacyDoc: async (uid: string) => ({
+        exists: fakePrivacy.has(uid),
+        data: fakePrivacy.get(uid) || null,
+      }),
+      setUserDoc: async (uid: string, data: Record<string, unknown>) => {
+        setUserCalls += 1;
+        if (fakeUsers.has(uid)) {
+          throw new Error('users doc already exists - must not overwrite');
+        }
+        fakeUsers.set(uid, { ...data });
+      },
+      setUserProfileDoc: async (talk2tmId: string, data: Record<string, unknown>) => {
+        setProfileCalls += 1;
+        if (profileFailOnce) {
+          profileFailOnce = false;
+          throw new Error('profile write failed');
+        }
+        if (fakeProfiles.has(talk2tmId)) {
+          throw new Error('profile doc already exists - must not overwrite');
+        }
+        fakeProfiles.set(talk2tmId, { ...data });
+      },
+      setUserPrivacyDoc: async (uid: string, data: Record<string, unknown>) => {
+        setPrivacyCalls += 1;
+        if (privacyFailOnce) {
+          privacyFailOnce = false;
+          throw new Error('privacy write failed');
+        }
+        if (fakePrivacy.has(uid)) {
+          throw new Error('privacy doc already exists - must not overwrite');
+        }
+        fakePrivacy.set(uid, { ...data });
+      },
+    };
+
+    // Tentativa 1: users criado, userProfiles falha -> zero identidade local
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_retry',
+          email: 'retry@example.com',
+          displayName: 'RetryUser',
+          pin: '246810',
+          pinConfirm: '246810',
+          existingUserDoc: null,
+          storage: retryStorage,
+          deps: retryDeps as any,
+        }),
+      'profile write failed',
+      'Tentativa 1 falha em userProfiles'
+    );
+    const createdTalk2tmId = String(fakeUsers.get('uid_g_retry')?.talk2tmId || '');
+    const createdAtInitial = String(fakeUsers.get('uid_g_retry')?.createdAt || '');
+    assert(
+      Boolean(createdTalk2tmId) &&
+        fakeProfiles.size === 0 &&
+        getAllLocalIdentities(retryStorage).length === 0,
+      'Tentativa 1 parcial não pode salvar LocalIdentity'
+    );
+
+    // Tentativa 2 (wizard ainda envia existingUserDoc: null): preserva users, cria profile, falha privacy
+    await expectReject(
+      () =>
+        completeGooglePinSetupAndUpsert({
+          uid: 'uid_g_retry',
+          email: 'retry@example.com',
+          displayName: 'RetryUser',
+          pin: '246810',
+          pinConfirm: '246810',
+          existingUserDoc: null,
+          storage: retryStorage,
+          deps: retryDeps as any,
+        }),
+      'privacy write failed',
+      'Tentativa 2 falha em userPrivacy'
+    );
+    assert(
+      setUserCalls === 1 &&
+        fakeUsers.get('uid_g_retry')?.talk2tmId === createdTalk2tmId &&
+        fakeUsers.get('uid_g_retry')?.createdAt === createdAtInitial &&
+        fakeProfiles.has(createdTalk2tmId) &&
+        fakePrivacy.size === 0 &&
+        getAllLocalIdentities(retryStorage).length === 0,
+      'Tentativa 2 deve preservar users existente sem sobrescrever e não salvar LocalIdentity enquanto privacy falhar'
+    );
+
+    // Tentativa 3: não sobrescreve users nem profile, cria apenas privacy e conclui com mesmo talk2tmId
+    const retryOk = await completeGooglePinSetupAndUpsert({
+      uid: 'uid_g_retry',
+      email: 'retry@example.com',
+      displayName: 'RetryUser',
+      pin: '246810',
+      pinConfirm: '246810',
+      existingUserDoc: null,
+      storage: retryStorage,
+      deps: retryDeps as any,
+    });
+    assert(
+      retryOk.identity.talk2tmId === createdTalk2tmId &&
+        setUserCalls === 1 &&
+        setProfileCalls === 2 &&
+        setPrivacyCalls === 2 &&
+        fakePrivacy.has('uid_g_retry') &&
+        getAllLocalIdentities(retryStorage).some(
+          (a) => a.uid === 'uid_g_retry' && a.talk2tmId === createdTalk2tmId
+        ),
+      'Tentativa 3 deve concluir preservando talk2tmId e documentos já criados'
+    );
+
+    // 6. completeGooglePinSetupAndUpsert: sucesso preserva talk2tmId existente e grava após remoto
+    const updateCalls: string[] = [];
+    const existingRes = await completeGooglePinSetupAndUpsert({
+      uid: 'uid_g_ok',
+      email: 'ok@example.com',
+      displayName: 'Sofia',
+      pin: '246810',
+      pinConfirm: '246810',
+      existingUserDoc: { uid: 'uid_g_ok', talk2tmId: 'TTM-EXISTING1' },
+      storage: pinStorage,
+      deps: {
+        getCurrentUid: () => 'uid_g_ok',
+        updateUserDoc: async (uid, patch) => {
+          updateCalls.push(`${uid}:${String(patch.googleLinked)}`);
+        },
+      },
+    });
+    assert(
+      existingRes.identity.talk2tmId === 'TTM-EXISTING1' &&
+        existingRes.identity.pinLength === 6 &&
+        updateCalls.length === 1 &&
+        getAllLocalIdentities(pinStorage).some((a) => a.uid === 'uid_g_ok'),
+      'Sucesso com existingUserDoc deve preservar talk2tmId e atualizar Firestore antes do cofre local'
+    );
+
+    // 7. updateGoogleOnboardingHandle: username privado (permission-denied) bloqueia e não grava local
+    const handleStorage = createMemoryStorage();
+    upsertLocalIdentity(
+      {
+        ...existingRes.identity,
+        uid: 'uid_g_h',
+        talk2tmId: 'TTM-H001',
+        username: undefined,
+        displayName: 'Sofia',
+      },
+      true,
+      handleStorage
+    );
+    await expectReject(
+      () =>
+        updateGoogleOnboardingHandle({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          username: 'privado_taken',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001' } }),
+            getUserProfileDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', displayName: 'Sofia' } }),
+            getUsernameDoc: async () => {
+              const e = new Error('Missing or insufficient permissions') as Error & { code?: string };
+              e.code = 'permission-denied';
+              throw e;
+            },
+          },
+        }),
+      t('err.usernameInUse'),
+      'handle privado permission-denied'
+    );
+    assert(
+      !getAllLocalIdentities(handleStorage).find((a) => a.uid === 'uid_g_h')?.username,
+      'handle privado ocupado não pode atualizar identidade local'
+    );
+
+    // 7b. updateGoogleOnboardingHandle: conta deleting faz signOut e bloqueia
+    signOutCount = 0;
+    await expectReject(
+      () =>
+        updateGoogleOnboardingHandle({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          username: 'handle_del',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({
+              exists: true,
+              data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001', accountStatus: 'deleting' },
+            }),
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('login.errInvalidCredentials'),
+      'handle conta deleting'
+    );
+    assert(
+      signOutCount === 1 && !getAllLocalIdentities(handleStorage).find((a) => a.uid === 'uid_g_h')?.username,
+      'updateGoogleOnboardingHandle deve fazer signOut em conta deleting e não atualizar local'
+    );
+
+    // 8. updateGoogleOnboardingHandle: username já fixado diferente bloqueia alteração silenciosa
+    await expectReject(
+      () =>
+        updateGoogleOnboardingHandle({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          username: 'outro_handle',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001' } }),
+            getUserProfileDoc: async () => ({
+              exists: true,
+              data: { uid: 'uid_g_h', username: 'fixo_handle', displayName: 'fixo_handle' },
+            }),
+          },
+        }),
+      t('err.usernameInUse'),
+      'handle imutável já definido'
+    );
+
+    // 9. updateGoogleOnboardingHandle: falha de escrita remota aborta sem atualizar local
+    await expectReject(
+      () =>
+        updateGoogleOnboardingHandle({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          username: 'novo_valido',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001' } }),
+            getUserProfileDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', displayName: 'Sofia' } }),
+            getUsernameDoc: async () => ({ exists: false }),
+            setUsernameDoc: async () => {},
+            updateUserDoc: async () => {},
+            updateUserProfileDoc: async () => {
+              throw new Error('profile update failed');
+            },
+          },
+        }),
+      'profile update failed',
+      'handle falha remota'
+    );
+    assert(
+      !getAllLocalIdentities(handleStorage).find((a) => a.uid === 'uid_g_h')?.username,
+      'falha remota em updateGoogleOnboardingHandle não pode atualizar identidade local'
+    );
+
+    // 10. updateGoogleOnboardingPhone: usa displayName autoritativo do perfil e falha loud
+    let capturedPhoneDisplayName = '';
+    const phoneOk = await updateGoogleOnboardingPhone({
+      uid: 'uid_g_h',
+      talk2tmId: 'TTM-H001',
+      displayName: 'Nome Stale Local',
+      phone: '+244923456789',
+      storage: handleStorage,
+      deps: {
+        getCurrentUid: () => 'uid_g_h',
+        getUserDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001' } }),
+        getUserProfileDoc: async () => ({
+          exists: true,
+          data: { uid: 'uid_g_h', displayName: 'NomeAutoritativo' },
+        }),
+        getPhoneDoc: async () => ({ exists: false }),
+        setPhoneDoc: async (_hash, entry) => {
+          capturedPhoneDisplayName = entry.displayName;
+        },
+        updateUserDoc: async () => {},
+      },
+    });
+    assert(
+      capturedPhoneDisplayName === 'NomeAutoritativo' &&
+        Boolean(phoneOk.phoneHash) &&
+        getAllLocalIdentities(handleStorage).find((a) => a.uid === 'uid_g_h')?.phoneHash === phoneOk.phoneHash,
+      'updateGoogleOnboardingPhone deve usar displayName autoritativo de userProfiles e só salvar local após sucesso remoto'
+    );
+
+    // 10b. updateGoogleOnboardingPhone: conta deleting faz signOut e bloqueia
+    signOutCount = 0;
+    await expectReject(
+      () =>
+        updateGoogleOnboardingPhone({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          displayName: 'NomeAutoritativo',
+          phone: '+244923456781',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({
+              exists: true,
+              data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001', accountStatus: 'deleting' },
+            }),
+            signOutUser: async () => {
+              signOutCount += 1;
+            },
+          },
+        }),
+      t('login.errInvalidCredentials'),
+      'phone conta deleting'
+    );
+    assert(signOutCount === 1, 'updateGoogleOnboardingPhone deve fazer signOut em conta deleting');
+
+    // 11. updateGoogleOnboardingPhone: erro remoto em phoneLookup não atualiza local
+    await expectReject(
+      () =>
+        updateGoogleOnboardingPhone({
+          uid: 'uid_g_h',
+          talk2tmId: 'TTM-H001',
+          displayName: 'NomeAutoritativo',
+          phone: '+244923456780',
+          storage: handleStorage,
+          deps: {
+            getCurrentUid: () => 'uid_g_h',
+            getUserDoc: async () => ({ exists: true, data: { uid: 'uid_g_h', talk2tmId: 'TTM-H001' } }),
+            getUserProfileDoc: async () => ({
+              exists: true,
+              data: { uid: 'uid_g_h', displayName: 'NomeAutoritativo' },
+            }),
+            getPhoneDoc: async () => {
+              const e = new Error('denied') as Error & { code?: string };
+              e.code = 'permission-denied';
+              throw e;
+            },
+          },
+        }),
+      t('err.phoneInUse'),
+      'phone permission-denied'
+    );
+
+    // 12. Comportamento real de limpeza integral do GoogleOnboardingWizard.close()
+    let dismissedCount = 0;
+    let completedCount = 0;
+    const revokedUrls: string[] = [];
+    const prevURL = (globalThis as any).URL;
+    (globalThis as any).URL = {
+      ...prevURL,
+      revokeObjectURL: (u: string) => {
+        revokedUrls.push(u);
+      },
+    };
+    try {
+      const removedNodes: unknown[] = [];
+      const fakeRoot = {
+        parentElement: {
+          removeChild: (node: unknown) => {
+            removedNodes.push(node);
+          },
+        },
+      };
+      const wizard = new GoogleOnboardingWizard({} as HTMLElement, {
+        onCompleted: async () => {
+          completedCount += 1;
+        },
+        onDismiss: () => {
+          dismissedCount += 1;
+        },
+      });
+      const wAny = wizard as any;
+      wAny.rootEl = fakeRoot;
+      wAny.activePin = '246810';
+      wAny.activeIdentity = existingRes.identity;
+      wAny.googleAuth = {
+        uid: 'uid_g_ok',
+        email: 'ok@example.com',
+        displayName: 'Sofia',
+        photoUrl: null,
+        existingUserDoc: null,
+        existingLocalIdentity: null,
+        needsPinSetup: true,
+      };
+      wAny.progress = { uid: 'uid_g_ok', currentStep: 6, completedSteps: [], skippedSteps: [] };
+      wAny.currentStep = 6;
+      wAny.pinStage = 'confirm';
+      wAny.pendingPinFirst = '246810';
+      wAny.selectedSeeking = 'women';
+      wAny.selectedGender = 'man';
+      wAny.selectedPhotoFile = { name: 'foto.webp' };
+      wAny.photoPreviewUrl = 'blob:fake-preview';
+      wAny.isBusy = true;
+
+      wizard.close();
+      wAny.callbacks.onDismiss();
+      await wAny.callbacks.onCompleted(existingRes.identity, undefined);
+
+      assert(
+        removedNodes.length === 1 &&
+          wAny.rootEl === null &&
+          revokedUrls.length === 1 &&
+          revokedUrls[0] === 'blob:fake-preview' &&
+          wAny.activePin === undefined &&
+          wAny.activeIdentity === null &&
+          wAny.googleAuth === null &&
+          wAny.progress === null &&
+          wAny.currentStep === 1 &&
+          wAny.pinStage === 'enter' &&
+          wAny.pendingPinFirst === '' &&
+          wAny.selectedSeeking === '' &&
+          wAny.selectedGender === '' &&
+          wAny.selectedPhotoFile === null &&
+          wAny.photoPreviewUrl === null &&
+          wAny.isBusy === false &&
+          dismissedCount === 1 &&
+          completedCount === 1,
+        'wizard.close() deve limpar integralmente activePin/activeIdentity/googleAuth/progress e rascunhos sem invalidar callbacks'
+      );
+    } finally {
+      (globalThis as any).URL = prevURL;
+    }
+
+    // 13. Guided step recovery + contratos de sessão/wizard
+    assert(
+      findFirstMissingDatingStepForWizard({}) === 3 &&
+        findFirstMissingDatingStepForWizard({ nationality: 'AO' }) === 4 &&
+        findFirstMissingDatingStepForWizard({ nationality: 'AO', city: 'Luanda' }) === 6 &&
+        findFirstMissingDatingStepForWizard({
+          nationality: 'AO',
+          city: 'Luanda',
+          seeking: 'all',
+          age: 24,
+          adultConfirmed: true,
+        }) === 7 &&
+        findFirstMissingDatingStepForWizard({
+          nationality: 'AO',
+          city: 'Luanda',
+          seeking: 'all',
+          age: 24,
+          adultConfirmed: true,
+          gender: 'woman',
+        }) === null,
+      'findFirstMissingDatingStepForWizard deve apontar corretamente para o primeiro passo obrigatório em falta'
+    );
+
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const wizSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/google-onboarding-wizard.ts'),
+      'utf8'
+    );
+    const googleAuthSlice = appSrc.slice(
+      appSrc.indexOf('public async handleGoogleOneClickAuth('),
+      appSrc.indexOf('public async handleLoginWithIdentifier(')
+    );
+    assert(
+      googleAuthSlice.includes('closeGoogleOnboardingWizard()') &&
+        googleAuthSlice.includes('closeCurrentSessionBeforeAccountChange()') &&
+        domSrc.includes('this.googleOnboardingWizard.updateCallbacks(resolvedCallbacks)') &&
+        wizSrc.includes('private resetTransientState()') &&
+        wizSrc.includes('const completedPin = this.activePin;') &&
+        wizSrc.includes("this.pinStage === 'confirm'") &&
+        wizSrc.includes('pinConfirm: pin6') &&
+        wizSrc.includes('findFirstMissingDatingStepForWizard('),
+      'App, DOM e Wizard devem isolar sessão/callbacks, resetar rascunho, confirmar PIN de 6 dígitos e guiar passos em falta'
     );
   });
 

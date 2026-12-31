@@ -5344,11 +5344,14 @@ export class ChatUI {
     authRes: GooglePopupAuthResult,
     callbacks: Omit<GoogleOnboardingWizardCallbacks, 'extractError'>
   ): void {
+    const resolvedCallbacks: GoogleOnboardingWizardCallbacks = {
+      ...callbacks,
+      extractError: (err) => this.extractReadableError(err),
+    };
     if (!this.googleOnboardingWizard) {
-      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, {
-        ...callbacks,
-        extractError: (err) => this.extractReadableError(err),
-      });
+      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, resolvedCallbacks);
+    } else {
+      this.googleOnboardingWizard.updateCallbacks(resolvedCallbacks);
     }
     this.googleOnboardingWizard.openAfterGoogleAuth(authRes);
   }
@@ -5358,11 +5361,14 @@ export class ChatUI {
     pin: string | undefined,
     callbacks: Omit<GoogleOnboardingWizardCallbacks, 'extractError'>
   ): void {
+    const resolvedCallbacks: GoogleOnboardingWizardCallbacks = {
+      ...callbacks,
+      extractError: (err) => this.extractReadableError(err),
+    };
     if (!this.googleOnboardingWizard) {
-      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, {
-        ...callbacks,
-        extractError: (err) => this.extractReadableError(err),
-      });
+      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, resolvedCallbacks);
+    } else {
+      this.googleOnboardingWizard.updateCallbacks(resolvedCallbacks);
     }
     this.googleOnboardingWizard.openResumeForIdentity(identity, pin);
   }

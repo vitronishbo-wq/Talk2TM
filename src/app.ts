@@ -2920,6 +2920,10 @@ export class Talk2TMApp {
   }
 
   public async handleGoogleOneClickAuth(): Promise<void> {
+    this.ui.closeGoogleOnboardingWizard();
+    if (this.currentSession || getCurrentAuthUser()) {
+      await this.closeCurrentSessionBeforeAccountChange();
+    }
     const authRes = await signInWithGooglePopupAccount();
     const prog = getLocalOnboardingProgress(authRes.uid);
     if (!authRes.needsPinSetup && authRes.existingLocalIdentity && prog?.completed) {

@@ -61,6 +61,26 @@ export interface GoogleOnboardingWizardCallbacks {
   extractError?: (err: unknown) => string;
 }
 
+export function findFirstMissingDatingStepForWizard(
+  progress?: Pick<
+    LocalOnboardingProgress,
+    'nationality' | 'city' | 'seeking' | 'gender' | 'age' | 'adultConfirmed'
+  > | null
+): number | null {
+  if (!progress?.nationality?.trim()) return 3;
+  if (!progress?.city?.trim() || !normalizeCityKey(progress.city)) return 4;
+  if (
+    !progress?.seeking ||
+    progress.adultConfirmed !== true ||
+    !progress.age ||
+    progress.age < 18
+  ) {
+    return 6;
+  }
+  if (!progress?.gender) return 7;
+  return null;
+}
+
 export class GoogleOnboardingWizard {
   private container: HTMLElement;
   private callbacks: GoogleOnboardingWizardCallbacks;
@@ -77,6 +97,8 @@ export class GoogleOnboardingWizard {
   private primaryBtn!: HTMLButtonElement;
 
   private mode: 'pin_setup' | 'steps' = 'steps';
+  private pinStage: 'enter' | 'confirm' = 'enter';
+  private pendingPinFirst: string = '';
   private googleAuth: GooglePopupAuthResult | null = null;
   private activeIdentity: LocalIdentity | null = null;
   private activePin: string | undefined;
@@ -94,6 +116,7 @@ export class GoogleOnboardingWizard {
   private addressInput: HTMLInputElement | null = null;
   private ageInput: HTMLInputElement | null = null;
   private adultCheck: HTMLInputElement | null = null;
+  private guidedStepBtn: HTMLButtonElement | null = null;
   private selectedSeeking: DatingSeeking | '' = '';
   private selectedGender: DatingGender | '' = '';
   private selectedPhotoFile: File | null = null;
@@ -104,7 +127,40 @@ export class GoogleOnboardingWizard {
     this.callbacks = callbacks;
   }
 
+  public updateCallbacks(callbacks: GoogleOnboardingWizardCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  private resetTransientState(): void {
+    if (this.photoPreviewUrl && typeof URL !== 'undefined') {
+      URL.revokeObjectURL(this.photoPreviewUrl);
+    }
+    this.photoPreviewUrl = null;
+    this.selectedPhotoFile = null;
+    this.selectedSeeking = '';
+    this.selectedGender = '';
+    this.pinStage = 'enter';
+    this.pendingPinFirst = '';
+    this.activePin = undefined;
+    this.activeIdentity = null;
+    this.googleAuth = null;
+    this.progress = null;
+    this.currentStep = 1;
+    this.pin6Boxes = [];
+    this.pin6WrapEl = null;
+    this.handleInput = null;
+    this.phoneField = null;
+    this.nationalitySelect = null;
+    this.cityInput = null;
+    this.addressInput = null;
+    this.ageInput = null;
+    this.adultCheck = null;
+    this.guidedStepBtn = null;
+    this.isBusy = false;
+  }
+
   public openAfterGoogleAuth(authRes: GooglePopupAuthResult): void {
+    this.resetTransientState();
     this.googleAuth = authRes;
     this.activeIdentity = authRes.existingLocalIdentity;
     this.activePin = undefined;
@@ -129,6 +185,7 @@ export class GoogleOnboardingWizard {
   }
 
   public openResumeForIdentity(identity: LocalIdentity, pin?: string): void {
+    this.resetTransientState();
     this.googleAuth = null;
     this.activeIdentity = identity;
     this.activePin = pin;
@@ -152,10 +209,7 @@ export class GoogleOnboardingWizard {
   }
 
   public close(): void {
-    if (this.photoPreviewUrl && typeof URL !== 'undefined') {
-      URL.revokeObjectURL(this.photoPreviewUrl);
-      this.photoPreviewUrl = null;
-    }
+    this.resetTransientState();
     if (this.rootEl && this.rootEl.parentElement) {
       this.rootEl.parentElement.removeChild(this.rootEl);
     }
@@ -271,7 +325,8 @@ export class GoogleOnboardingWizard {
     if (busy) {
       this.primaryBtn.textContent = t('wizard.savingBtn');
     } else if (this.mode === 'pin_setup') {
-      this.primaryBtn.textContent = t('wizard.pinContinue');
+      this.primaryBtn.textContent =
+        this.pinStage === 'enter' ? t('wizard.continueBtn') : t('wizard.pinContinue');
     } else {
       this.primaryBtn.textContent =
         this.currentStep === 8 ? t('wizard.finishBtn') : t('wizard.continueBtn');
@@ -288,15 +343,21 @@ export class GoogleOnboardingWizard {
     this.addressInput = null;
     this.ageInput = null;
     this.adultCheck = null;
+    this.guidedStepBtn = null;
 
     if (this.mode === 'pin_setup') {
+      const isConfirm = this.pinStage === 'confirm';
       this.stepLabelEl.textContent = 'Talk2TM · PIN';
-      this.progressFillEl.style.width = '10%';
-      this.titleEl.textContent = t('wizard.pinTitle');
+      this.progressFillEl.style.width = isConfirm ? '16%' : '8%';
+      this.titleEl.textContent = isConfirm
+        ? t('onboarding.pinConfirmPlaceholder')
+        : t('wizard.pinTitle');
       this.subtitleEl.textContent = t('wizard.pinSubtitle');
-      this.backBtn.style.visibility = 'hidden';
+      this.backBtn.style.visibility = isConfirm ? 'visible' : 'hidden';
       this.skipBtn.style.display = 'none';
-      this.primaryBtn.textContent = t('wizard.pinContinue');
+      this.primaryBtn.textContent = isConfirm
+        ? t('wizard.pinContinue')
+        : t('wizard.continueBtn');
       this.renderPinSetupBody();
       return;
     }
@@ -356,7 +417,10 @@ export class GoogleOnboardingWizard {
       box.inputMode = 'numeric';
       box.pattern = '[0-9]*';
       box.maxLength = 1;
-      box.setAttribute('data-wizard-pin-index', String(i));
+      box.setAttribute(
+        this.pinStage === 'confirm' ? 'data-wizard-pin-confirm-index' : 'data-wizard-pin-index',
+        String(i)
+      );
       box.setAttribute('aria-label', t('lock.pinDigitAria', { index: i + 1 }));
 
       box.addEventListener('input', () => {
@@ -677,7 +741,16 @@ export class GoogleOnboardingWizard {
   }
 
   private handleBack(): void {
-    if (this.isBusy || this.mode === 'pin_setup' || this.currentStep <= 1) return;
+    if (this.isBusy) return;
+    if (this.mode === 'pin_setup') {
+      if (this.pinStage === 'confirm') {
+        this.pinStage = 'enter';
+        this.pendingPinFirst = '';
+        this.renderCurrentScreen();
+      }
+      return;
+    }
+    if (this.currentStep <= 1) return;
     this.currentStep -= 1;
     if (this.activeIdentity) {
       this.progress = saveLocalOnboardingProgress(
@@ -709,8 +782,9 @@ export class GoogleOnboardingWizard {
     );
 
     if (isLast) {
+      const completedPin = this.activePin;
       this.close();
-      await this.callbacks.onCompleted(identity, this.activePin);
+      await this.callbacks.onCompleted(identity, completedPin);
       return;
     }
 
@@ -728,6 +802,15 @@ export class GoogleOnboardingWizard {
         if (!/^\d{6}$/.test(pin6)) {
           throw new Error(t('onboarding.errPinFormat'));
         }
+        if (this.pinStage === 'enter') {
+          this.pendingPinFirst = pin6;
+          this.pinStage = 'confirm';
+          this.renderCurrentScreen();
+          return;
+        }
+        if (pin6 !== this.pendingPinFirst) {
+          throw new Error(t('onboarding.errPinMismatch'));
+        }
         const uid = this.googleAuth?.uid || this.activeIdentity?.uid;
         const email = this.googleAuth?.email || this.activeIdentity?.internalEmail || '';
         if (!uid) {
@@ -737,11 +820,14 @@ export class GoogleOnboardingWizard {
           uid,
           email,
           displayName: this.googleAuth?.displayName || this.activeIdentity?.displayName,
-          pin: pin6,
+          pin: this.pendingPinFirst,
+          pinConfirm: pin6,
           existingUserDoc: this.googleAuth?.existingUserDoc,
         });
         this.activeIdentity = identity;
-        this.activePin = pin6;
+        this.activePin = this.pendingPinFirst;
+        this.pendingPinFirst = '';
+        this.pinStage = 'enter';
         this.progress = progress;
         this.currentStep = progress.currentStep || 1;
         this.mode = 'steps';
@@ -942,6 +1028,28 @@ export class GoogleOnboardingWizard {
           city: latestProgress.city,
         });
         if (!remoteInput) {
+          const missingStep = findFirstMissingDatingStepForWizard(latestProgress);
+          if (missingStep !== null) {
+            this.guidedStepBtn?.remove();
+            const jumpBtn = document.createElement('button');
+            jumpBtn.type = 'button';
+            jumpBtn.className = 'ttm-lock-link';
+            jumpBtn.textContent = `${t('common.back')} — ${t('wizard.stepProgress', {
+              step: missingStep,
+              total: ONBOARDING_WIZARD_STEPS.length,
+            })}`;
+            jumpBtn.addEventListener('click', () => {
+              this.currentStep = missingStep;
+              this.progress = saveLocalOnboardingProgress(
+                identity.uid,
+                { currentStep: missingStep },
+                { merge: true }
+              );
+              this.renderCurrentScreen();
+            });
+            this.guidedStepBtn = jumpBtn;
+            this.bodyEl.appendChild(jumpBtn);
+          }
           throw new Error(t('wizard.errRequiredGeoForDating'));
         }
         const { profile } = await upsertOwnDatingProfileWithSyncMeta(
@@ -977,8 +1085,9 @@ export class GoogleOnboardingWizard {
         );
       }
 
+      const completedPin = this.activePin;
       this.close();
-      await this.callbacks.onCompleted(identity, this.activePin);
+      await this.callbacks.onCompleted(identity, completedPin);
     } catch (err) {
       if (this.mode === 'pin_setup' && this.pin6WrapEl) {
         this.pin6Boxes.forEach((b) => (b.value = ''));

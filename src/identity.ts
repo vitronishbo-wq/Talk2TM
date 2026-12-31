@@ -2905,39 +2905,138 @@ export interface GooglePopupAuthResult {
   needsPinSetup: boolean;
 }
 
+export interface GooglePopupAuthDeps {
+  signInPopup?: () => Promise<{
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    photoURL: string | null;
+    providerEmail?: string | null;
+  }>;
+  getUserDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserAccount> | null }>;
+  signOutUser?: () => Promise<void>;
+}
+
+export interface GooglePinSetupDeps {
+  getCurrentUid?: () => string | null;
+  getUserDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserAccount> | null }>;
+  getUserProfileDoc?: (talk2tmId: string) => Promise<{ exists: boolean; data?: Partial<UserProfile> | null }>;
+  getUserPrivacyDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserPrivacySettings> | null }>;
+  setUserDoc?: (uid: string, data: UserAccount) => Promise<void>;
+  setUserProfileDoc?: (talk2tmId: string, data: UserProfile) => Promise<void>;
+  setUserPrivacyDoc?: (uid: string, data: UserPrivacySettings) => Promise<void>;
+  updateUserDoc?: (uid: string, patch: Partial<UserAccount>) => Promise<void>;
+  signOutUser?: () => Promise<void>;
+}
+
+export interface GoogleHandleUpdateDeps {
+  getCurrentUid?: () => string | null;
+  getUserDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserAccount> | null }>;
+  getUserProfileDoc?: (talk2tmId: string) => Promise<{ exists: boolean; data?: Partial<UserProfile> | null }>;
+  getUsernameDoc?: (
+    usernameLower: string
+  ) => Promise<{ exists: boolean; data?: Partial<UsernameDirectoryEntry> | null }>;
+  setUsernameDoc?: (usernameLower: string, data: UsernameDirectoryEntry) => Promise<void>;
+  updateUserDoc?: (uid: string, patch: Partial<UserAccount>) => Promise<void>;
+  updateUserProfileDoc?: (talk2tmId: string, patch: Partial<UserProfile>) => Promise<void>;
+  signOutUser?: () => Promise<void>;
+}
+
+export interface GooglePhoneUpdateDeps {
+  getCurrentUid?: () => string | null;
+  getUserDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserAccount> | null }>;
+  getUserProfileDoc?: (talk2tmId: string) => Promise<{ exists: boolean; data?: Partial<UserProfile> | null }>;
+  getPhoneDoc?: (
+    phoneHash: string
+  ) => Promise<{ exists: boolean; data?: Partial<PhoneDirectoryEntry> | null }>;
+  setPhoneDoc?: (phoneHash: string, data: PhoneDirectoryEntry) => Promise<void>;
+  updateUserDoc?: (uid: string, patch: Partial<UserAccount>) => Promise<void>;
+  signOutUser?: () => Promise<void>;
+}
+
 export async function signInWithGooglePopupAccount(options?: {
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  deps?: GooglePopupAuthDeps;
 }): Promise<GooglePopupAuthResult> {
-  await initFirebase();
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDB();
-  if (!auth) {
-    throw new Error(t('err.firebaseUnavailable'));
-  }
+  const deps = options?.deps;
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
 
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
-  syncAuthState(cred.user);
-
-  const googleEmail = (getGoogleProviderEmail(cred.user) || cred.user.email || '').trim().toLowerCase();
-  const fallbackName = googleEmail ? googleEmail.split('@')[0] : 'Talk2TM';
-  const displayName = (cred.user.displayName || fallbackName).trim().slice(0, 30) || 'Talk2TM';
-
-  let existingUserDoc: Partial<UserAccount> | null = null;
-  if (db) {
-    try {
-      const userSnap = await getDoc(doc(db, 'users', cred.user.uid));
-      if (userSnap.exists()) {
-        existingUserDoc = userSnap.data() as Partial<UserAccount>;
-      }
-    } catch {
-      // Offline ou primeira sincronização posterior
+  if (!deps) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!auth || !db) {
+      throw new Error(t('err.firebaseUnavailable'));
     }
   }
 
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  let popupUser: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    photoURL: string | null;
+    providerEmail?: string | null;
+  };
+
+  if (deps?.signInPopup) {
+    popupUser = await deps.signInPopup();
+  } else {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth!, provider, browserPopupRedirectResolver);
+    syncAuthState(cred.user);
+    popupUser = {
+      uid: cred.user.uid,
+      email: cred.user.email,
+      displayName: cred.user.displayName,
+      photoURL: cred.user.photoURL,
+      providerEmail: getGoogleProviderEmail(cred.user),
+    };
+  }
+
+  const googleEmail = (popupUser.providerEmail || popupUser.email || '').trim().toLowerCase();
+  const fallbackName = googleEmail ? googleEmail.split('@')[0] : 'Talk2TM';
+  const displayName = (popupUser.displayName || fallbackName).trim().slice(0, 30) || 'Talk2TM';
+
+  let existingUserDoc: Partial<UserAccount> | null = null;
+  try {
+    if (deps?.getUserDoc) {
+      const userSnap = await deps.getUserDoc(popupUser.uid);
+      if (userSnap.exists) {
+        existingUserDoc = (userSnap.data || null) as Partial<UserAccount> | null;
+      }
+    } else if (db) {
+      const userSnap = await getDoc(doc(db, 'users', popupUser.uid));
+      if (userSnap.exists()) {
+        existingUserDoc = userSnap.data() as Partial<UserAccount>;
+      }
+    } else {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  } catch {
+    await doSignOut();
+    throw new Error(t('err.firebaseUnavailable'));
+  }
+
+  if (existingUserDoc?.accountStatus === 'deleting') {
+    await doSignOut();
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
   const existingLocalIdentity =
-    getAllLocalIdentities(options?.storage).find((a) => a.uid === cred.user.uid) || null;
+    getAllLocalIdentities(options?.storage).find((a) => a.uid === popupUser.uid) || null;
 
   const needsPinSetup = Boolean(
     !existingLocalIdentity ||
@@ -2947,10 +3046,10 @@ export async function signInWithGooglePopupAccount(options?: {
   );
 
   return {
-    uid: cred.user.uid,
+    uid: popupUser.uid,
     email: googleEmail,
     displayName,
-    photoUrl: cred.user.photoURL || null,
+    photoUrl: popupUser.photoURL || null,
     existingUserDoc,
     existingLocalIdentity,
     needsPinSetup,
@@ -2962,8 +3061,10 @@ export async function completeGooglePinSetupAndUpsert(params: {
   email: string;
   displayName?: string;
   pin: string;
+  pinConfirm: string;
   existingUserDoc?: Partial<UserAccount> | null;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  deps?: GooglePinSetupDeps;
 }): Promise<{
   identity: LocalIdentity;
   progress: LocalOnboardingProgress;
@@ -2972,17 +3073,79 @@ export async function completeGooglePinSetupAndUpsert(params: {
   if (!/^\d{6}$/.test(cleanPin)) {
     throw new Error(t('onboarding.errPinFormat'));
   }
-  const pinCheck = await validateLocalPin(cleanPin, false);
+  const cleanPinConfirm = typeof params.pinConfirm === 'string' ? params.pinConfirm.trim() : '';
+  if (!/^\d{6}$/.test(cleanPinConfirm)) {
+    throw new Error(t('onboarding.errPinFormat'));
+  }
+  if (cleanPinConfirm !== cleanPin) {
+    throw new Error(t('onboarding.errPinMismatch'));
+  }
+  const existingLocal = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid) || null;
+  const pinCheck = await validateLocalPin(cleanPin, true, existingLocal?.uid, params.storage);
   if (!pinCheck.valid) {
     throw new Error(pinCheck.error || t('onboarding.errPinInvalid'));
   }
 
-  await initFirebase();
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDB();
-  const existingLocal = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid) || null;
+  const deps = params.deps;
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
+
+  if (!deps) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!auth || !db) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+    if (auth.currentUser?.uid !== params.uid) {
+      throw new Error(t('app.activeSessionRequired'));
+    }
+  } else if (deps.getCurrentUid && deps.getCurrentUid() !== params.uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  let existingUserDoc: Partial<UserAccount> | null =
+    params.existingUserDoc !== undefined ? params.existingUserDoc : null;
+
+  const shouldReadLiveUserDoc =
+    params.existingUserDoc === undefined ||
+    (params.existingUserDoc === null && (!deps || Boolean(deps.getUserDoc)));
+
+  if (shouldReadLiveUserDoc) {
+    try {
+      if (deps?.getUserDoc) {
+        const userSnap = await deps.getUserDoc(params.uid);
+        existingUserDoc = userSnap.exists ? (userSnap.data || null) : null;
+      } else if (db) {
+        const userSnap = await getDoc(doc(db, 'users', params.uid));
+        existingUserDoc = userSnap.exists() ? (userSnap.data() as Partial<UserAccount>) : null;
+      } else {
+        throw new Error(t('err.firebaseUnavailable'));
+      }
+    } catch {
+      await doSignOut();
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  }
+
+  if (existingUserDoc?.accountStatus === 'deleting') {
+    await doSignOut();
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
   const talk2tmId =
-    (params.existingUserDoc?.talk2tmId || existingLocal?.talk2tmId || '').trim() ||
+    (existingUserDoc?.talk2tmId || existingLocal?.talk2tmId || '').trim() ||
     generateTalk2TMId();
   const cleanEmail = (params.email || existingLocal?.internalEmail || '').trim().toLowerCase();
   const displayName =
@@ -2990,21 +3153,61 @@ export async function completeGooglePinSetupAndUpsert(params: {
       .trim()
       .slice(0, 30) || 'Talk2TM';
   const username =
-    (params.existingUserDoc?.username || existingLocal?.username || '').trim() || undefined;
+    (existingUserDoc?.username || existingLocal?.username || '').trim() || undefined;
   const now = new Date().toISOString();
   const accountSalt = existingLocal?.accountSalt || bytesToHex(getRandomBytes(16));
   const vaultSecret = bytesToHex(getRandomBytes(24));
   const sealed = await sealVaultCredentialsBundle(vaultSecret, '', cleanPin);
 
-  if (db && auth?.currentUser?.uid === params.uid) {
-    if (!params.existingUserDoc) {
-      const userAccount: UserAccount = {
-        uid: params.uid,
-        talk2tmId,
-        createdAt: now,
+  if (!existingUserDoc) {
+    const userAccount: UserAccount = {
+      uid: params.uid,
+      talk2tmId,
+      createdAt: now,
+      googleLinked: true,
+      ...(username ? { username } : {}),
+    };
+    if (deps?.setUserDoc) {
+      await deps.setUserDoc(params.uid, userAccount);
+    } else if (db) {
+      await setDoc(doc(db, 'users', params.uid), userAccount);
+    } else {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  } else if (existingUserDoc.googleLinked !== true) {
+    if (deps?.updateUserDoc) {
+      await deps.updateUserDoc(params.uid, { googleLinked: true });
+    } else if (db) {
+      await updateDoc(doc(db, 'users', params.uid), {
         googleLinked: true,
-        ...(username ? { username } : {}),
-      };
+      });
+    } else {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  }
+
+  const shouldCheckOrCreateProfile = !deps || Boolean(deps.getUserProfileDoc) || Boolean(deps.setUserProfileDoc);
+  if (shouldCheckOrCreateProfile) {
+    let profileExists = false;
+    if (deps?.getUserProfileDoc) {
+      const profileSnap = await deps.getUserProfileDoc(talk2tmId);
+      profileExists = profileSnap.exists;
+      if (profileExists && profileSnap.data?.uid && profileSnap.data.uid !== params.uid) {
+        await doSignOut();
+        throw new Error(t('login.errInvalidCredentials'));
+      }
+    } else if (!deps && db) {
+      const profileSnap = await getDoc(doc(db, 'userProfiles', talk2tmId));
+      profileExists = profileSnap.exists();
+      if (profileExists) {
+        const pData = profileSnap.data() as Partial<UserProfile>;
+        if (pData?.uid && pData.uid !== params.uid) {
+          await doSignOut();
+          throw new Error(t('login.errInvalidCredentials'));
+        }
+      }
+    }
+    if (!profileExists && (deps?.setUserProfileDoc || (!deps && db))) {
       const userProfile: UserProfile = {
         talk2tmId,
         uid: params.uid,
@@ -3013,6 +3216,25 @@ export async function completeGooglePinSetupAndUpsert(params: {
         createdAt: now,
         ...(username ? { username } : {}),
       };
+      if (deps?.setUserProfileDoc) {
+        await deps.setUserProfileDoc(talk2tmId, userProfile);
+      } else if (db) {
+        await setDoc(doc(db, 'userProfiles', talk2tmId), userProfile);
+      }
+    }
+  }
+
+  const shouldCheckOrCreatePrivacy = !deps || Boolean(deps.getUserPrivacyDoc) || Boolean(deps.setUserPrivacyDoc);
+  if (shouldCheckOrCreatePrivacy) {
+    let privacyExists = false;
+    if (deps?.getUserPrivacyDoc) {
+      const privacySnap = await deps.getUserPrivacyDoc(params.uid);
+      privacyExists = privacySnap.exists;
+    } else if (!deps && db) {
+      const privacySnap = await getDoc(doc(db, 'userPrivacy', params.uid));
+      privacyExists = privacySnap.exists();
+    }
+    if (!privacyExists && (deps?.setUserPrivacyDoc || (!deps && db))) {
       const initialPrivacy: UserPrivacySettings = {
         uid: params.uid,
         visibility: 'public',
@@ -3021,16 +3243,14 @@ export async function completeGooglePinSetupAndUpsert(params: {
         publicNote: '',
         updatedAt: now,
       };
-      saveLocalCachedUserPrivacy(initialPrivacy);
-      await setDoc(doc(db, 'users', params.uid), userAccount).catch(() => {});
-      await Promise.allSettled([
-        setDoc(doc(db, 'userProfiles', talk2tmId), userProfile),
-        setDoc(doc(db, 'userPrivacy', params.uid), initialPrivacy),
-      ]);
-    } else {
-      await updateDoc(doc(db, 'users', params.uid), {
-        googleLinked: true,
-      }).catch(() => {});
+      if (deps?.setUserPrivacyDoc) {
+        await deps.setUserPrivacyDoc(params.uid, initialPrivacy);
+      } else if (db) {
+        await setDoc(doc(db, 'userPrivacy', params.uid), initialPrivacy);
+      }
+      if (!deps) {
+        saveLocalCachedUserPrivacy(initialPrivacy);
+      }
     }
   }
 
@@ -3041,8 +3261,8 @@ export async function completeGooglePinSetupAndUpsert(params: {
     displayName,
     internalEmail: cleanEmail || `${params.uid}@talk2tm.google`,
     emailVerified: true,
-    phoneHash: params.existingUserDoc?.phoneHash || existingLocal?.phoneHash || '',
-    phoneMasked: params.existingUserDoc?.phoneMasked || existingLocal?.phoneMasked || '',
+    phoneHash: existingUserDoc?.phoneHash || existingLocal?.phoneHash || '',
+    phoneMasked: existingUserDoc?.phoneMasked || existingLocal?.phoneMasked || '',
     accountSalt,
     googleLinked: true,
     ...(cleanEmail ? { googleEmail: cleanEmail } : {}),
@@ -3051,7 +3271,7 @@ export async function completeGooglePinSetupAndUpsert(params: {
     pinFastHash: sealed.pinFastHash,
     vaultIv: sealed.vaultIv,
     vaultCiphertext: sealed.vaultCiphertext,
-    createdAt: existingLocal?.createdAt || params.existingUserDoc?.createdAt || now,
+    createdAt: existingLocal?.createdAt || existingUserDoc?.createdAt || now,
   };
 
   upsertLocalIdentity(nextIdentity, true, params.storage);
@@ -3072,23 +3292,110 @@ export async function updateGoogleOnboardingHandle(params: {
   talk2tmId: string;
   username: string;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  deps?: GoogleHandleUpdateDeps;
 }): Promise<{ username: string; displayName: string }> {
   const check = validateUsername(params.username);
   if (!check.valid) {
     throw new Error(check.error || t('onboarding.errNameRequired'));
   }
 
-  await initFirebase();
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDB();
-  const now = new Date().toISOString();
+  const deps = params.deps;
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
 
-  if (db && auth?.currentUser?.uid === params.uid) {
-    const existingSnap = await getDoc(doc(db, 'usernames', check.usernameLower)).catch(() => null);
-    if (existingSnap && existingSnap.exists() && existingSnap.data()?.uid !== params.uid) {
-      throw new Error(t('err.usernameInUse'));
+  if (!deps) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!auth || !db) {
+      throw new Error(t('err.firebaseUnavailable'));
     }
+    if (auth.currentUser?.uid !== params.uid) {
+      throw new Error(t('app.activeSessionRequired'));
+    }
+  } else if (deps.getCurrentUid && deps.getCurrentUid() !== params.uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
 
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  const userSnap = deps?.getUserDoc
+    ? await deps.getUserDoc(params.uid)
+    : await getDoc(doc(db!, 'users', params.uid)).then((snap) => ({
+        exists: snap.exists(),
+        data: snap.exists() ? (snap.data() as Partial<UserAccount>) : null,
+      }));
+  if (!userSnap.exists) {
+    throw new Error(t('err.accountMetadataMissing'));
+  }
+  if (userSnap.data?.accountStatus === 'deleting') {
+    await doSignOut();
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
+  const profileSnap = deps?.getUserProfileDoc
+    ? await deps.getUserProfileDoc(params.talk2tmId)
+    : await getDoc(doc(db!, 'userProfiles', params.talk2tmId)).then((snap) => ({
+        exists: snap.exists(),
+        data: snap.exists() ? (snap.data() as Partial<UserProfile>) : null,
+      }));
+  const existingProfileUsername = (profileSnap.data?.username || '').trim();
+  if (existingProfileUsername) {
+    if (existingProfileUsername.toLowerCase() === check.usernameLower) {
+      const localExisting = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid);
+      if (localExisting) {
+        upsertLocalIdentity(
+          {
+            ...localExisting,
+            username: existingProfileUsername,
+            displayName: (profileSnap.data?.displayName || existingProfileUsername).trim(),
+          },
+          true,
+          params.storage
+        );
+      }
+      return {
+        username: existingProfileUsername,
+        displayName: (profileSnap.data?.displayName || existingProfileUsername).trim(),
+      };
+    }
+    throw new Error(t('err.usernameInUse'));
+  }
+
+  let usernameTakenPrivate = false;
+  const existingSnap = await (
+    deps?.getUsernameDoc
+      ? deps.getUsernameDoc(check.usernameLower)
+      : getDoc(doc(db!, 'usernames', check.usernameLower)).then((snap) => ({
+          exists: snap.exists(),
+          data: snap.exists() ? (snap.data() as Partial<UsernameDirectoryEntry>) : null,
+        }))
+  ).catch((err: any) => {
+    if (err?.code === 'permission-denied') {
+      usernameTakenPrivate = true;
+      return null;
+    }
+    throw err;
+  });
+
+  if (
+    usernameTakenPrivate ||
+    (existingSnap && existingSnap.exists && existingSnap.data?.uid !== params.uid)
+  ) {
+    throw new Error(t('err.usernameInUse'));
+  }
+
+  const now = new Date().toISOString();
+  if (!existingSnap || !existingSnap.exists) {
     const usernameEntry: UsernameDirectoryEntry = {
       usernameLower: check.usernameLower,
       username: check.username,
@@ -3097,14 +3404,36 @@ export async function updateGoogleOnboardingHandle(params: {
       visibility: 'public',
       createdAt: now,
     };
-    await Promise.allSettled([
-      setDoc(doc(db, 'usernames', check.usernameLower), usernameEntry),
-      updateDoc(doc(db, 'users', params.uid), { username: check.username }),
-      updateDoc(doc(db, 'userProfiles', params.talk2tmId), {
-        username: check.username,
-        displayName: check.username,
-      }),
-    ]);
+    try {
+      if (deps?.setUsernameDoc) {
+        await deps.setUsernameDoc(check.usernameLower, usernameEntry);
+      } else {
+        await setDoc(doc(db!, 'usernames', check.usernameLower), usernameEntry);
+      }
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'already-exists') {
+        throw new Error(t('err.usernameInUse'));
+      }
+      throw err;
+    }
+  }
+
+  if (deps?.updateUserDoc) {
+    await deps.updateUserDoc(params.uid, { username: check.username });
+  } else {
+    await updateDoc(doc(db!, 'users', params.uid), { username: check.username });
+  }
+
+  if (deps?.updateUserProfileDoc) {
+    await deps.updateUserProfileDoc(params.talk2tmId, {
+      username: check.username,
+      displayName: check.username,
+    });
+  } else {
+    await updateDoc(doc(db!, 'userProfiles', params.talk2tmId), {
+      username: check.username,
+      displayName: check.username,
+    });
   }
 
   const localExisting = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid);
@@ -3128,6 +3457,7 @@ export async function updateGoogleOnboardingPhone(params: {
   displayName: string;
   phone: string;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  deps?: GooglePhoneUpdateDeps;
 }): Promise<{ e164Phone: string; phoneHash: string; phoneMasked: string }> {
   const phoneCheck = normalizePhoneNumber(params.phone);
   if (!phoneCheck.valid || !phoneCheck.e164) {
@@ -3138,30 +3468,109 @@ export async function updateGoogleOnboardingPhone(params: {
   const phoneHash = await hashPhoneNumber(e164Phone);
   const phoneMasked = maskPhoneNumber(e164Phone);
 
-  await initFirebase();
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDB();
-  const now = new Date().toISOString();
+  const deps = params.deps;
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
 
-  if (db && auth?.currentUser?.uid === params.uid) {
-    const existingPhoneSnap = await getDoc(doc(db, 'phoneLookup', phoneHash)).catch(() => null);
-    if (existingPhoneSnap && existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== params.uid) {
+  if (!deps) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!auth || !db) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+    if (auth.currentUser?.uid !== params.uid) {
+      throw new Error(t('app.activeSessionRequired'));
+    }
+  } else if (deps.getCurrentUid && deps.getCurrentUid() !== params.uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  const userSnap = deps?.getUserDoc
+    ? await deps.getUserDoc(params.uid)
+    : await getDoc(doc(db!, 'users', params.uid)).then((snap) => ({
+        exists: snap.exists(),
+        data: snap.exists() ? (snap.data() as Partial<UserAccount>) : null,
+      }));
+  if (!userSnap.exists) {
+    throw new Error(t('err.accountMetadataMissing'));
+  }
+  if (userSnap.data?.accountStatus === 'deleting') {
+    await doSignOut();
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
+  const profileSnap = deps?.getUserProfileDoc
+    ? await deps.getUserProfileDoc(params.talk2tmId)
+    : await getDoc(doc(db!, 'userProfiles', params.talk2tmId)).then((snap) => ({
+        exists: snap.exists(),
+        data: snap.exists() ? (snap.data() as Partial<UserProfile>) : null,
+      }));
+  if (!profileSnap.exists) {
+    throw new Error(t('err.accountMetadataMissing'));
+  }
+
+  const existingPhoneSnap = await (
+    deps?.getPhoneDoc
+      ? deps.getPhoneDoc(phoneHash)
+      : getDoc(doc(db!, 'phoneLookup', phoneHash)).then((snap) => ({
+          exists: snap.exists(),
+          data: snap.exists() ? (snap.data() as Partial<PhoneDirectoryEntry>) : null,
+        }))
+  ).catch((err: any) => {
+    if (err?.code === 'permission-denied') {
       throw new Error(t('err.phoneInUse'));
     }
+    throw err;
+  });
 
+  if (existingPhoneSnap.exists && existingPhoneSnap.data?.uid !== params.uid) {
+    throw new Error(t('err.phoneInUse'));
+  }
+
+  const now = new Date().toISOString();
+  const authoritativeDisplayName =
+    (profileSnap.data?.displayName || params.displayName || 'Talk2TM').trim().slice(0, 30) ||
+    'Talk2TM';
+
+  if (!existingPhoneSnap.exists) {
     const directoryEntry: PhoneDirectoryEntry = {
       phoneHash,
       uid: params.uid,
       talk2tmId: params.talk2tmId,
-      displayName: (params.displayName || 'Talk2TM').trim().slice(0, 30) || 'Talk2TM',
+      displayName: authoritativeDisplayName,
       active: true,
       createdAt: now,
     };
+    try {
+      if (deps?.setPhoneDoc) {
+        await deps.setPhoneDoc(phoneHash, directoryEntry);
+      } else {
+        await setDoc(doc(db!, 'phoneLookup', phoneHash), directoryEntry);
+      }
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'already-exists') {
+        throw new Error(t('err.phoneInUse'));
+      }
+      throw err;
+    }
+  }
 
-    await Promise.allSettled([
-      updateDoc(doc(db, 'users', params.uid), { phoneHash, phoneMasked }),
-      setDoc(doc(db, 'phoneLookup', phoneHash), directoryEntry),
-    ]);
+  if (deps?.updateUserDoc) {
+    await deps.updateUserDoc(params.uid, { phoneHash, phoneMasked });
+  } else {
+    await updateDoc(doc(db!, 'users', params.uid), { phoneHash, phoneMasked });
   }
 
   const localExisting = getAllLocalIdentities(params.storage).find((a) => a.uid === params.uid);
