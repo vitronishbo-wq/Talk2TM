@@ -221,6 +221,7 @@ import {
   authenticateVaultIdentity,
   checkCurrentEmailActivation,
   completeEmailActivationInApp,
+  completeEmailPasswordlessSignIn,
   completePasswordResetInApp,
   deleteOwnAccountCompletely,
   findLocalIdentitiesByPin,
@@ -228,20 +229,24 @@ import {
   formatPinLockoutError,
   getActiveVaultPinLengths,
   getAllLocalIdentities,
+  getDefaultVaultProvider,
   getLocalIdentity,
   getLocalOnboardingProgress,
   getPinAttemptStatus,
   loginWithIdentifierAndPin,
   recordFailedPinAttempt,
   registerAccountWithEmail,
+  requestEmailPasswordlessLink,
   resendEmailActivationLink,
   resetPinAttemptGuard,
   restoreLocalIdentity,
+  rotateCleanLocalPin,
   sendRecoveryEmailLink,
   signInWithGooglePopupAccount,
   syncPortableAuthInBackground,
   unsealAuthSecretWithPin,
   updateLocalPinForAccount,
+  upsertLocalIdentity,
   verifyInAppPasswordResetCode,
   linkCurrentUserWithGoogle,
   LocalIdentity,
@@ -278,6 +283,7 @@ export class Talk2TMApp {
   private unsubscribeMonitorAuthWait: Unsubscribe | null = null;
   private cachedMonitorMessages: Message[] = [];
   private cachedMonitorChannel: Room | Conversation | null = null;
+  private pendingEmailLinkHref: string | null = null;
   private lastWakeUpFetchTime: number = 0;
   private isWakingUp: boolean = false;
   private outboxRetryTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -365,6 +371,16 @@ export class Talk2TMApp {
       },
       onGoogleAuth: async () => {
         await this.handleGoogleOneClickAuth();
+      },
+      onRequestEmailLink: async (email: string) => {
+        return await this.handleRequestEmailPasswordlessLink(email);
+      },
+      onConfirmPendingEmailLink: async (email: string) => {
+        const href = this.pendingEmailLinkHref || '';
+        if (!href) {
+          throw new Error(t('err.activationLinkExpired'));
+        }
+        await this.handleCompleteEmailPasswordlessLink(href, email);
       },
       onPwaInstalled: () => {
         this.handlePwaInstalledTrigger();
@@ -744,6 +760,59 @@ export class Talk2TMApp {
     const selectedAcc = selectedUid
       ? getAllLocalIdentities().find((a) => a.uid === selectedUid) || null
       : null;
+
+    // Contas limpas (Opção A / VaultProvider): desbloqueio exclusivamente local sem pinFastHash nem loginDirectory
+    const vaultProvider = getDefaultVaultProvider();
+    const cleanPinCandidate = (displayValue || inputSequence || '').trim();
+    if (/^\d{6}$/.test(cleanPinCandidate)) {
+      const candidatePool = selectedUid
+        ? getAllLocalIdentities().filter((a) => a.uid === selectedUid)
+        : getAllLocalIdentities();
+      const vaultBacked = candidatePool.filter(
+        (a) => !a.vaultCiphertext && vaultProvider.hasVault(a.uid)
+      );
+      if (vaultBacked.length > 0) {
+        this.isCheckingCustomPin = true;
+        try {
+          const matchedVaultAccounts: LocalIdentity[] = [];
+          for (const acc of vaultBacked) {
+            try {
+              await vaultProvider.unseal({ uid: acc.uid, pin: cleanPinCandidate });
+              matchedVaultAccounts.push(acc);
+            } catch {
+              // PIN não corresponde a este cofre local; tenta próximo candidato.
+            }
+          }
+          if (matchedVaultAccounts.length === 1) {
+            resetPinAttemptGuard();
+            await this.unlockWithLocalIdentity(matchedVaultAccounts[0], cleanPinCandidate, {
+              vaultVerified: true,
+            });
+            return true;
+          }
+          if (matchedVaultAccounts.length >= 2) {
+            resetPinAttemptGuard();
+            this.ui.clearLockAndCalculatorInputs();
+            this.ui.openAccountPickerModal(
+              matchedVaultAccounts,
+              async (selected) => {
+                await this.unlockWithLocalIdentity(selected, cleanPinCandidate, {
+                  vaultVerified: true,
+                });
+              },
+              () => this.ui.clearLockAndCalculatorInputs()
+            );
+            return true;
+          }
+          if (selectedUid && vaultBacked.some((a) => a.uid === selectedUid)) {
+            return false;
+          }
+        } finally {
+          this.isCheckingCustomPin = false;
+        }
+      }
+    }
+
     const lengths =
       selectedAcc && typeof selectedAcc.pinLength === 'number' && selectedAcc.pinLength >= 6
         ? [selectedAcc.pinLength]
@@ -2568,6 +2637,15 @@ export class Talk2TMApp {
         return;
       }
 
+      if (authFlow === 'emailSignIn' || (mode === 'signIn' && oobCode)) {
+        const fullHref = window.location.href;
+        if (window.history?.replaceState) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+        await this.handleCompleteEmailPasswordlessLink(fullHref);
+        return;
+      }
+
       const refCode = extractReferralCodeFromSearch(window.location.search);
       const inviteUsername = extractInviteUsernameFromSearch(window.location.search);
       if (refCode || inviteUsername) {
@@ -2643,7 +2721,7 @@ export class Talk2TMApp {
   private async unlockWithLocalIdentity(
     identity: LocalIdentity,
     pin?: string,
-    options?: { ephemeral?: boolean; skipPinCheckIfAuthed?: boolean }
+    options?: { ephemeral?: boolean; skipPinCheckIfAuthed?: boolean; vaultVerified?: boolean }
   ): Promise<boolean> {
     const wasEphemeralBefore = this.isEphemeralSession;
     const prevEphemeralUid = this.currentSession?.userId;
@@ -2696,8 +2774,10 @@ export class Talk2TMApp {
     const isSameAuthedUser = Boolean(
       options?.skipPinCheckIfAuthed && getCurrentAuthUser()?.uid === identity.uid
     );
+    const hasCleanVault =
+      !identity.vaultCiphertext && getDefaultVaultProvider().hasVault(identity.uid);
     // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
-    if (!isInternalEmail && !isSameAuthedUser) {
+    if (!isInternalEmail && !isSameAuthedUser && !options?.vaultVerified) {
       if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
         try {
           await unsealAuthSecretWithPin(identity, pin);
@@ -2705,6 +2785,16 @@ export class Talk2TMApp {
           this.resetSessionStateForSwitch();
           this.ui.showLockView();
           this.ui.showTemporaryNotice(t('err.localCredentialUnavailable'));
+          return false;
+        }
+        if (this.activeSwitchNonce !== switchNonce) return false;
+      } else if (pin && hasCleanVault) {
+        try {
+          await getDefaultVaultProvider().unseal({ uid: identity.uid, pin });
+        } catch {
+          this.resetSessionStateForSwitch();
+          this.ui.showLockView();
+          this.ui.showTemporaryNotice(t('lock.wrongPin'));
           return false;
         }
         if (this.activeSwitchNonce !== switchNonce) return false;
@@ -2791,7 +2881,12 @@ export class Talk2TMApp {
         if (changed && !isEphemeral) {
           saveSession(session);
         }
-        if (!isEphemeral && pin && (!authRes.identity.portableAuthSynced || authRes.identity.pendingAuthSync)) {
+        if (
+          !isEphemeral &&
+          pin &&
+          Boolean(authRes.identity.vaultCiphertext) &&
+          (!authRes.identity.portableAuthSynced || authRes.identity.pendingAuthSync)
+        ) {
           void syncPortableAuthInBackground(authRes.identity, pin);
         }
       }
@@ -2876,7 +2971,12 @@ export class Talk2TMApp {
         if (changed && !isEphemeral) {
           saveSession(session);
         }
-        if (!isEphemeral && pin && (!resolvedIdentity.portableAuthSynced || resolvedIdentity.pendingAuthSync)) {
+        if (
+          !isEphemeral &&
+          pin &&
+          Boolean(resolvedIdentity.vaultCiphertext) &&
+          (!resolvedIdentity.portableAuthSynced || resolvedIdentity.pendingAuthSync)
+        ) {
           void syncPortableAuthInBackground(resolvedIdentity, pin);
         }
       }
@@ -2889,22 +2989,26 @@ export class Talk2TMApp {
         this.attachUserBlocksSubscription(identity.uid);
         this.syncWeeklyActivityTelemetry(identity.uid);
         await this.openBilateralHub(session);
-        if (identity.googleLinked) {
-          const wizardProg = getLocalOnboardingProgress(identity.uid);
-          if (wizardProg && !wizardProg.completed) {
-            this.ui.openGoogleOnboardingResume(identity, pin, {
-              onCompleted: async (updatedIdentity) => {
-                if (this.currentSession && this.currentSession.userId === updatedIdentity.uid) {
-                  this.currentSession.username = updatedIdentity.username;
-                  this.currentSession.displayName = updatedIdentity.displayName;
-                  this.currentSession.phoneMasked = updatedIdentity.phoneMasked;
-                  saveSession(this.currentSession);
-                  this.ui.applyConnectSessionMeta(this.currentSession);
-                }
-                void recordFunnelMilestoneIfNeeded(updatedIdentity.uid, 'onboarding');
-              },
-            });
-          }
+        const wizardProg = getLocalOnboardingProgress(identity.uid);
+        const isCleanVaultAccount =
+          !identity.vaultCiphertext && getDefaultVaultProvider().hasVault(identity.uid);
+        const shouldResumeWizard =
+          (identity.googleLinked && Boolean(wizardProg && !wizardProg.completed)) ||
+          (isCleanVaultAccount &&
+            (identity.registrationCompleted === false || Boolean(wizardProg && !wizardProg.completed)));
+        if (shouldResumeWizard) {
+          this.ui.openGoogleOnboardingResume(identity, pin, {
+            onCompleted: async (updatedIdentity) => {
+              if (this.currentSession && this.currentSession.userId === updatedIdentity.uid) {
+                this.currentSession.username = updatedIdentity.username;
+                this.currentSession.displayName = updatedIdentity.displayName;
+                this.currentSession.phoneMasked = updatedIdentity.phoneMasked;
+                saveSession(this.currentSession);
+                this.ui.applyConnectSessionMeta(this.currentSession);
+              }
+              void recordFunnelMilestoneIfNeeded(updatedIdentity.uid, 'onboarding');
+            },
+          });
         }
       }
     }
@@ -2917,6 +3021,96 @@ export class Talk2TMApp {
     void this.handleGoogleOneClickAuth().catch(() => {
       // Alguns navegadores bloqueiam popup fora de clique direto; CTA Google segue visível no ecrã de entrada
     });
+  }
+
+  public async handleRequestEmailPasswordlessLink(email: string): Promise<{ email: string }> {
+    const res = await requestEmailPasswordlessLink({ email });
+    return { email: res.email };
+  }
+
+  public async handleCompleteEmailPasswordlessLink(
+    href: string,
+    explicitEmail?: string
+  ): Promise<void> {
+    this.ui.closeGoogleOnboardingWizard();
+    if (this.currentSession || getCurrentAuthUser()) {
+      await this.closeCurrentSessionBeforeAccountChange();
+    }
+    this.pendingEmailLinkHref = href;
+    try {
+      const res = await completeEmailPasswordlessSignIn({
+        href,
+        email: explicitEmail,
+      });
+      this.pendingEmailLinkHref = null;
+      const existingLocal = getAllLocalIdentities().find((a) => a.uid === res.uid) || null;
+      const hasVault = getDefaultVaultProvider().hasVault(res.uid);
+      const resolvedUsername = res.username || existingLocal?.username;
+      const resolvedPhoneHash = res.phoneHash || existingLocal?.phoneHash;
+      const resolvedPhoneMasked = res.phoneMasked || existingLocal?.phoneMasked;
+      const localMeta: LocalIdentity = {
+        uid: res.uid,
+        talk2tmId: res.talk2tmId,
+        ...(resolvedUsername ? { username: resolvedUsername } : {}),
+        displayName: existingLocal?.displayName || res.displayName,
+        internalEmail: res.email,
+        emailVerified: Boolean(res.emailVerified),
+        ...(resolvedPhoneHash ? { phoneHash: resolvedPhoneHash } : {}),
+        ...(resolvedPhoneMasked ? { phoneMasked: resolvedPhoneMasked } : {}),
+        registrationCompleted: Boolean(
+          res.registrationCompleted || existingLocal?.registrationCompleted
+        ),
+        pinLength: 6,
+        createdAt: res.createdAt || existingLocal?.createdAt || new Date().toISOString(),
+      };
+      if (hasVault && res.vaultStatus !== 'seal_failed') {
+        upsertLocalIdentity(localMeta, true);
+        await this.unlockWithLocalIdentity(localMeta, undefined, {
+          skipPinCheckIfAuthed: true,
+        });
+        return;
+      }
+      this.ui.openUnifiedOnboardingAfterEmailAuth(
+        {
+          uid: res.uid,
+          talk2tmId: res.talk2tmId,
+          createdAt: localMeta.createdAt,
+          displayName: localMeta.displayName,
+          email: res.email,
+          emailVerified: Boolean(res.emailVerified),
+          needsPinSetup: true,
+          registrationCompleted: Boolean(localMeta.registrationCompleted),
+          username: localMeta.username,
+          phoneHash: localMeta.phoneHash,
+          phoneMasked: localMeta.phoneMasked,
+          vaultError: res.vaultError,
+          existingLocalIdentity: existingLocal,
+        },
+        {
+          onCompleted: async (identity, pin) => {
+            await this.unlockWithLocalIdentity(identity, pin, {
+              skipPinCheckIfAuthed: true,
+              vaultVerified: Boolean(pin),
+            });
+          },
+        }
+      );
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Confirma o teu e-mail')) {
+        this.ui.promptEmailLinkConfirmation();
+        if (explicitEmail) {
+          throw err;
+        }
+        return;
+      }
+      this.pendingEmailLinkHref = null;
+      this.ui.showLockView();
+      this.ui.showTemporaryNotice(msg || t('err.activationLinkExpired'));
+      if (explicitEmail) {
+        throw err;
+      }
+    }
   }
 
   public async handleGoogleOneClickAuth(): Promise<void> {
@@ -3171,6 +3365,18 @@ export class Talk2TMApp {
     }
     const uid = this.currentSession.userId;
     const cleanNewPin = newPin.trim();
+    const localAcc = getAllLocalIdentities().find((a) => a.uid === uid) || null;
+    if (!localAcc?.vaultCiphertext && getDefaultVaultProvider().hasVault(uid)) {
+      // Conta limpa (Opção A / VaultProvider): rotação exclusivamente local, sem tocar Auth nem loginDirectory
+      await rotateCleanLocalPin({
+        uid,
+        currentPin,
+        newPin: cleanNewPin,
+        newPinConfirm: cleanNewPin,
+      });
+      this.activeUnlockPin = cleanNewPin;
+      return;
+    }
     const updated = await updateLocalPinForAccount(uid, currentPin, cleanNewPin);
     this.activeUnlockPin = cleanNewPin;
     if (!this.isEphemeralSession) {

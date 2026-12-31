@@ -8419,6 +8419,66 @@ html, body {
   justify-content: center;
 }
 
+.ttm-lock-email-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.ttm-lock-email-notice {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(186, 230, 253, 0.94);
+  background: rgba(14, 116, 144, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  border-radius: 12px;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+.ttm-lock-email-notice:empty {
+  display: none;
+}
+
+.ttm-lock-email-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(147, 197, 253, 0.32);
+}
+
+.ttm-lock-email-confirm-title {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #e2e8f0;
+  text-align: center;
+}
+
+.ttm-lock-or-sep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(186, 204, 255, 0.56);
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  width: 100%;
+}
+
+.ttm-lock-or-sep::before,
+.ttm-lock-or-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
 .ttm-wizard-shell {
   position: fixed;
   inset: 0;

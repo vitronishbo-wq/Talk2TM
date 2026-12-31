@@ -34,6 +34,10 @@ import {
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
+  getAdditionalUserInfo,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -51,6 +55,13 @@ import {
   verifyBeforeUpdateEmail,
   User,
 } from 'firebase/auth';
+import {
+  KeyValueStorage,
+  VaultProvider,
+  VaultRecordMeta,
+  WebCryptoVaultProvider,
+  validateSixDigitPinWithConfirm,
+} from './vault-provider';
 import {
   doc,
   setDoc,
@@ -3588,3 +3599,864 @@ export async function updateGoogleOnboardingPhone(params: {
   return { e164Phone, phoneHash, phoneMasked };
 }
 
+// ============================================================================
+// OPÇÃO A / ETAPA 1 — IDENTIDADE LIMPA SEM PASSWORD FORÇADA & VAULTPROVIDER
+// ============================================================================
+//
+// PRÉ-REQUISITO EXTERNO NÃO VERIFICADO (Firebase Console):
+// - Ativar "Email link (passwordless sign-in)" em Authentication -> Sign-in method -> Email/Password.
+// - Validar Authorized Domains (localhost, domínio PWA e futuros domínios de deep link Android/iOS).
+// - Não assumir nem alterar configuração do Firebase Console automaticamente a partir deste módulo.
+//
+// Garantias desta seção (isolada da Fase 1 e sem dependência de loginDirectory):
+// - O PIN local de 6 dígitos NUNCA deriva nem é enviado como credencial do Firebase Auth.
+// - Nenhuma função existente da Fase 1 (Google OAuth / wizard) nem loginDirectory foi alterada.
+// - Falha na leitura de `users/{uid}` NUNCA aciona `user.delete()`.
+// - `user.delete()` só ocorre se: (a) a conta Auth tiver sido criada nesta mesma operação
+//   E (b) releitura independente confirmar `users/{uid}` inexistente.
+// - Falha de `vaultProvider.seal()` após escritas Firestore NUNCA apaga a conta Firebase:
+//   devolve estado explicitamente recuperável (`vaultStatus: 'seal_failed'`).
+
+export { validateSixDigitPinWithConfirm };
+export type { VaultProvider, VaultRecordMeta, KeyValueStorage };
+
+const PENDING_EMAIL_LINK_STORAGE_KEY = 'talk2tm_pending_email_link_v1';
+
+let defaultVaultProviderInstance: VaultProvider | null = null;
+
+export function setDefaultVaultProvider(provider: VaultProvider | null): void {
+  defaultVaultProviderInstance = provider;
+}
+
+export function getDefaultVaultProvider(): VaultProvider {
+  if (!defaultVaultProviderInstance) {
+    defaultVaultProviderInstance = new WebCryptoVaultProvider();
+  }
+  return defaultVaultProviderInstance;
+}
+
+export interface CleanAccountDocsDeps {
+  getUserDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserAccount> | null }>;
+  setUserDoc?: (uid: string, data: UserAccount) => Promise<void>;
+  getUserProfileDoc?: (talk2tmId: string) => Promise<{ exists: boolean; data?: Partial<UserProfile> | null }>;
+  setUserProfileDoc?: (talk2tmId: string, data: UserProfile) => Promise<void>;
+  getUserPrivacyDoc?: (uid: string) => Promise<{ exists: boolean; data?: Partial<UserPrivacySettings> | null }>;
+  setUserPrivacyDoc?: (uid: string, data: UserPrivacySettings) => Promise<void>;
+  signOutUser?: () => Promise<void>;
+  syncAuth?: (user: User | null) => void;
+}
+
+export interface EnsureCleanAccountDocsResult {
+  uid: string;
+  talk2tmId: string;
+  createdAt: string;
+  displayName: string;
+  username?: string;
+  phoneHash?: string;
+  phoneMasked?: string;
+  registrationCompleted: boolean;
+  createdUsersDoc: boolean;
+  createdProfileDoc: boolean;
+  createdPrivacyDoc: boolean;
+}
+
+export interface PasswordlessEmailLinkDeps {
+  sendSignInLink?: (email: string, actionCodeSettings: { url: string; handleCodeInApp: boolean }) => Promise<void>;
+}
+
+export interface CleanPasswordlessSignInDeps extends CleanAccountDocsDeps {
+  isSignInLink?: (href: string) => boolean;
+  signInWithLink?: (email: string, href: string) => Promise<{
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    emailVerified: boolean;
+    isNewUser: boolean;
+    deleteUser?: () => Promise<void>;
+  }>;
+  deleteCurrentUser?: () => Promise<void>;
+}
+
+export type CleanVaultSetupStatus = 'sealed' | 'pending_pin' | 'seal_failed';
+
+export interface CleanEmailPasswordlessSignInResult {
+  uid: string;
+  talk2tmId: string;
+  createdAt: string;
+  displayName: string;
+  username?: string;
+  phoneHash?: string;
+  phoneMasked?: string;
+  email: string;
+  emailVerified: boolean;
+  isNewUser: boolean;
+  registrationCompleted: boolean;
+  accountDocsReady: true;
+  vaultStatus: CleanVaultSetupStatus;
+  needsPinSetup: boolean;
+  vaultMeta?: VaultRecordMeta;
+  vaultError?: string;
+  createdUsersDoc: boolean;
+  createdProfileDoc: boolean;
+  createdPrivacyDoc: boolean;
+}
+
+function mapPasswordlessEmailAuthError(err: any): Error {
+  const code = typeof err?.code === 'string' ? err.code : '';
+  if (code === 'auth/invalid-email') {
+    return new Error(t('err.invalidEmail'));
+  }
+  if (code === 'auth/too-many-requests') {
+    return new Error(t('err.tooManyRequests'));
+  }
+  if (code === 'auth/network-request-failed') {
+    return new Error(t('login.errNetworkRequired'));
+  }
+  if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
+    return new Error('O link de acesso é inválido ou expirou. Solicita um novo link por e-mail.');
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return new Error(
+      'O acesso por link de e-mail não está ativo neste projeto. Verifica a configuração externa no Firebase Console.'
+    );
+  }
+  if (code === 'auth/user-disabled') {
+    return new Error('Não foi possível iniciar sessão com esta conta.');
+  }
+  return new Error(err?.message || 'Não foi possível concluir o acesso por e-mail.');
+}
+
+function resolvePendingEmailStorage(storage?: KeyValueStorage): KeyValueStorage | null {
+  if (storage) return storage;
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+function buildCleanEmailContinueUrl(overrideUrl?: string): string {
+  const cleanOverride = typeof overrideUrl === 'string' ? overrideUrl.trim() : '';
+  if (cleanOverride) return cleanOverride;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://talk2tm.web.app';
+  return `${origin}/?authFlow=emailSignIn`;
+}
+
+/**
+ * Solicita link passwordless do Firebase Auth (Email Link).
+ * Não exige palavra-passe tradicional e não usa PIN local nem `loginDirectory`.
+ *
+ * Pré-requisito externo não verificado: toggle "Email link" e Authorized Domains no Firebase Console.
+ */
+export async function requestEmailPasswordlessLink(params: {
+  email: string;
+  continueUrl?: string;
+  storage?: KeyValueStorage;
+  deps?: PasswordlessEmailLinkDeps;
+}): Promise<{ email: string; continueUrl: string }> {
+  const emailCheck = validateAccountEmail(params.email);
+  if (!emailCheck.valid || !emailCheck.email) {
+    throw new Error(emailCheck.error || t('onboarding.errEmailInvalid'));
+  }
+  const cleanEmail = emailCheck.email;
+  const continueUrl = buildCleanEmailContinueUrl(params.continueUrl);
+  const actionCodeSettings = {
+    url: continueUrl,
+    handleCodeInApp: true,
+  };
+
+  try {
+    if (params.deps?.sendSignInLink) {
+      await params.deps.sendSignInLink(cleanEmail, actionCodeSettings);
+    } else {
+      await initFirebase();
+      const auth = getFirebaseAuth();
+      if (!auth) {
+        throw new Error(t('err.firebaseUnavailable'));
+      }
+      await sendSignInLinkToEmail(auth, cleanEmail, actionCodeSettings);
+    }
+  } catch (err: any) {
+    throw mapPasswordlessEmailAuthError(err);
+  }
+
+  const storage = resolvePendingEmailStorage(params.storage);
+  if (storage) {
+    storage.setItem(PENDING_EMAIL_LINK_STORAGE_KEY, cleanEmail);
+  }
+
+  return { email: cleanEmail, continueUrl };
+}
+
+/**
+ * Garante de forma estritamente idempotente e ordenada:
+ * `users/{uid}` -> `userProfiles/{talk2tmId}` -> `userPrivacy/{uid}`.
+ *
+ * - Preserva `uid`, `talk2tmId`, `createdAt`, `username`, `phoneHash`, `phoneMasked` existentes.
+ * - Bloqueia contas com `accountStatus === 'deleting'` e colisões de `userProfiles.uid`.
+ * - Nunca grava `emailVerified`, `email`, `photoUrl` ou passos detalhados do wizard em `users/{uid}`.
+ * - Não executa `user.delete()` em nenhuma circunstância (essa decisão pertence ao chamador
+ *   com confirmação independente de ausência de `users/{uid}`).
+ */
+export async function ensureCleanAccountDocuments(params: {
+  uid: string;
+  defaultDisplayName?: string;
+  deps?: CleanAccountDocsDeps;
+}): Promise<EnsureCleanAccountDocsResult> {
+  const uid = (params.uid || '').trim();
+  if (!uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+
+  const deps = params.deps;
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
+
+  if (!deps?.getUserDoc || !deps?.setUserDoc || !deps?.getUserProfileDoc || !deps?.setUserProfileDoc || !deps?.getUserPrivacyDoc || !deps?.setUserPrivacyDoc) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!db && (!deps?.getUserDoc || !deps?.setUserDoc)) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  }
+
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (deps?.syncAuth) {
+      deps.syncAuth(null);
+    } else if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  // 1. Leitura de users/{uid} (falha aqui propaga erro sem assumir conta nova)
+  let userSnap: { exists: boolean; data?: Partial<UserAccount> | null };
+  if (deps?.getUserDoc) {
+    userSnap = await deps.getUserDoc(uid);
+  } else {
+    const rawSnap = await getDoc(doc(db!, 'users', uid));
+    userSnap = {
+      exists: rawSnap.exists(),
+      data: rawSnap.exists() ? (rawSnap.data() as Partial<UserAccount>) : null,
+    };
+  }
+
+  let existingUser = userSnap.exists ? (userSnap.data || null) : null;
+  if (existingUser?.accountStatus === 'deleting') {
+    await doSignOut();
+    throw new Error(t('login.errInvalidCredentials'));
+  }
+
+  const now = new Date().toISOString();
+  let createdUsersDoc = false;
+  if (!userSnap.exists) {
+    const newUserAccount: UserAccount = {
+      uid,
+      talk2tmId: generateTalk2TMId(),
+      createdAt: now,
+      registrationCompleted: false,
+    };
+    if (deps?.setUserDoc) {
+      await deps.setUserDoc(uid, newUserAccount);
+    } else {
+      await setDoc(doc(db!, 'users', uid), newUserAccount);
+    }
+    existingUser = newUserAccount;
+    createdUsersDoc = true;
+  }
+
+  const talk2tmId = (existingUser?.talk2tmId || '').trim();
+  const createdAt = (existingUser?.createdAt || now).trim();
+  if (!talk2tmId) {
+    throw new Error(t('err.accountMetadataMissing'));
+  }
+
+  const safeDisplayName =
+    (existingUser?.username || params.defaultDisplayName || 'Talk2TM').trim().slice(0, 30) ||
+    'Talk2TM';
+
+  // 2. userProfiles/{talk2tmId}
+  let profileSnap: { exists: boolean; data?: Partial<UserProfile> | null };
+  if (deps?.getUserProfileDoc) {
+    profileSnap = await deps.getUserProfileDoc(talk2tmId);
+  } else {
+    const rawProfile = await getDoc(doc(db!, 'userProfiles', talk2tmId));
+    profileSnap = {
+      exists: rawProfile.exists(),
+      data: rawProfile.exists() ? (rawProfile.data() as Partial<UserProfile>) : null,
+    };
+  }
+
+  let createdProfileDoc = false;
+  let finalDisplayName = safeDisplayName;
+  let finalUsername = (existingUser?.username || '').trim() || undefined;
+
+  if (profileSnap.exists) {
+    const pData = profileSnap.data || null;
+    if (pData?.uid && pData.uid !== uid) {
+      await doSignOut();
+      throw new Error(t('login.errInvalidCredentials'));
+    }
+    finalDisplayName = (pData?.displayName || safeDisplayName).trim().slice(0, 30) || 'Talk2TM';
+    finalUsername = (pData?.username || finalUsername || '').trim() || undefined;
+  } else {
+    const newProfile: UserProfile = {
+      talk2tmId,
+      uid,
+      displayName: safeDisplayName,
+      active: true,
+      createdAt,
+      ...(finalUsername ? { username: finalUsername } : {}),
+    };
+    if (deps?.setUserProfileDoc) {
+      await deps.setUserProfileDoc(talk2tmId, newProfile);
+    } else {
+      await setDoc(doc(db!, 'userProfiles', talk2tmId), newProfile);
+    }
+    createdProfileDoc = true;
+  }
+
+  // 3. userPrivacy/{uid}
+  let privacySnap: { exists: boolean; data?: Partial<UserPrivacySettings> | null };
+  if (deps?.getUserPrivacyDoc) {
+    privacySnap = await deps.getUserPrivacyDoc(uid);
+  } else {
+    const rawPrivacy = await getDoc(doc(db!, 'userPrivacy', uid));
+    privacySnap = {
+      exists: rawPrivacy.exists(),
+      data: rawPrivacy.exists() ? (rawPrivacy.data() as Partial<UserPrivacySettings>) : null,
+    };
+  }
+
+  let createdPrivacyDoc = false;
+  if (!privacySnap.exists) {
+    const initialPrivacy: UserPrivacySettings = {
+      uid,
+      visibility: 'public',
+      showUsername: true,
+      showPhoto: false,
+      publicNote: '',
+      updatedAt: now,
+    };
+    if (deps?.setUserPrivacyDoc) {
+      await deps.setUserPrivacyDoc(uid, initialPrivacy);
+    } else {
+      await setDoc(doc(db!, 'userPrivacy', uid), initialPrivacy);
+    }
+    createdPrivacyDoc = true;
+  }
+
+  return {
+    uid,
+    talk2tmId,
+    createdAt,
+    displayName: finalDisplayName,
+    ...(finalUsername ? { username: finalUsername } : {}),
+    ...(existingUser?.phoneHash ? { phoneHash: existingUser.phoneHash } : {}),
+    ...(existingUser?.phoneMasked ? { phoneMasked: existingUser.phoneMasked } : {}),
+    registrationCompleted: Boolean(existingUser?.registrationCompleted),
+    createdUsersDoc,
+    createdProfileDoc,
+    createdPrivacyDoc,
+  };
+}
+
+/**
+ * Conclui login/registo passwordless por Email Link, garante documentos Firestore
+ * em ordem estrita e opcionalmente inicializa o cofre local `VaultProvider`.
+ *
+ * Regras críticas de segurança (Etapa 1):
+ * - Falha de leitura de `users/{uid}` NUNCA chama `user.delete()`.
+ * - Compensação `user.delete()` só é tentada se:
+ *   (1) `isNewUser === true` (conta Auth criada nesta mesma operação),
+ *   (2) a falha ocorreu na tentativa de criar `users/{uid}` (após leitura inicial bem-sucedida confirmar ausência), E
+ *   (3) uma releitura independente confirmar `users/{uid}` ainda inexistente.
+ * - Se as 3 escritas Firestore forem concluídas e `vaultProvider.seal()` falhar,
+ *   NÃO apaga nem desloga a conta Firebase: devolve `vaultStatus: 'seal_failed'`
+ *   e `needsPinSetup: true` para recuperação limpa do cofre.
+ */
+export async function completeEmailPasswordlessSignIn(params: {
+  href?: string;
+  email?: string;
+  pin?: string;
+  pinConfirm?: string;
+  vaultPayload?: string;
+  storage?: KeyValueStorage;
+  deps?: CleanPasswordlessSignInDeps;
+  vaultProvider?: VaultProvider;
+}): Promise<CleanEmailPasswordlessSignInResult> {
+  const deps = params.deps;
+  const href =
+    (params.href || (typeof window !== 'undefined' ? window.location.href : '')).trim();
+  if (!href) {
+    throw new Error('Link de acesso por e-mail inválido.');
+  }
+
+  // Se o chamador enviou PIN já na entrada, valida antes de tocar no Firebase Auth
+  const hasPinInput = params.pin !== undefined || params.pinConfirm !== undefined;
+  let validatedPin: string | null = null;
+  if (hasPinInput) {
+    const pinCheck = validateSixDigitPinWithConfirm(params.pin || '', params.pinConfirm || '');
+    if (pinCheck.valid === false) {
+      throw new Error(pinCheck.error);
+    }
+    validatedPin = pinCheck.pin;
+  }
+
+  let auth: ReturnType<typeof getFirebaseAuth> = null;
+  let db: ReturnType<typeof getFirebaseDB> = null;
+  if (!deps?.signInWithLink || !deps?.isSignInLink) {
+    await initFirebase();
+    auth = getFirebaseAuth();
+    db = getFirebaseDB();
+    if (!auth) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+  }
+
+  const isLinkValid = deps?.isSignInLink
+    ? deps.isSignInLink(href)
+    : isSignInWithEmailLink(auth!, href);
+  if (!isLinkValid) {
+    throw new Error('O link informado não é um link válido de acesso por e-mail.');
+  }
+
+  const storage = resolvePendingEmailStorage(params.storage);
+  const storedPendingEmail = storage?.getItem(PENDING_EMAIL_LINK_STORAGE_KEY) || '';
+  const emailCandidate = (params.email || storedPendingEmail || '').trim();
+  const emailCheck = validateAccountEmail(emailCandidate);
+  if (!emailCheck.valid || !emailCheck.email) {
+    throw new Error('Confirma o teu e-mail para concluir o acesso neste dispositivo.');
+  }
+  const cleanEmail = emailCheck.email;
+
+  let signedUser: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    emailVerified: boolean;
+    isNewUser: boolean;
+    deleteUser?: () => Promise<void>;
+  };
+
+  try {
+    if (deps?.signInWithLink) {
+      signedUser = await deps.signInWithLink(cleanEmail, href);
+    } else {
+      const cred = await signInWithEmailLink(auth!, cleanEmail, href);
+      const info = getAdditionalUserInfo(cred);
+      syncAuthState(cred.user);
+      signedUser = {
+        uid: cred.user.uid,
+        email: cred.user.email,
+        displayName: cred.user.displayName,
+        emailVerified: Boolean(cred.user.emailVerified),
+        isNewUser: Boolean(info?.isNewUser),
+        deleteUser: () => cred.user.delete(),
+      };
+    }
+  } catch (err: any) {
+    throw mapPasswordlessEmailAuthError(err);
+  }
+
+  if (storage && storedPendingEmail) {
+    storage.removeItem(PENDING_EMAIL_LINK_STORAGE_KEY);
+  }
+
+  const doSignOut = async (): Promise<void> => {
+    if (deps?.signOutUser) {
+      await deps.signOutUser().catch(() => {});
+    } else if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    if (deps?.syncAuth) {
+      deps.syncAuth(null);
+    } else if (!deps) {
+      syncAuthState(null);
+    }
+  };
+
+  const doDeleteUser = async (): Promise<void> => {
+    if (deps?.deleteCurrentUser) {
+      await deps.deleteCurrentUser();
+      return;
+    }
+    if (signedUser.deleteUser) {
+      await signedUser.deleteUser();
+      return;
+    }
+    if (auth?.currentUser && auth.currentUser.uid === signedUser.uid) {
+      await auth.currentUser.delete();
+      return;
+    }
+    throw new Error('Não foi possível remover a conta temporária no Firebase Auth.');
+  };
+
+  const readUserDocIndependent = async (): Promise<{
+    exists: boolean;
+    data?: Partial<UserAccount> | null;
+  }> => {
+    if (deps?.getUserDoc) {
+      return deps.getUserDoc(signedUser.uid);
+    }
+    const targetDb = db || getFirebaseDB();
+    if (!targetDb) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+    const snap = await getDoc(doc(targetDb, 'users', signedUser.uid));
+    return {
+      exists: snap.exists(),
+      data: snap.exists() ? (snap.data() as Partial<UserAccount>) : null,
+    };
+  };
+
+  // Rastreio fino para garantir Correção 1:
+  // - Falha na leitura inicial de users/{uid} NUNCA aciona user.delete().
+  // - Só compensa com user.delete() se releitura independente confirmar ausência
+  //   E a escrita de users/{uid} tiver sido tentada para conta recém-criada.
+  let initialUserReadSucceeded = false;
+  let initialUserExisted = false;
+  let attemptedUsersWrite = false;
+  let usersWriteSucceeded = false;
+
+  const trackedDeps: CleanAccountDocsDeps = {
+    ...deps,
+    getUserDoc: async (uid) => {
+      const snap = await readUserDocIndependent();
+      if (uid === signedUser.uid) {
+        initialUserReadSucceeded = true;
+        initialUserExisted = snap.exists;
+      }
+      return snap;
+    },
+    setUserDoc: async (uid, data) => {
+      if (uid === signedUser.uid) {
+        attemptedUsersWrite = true;
+      }
+      if (deps?.setUserDoc) {
+        await deps.setUserDoc(uid, data);
+      } else {
+        const targetDb = db || getFirebaseDB();
+        if (!targetDb) {
+          throw new Error(t('err.firebaseUnavailable'));
+        }
+        await setDoc(doc(targetDb, 'users', uid), data);
+      }
+      if (uid === signedUser.uid) {
+        usersWriteSucceeded = true;
+      }
+    },
+  };
+
+  let docsResult: EnsureCleanAccountDocsResult;
+  try {
+    docsResult = await ensureCleanAccountDocuments({
+      uid: signedUser.uid,
+      defaultDisplayName:
+        signedUser.displayName || cleanEmail.split('@')[0] || 'Talk2TM',
+      deps: trackedDeps,
+    });
+  } catch (err: any) {
+    // Compensação estritamente limitada:
+    // NUNCA apagar em falha de leitura de users/{uid}, nem após setDoc(users) concluir com sucesso,
+    // nem se users/{uid} já existia.
+    const canConsiderDelete =
+      signedUser.isNewUser &&
+      initialUserReadSucceeded &&
+      !initialUserExisted &&
+      attemptedUsersWrite &&
+      !usersWriteSucceeded;
+
+    if (canConsiderDelete) {
+      let confirmedAbsent = false;
+      try {
+        const recheck = await readUserDocIndependent();
+        confirmedAbsent = !recheck.exists;
+      } catch {
+        // Releitura falhou -> não há prova de ausência; preservar conta e sessão para recuperação.
+        confirmedAbsent = false;
+      }
+
+      if (confirmedAbsent) {
+        try {
+          await doDeleteUser();
+          if (deps?.syncAuth) {
+            deps.syncAuth(null);
+          } else if (!deps) {
+            syncAuthState(null);
+          }
+        } catch {
+          // Delete falhou -> encerrar sessão e sinalizar erro explícito sem sucesso local.
+          await doSignOut();
+          throw new Error(
+            'Não foi possível concluir nem desfazer a criação da conta. Tenta recuperar o acesso pelo mesmo e-mail.'
+          );
+        }
+      }
+    }
+
+    throw err instanceof Error ? err : new Error(t('err.finalizeSignupFailed'));
+  }
+
+  const finalEmail = (signedUser.email || cleanEmail).trim().toLowerCase();
+
+  if (!validatedPin) {
+    return {
+      uid: docsResult.uid,
+      talk2tmId: docsResult.talk2tmId,
+      createdAt: docsResult.createdAt,
+      displayName: docsResult.displayName,
+      ...(docsResult.username ? { username: docsResult.username } : {}),
+      ...(docsResult.phoneHash ? { phoneHash: docsResult.phoneHash } : {}),
+      ...(docsResult.phoneMasked ? { phoneMasked: docsResult.phoneMasked } : {}),
+      email: finalEmail,
+      emailVerified: Boolean(signedUser.emailVerified),
+      isNewUser: signedUser.isNewUser,
+      registrationCompleted: docsResult.registrationCompleted,
+      accountDocsReady: true,
+      vaultStatus: 'pending_pin',
+      needsPinSetup: true,
+      createdUsersDoc: docsResult.createdUsersDoc,
+      createdProfileDoc: docsResult.createdProfileDoc,
+      createdPrivacyDoc: docsResult.createdPrivacyDoc,
+    };
+  }
+
+  // Correção 2: se as 3 escritas Firestore concluíram e vaultProvider.seal() falhar,
+  // NÃO apagar nem deslogar a conta Firebase. Devolver estado explicitamente recuperável.
+  const vault = params.vaultProvider || getDefaultVaultProvider();
+  const payload =
+    typeof params.vaultPayload === 'string'
+      ? params.vaultPayload
+      : JSON.stringify({
+          v: 1,
+          uid: docsResult.uid,
+          talk2tmId: docsResult.talk2tmId,
+          authMode: 'passwordless-local-vault',
+        });
+
+  try {
+    const vaultMeta = await vault.seal({
+      uid: docsResult.uid,
+      pin: validatedPin,
+      pinConfirm: validatedPin,
+      payload,
+    });
+    return {
+      uid: docsResult.uid,
+      talk2tmId: docsResult.talk2tmId,
+      createdAt: docsResult.createdAt,
+      displayName: docsResult.displayName,
+      ...(docsResult.username ? { username: docsResult.username } : {}),
+      ...(docsResult.phoneHash ? { phoneHash: docsResult.phoneHash } : {}),
+      ...(docsResult.phoneMasked ? { phoneMasked: docsResult.phoneMasked } : {}),
+      email: finalEmail,
+      emailVerified: Boolean(signedUser.emailVerified),
+      isNewUser: signedUser.isNewUser,
+      registrationCompleted: docsResult.registrationCompleted,
+      accountDocsReady: true,
+      vaultStatus: 'sealed',
+      needsPinSetup: false,
+      vaultMeta,
+      createdUsersDoc: docsResult.createdUsersDoc,
+      createdProfileDoc: docsResult.createdProfileDoc,
+      createdPrivacyDoc: docsResult.createdPrivacyDoc,
+    };
+  } catch (sealErr: any) {
+    return {
+      uid: docsResult.uid,
+      talk2tmId: docsResult.talk2tmId,
+      createdAt: docsResult.createdAt,
+      displayName: docsResult.displayName,
+      ...(docsResult.username ? { username: docsResult.username } : {}),
+      ...(docsResult.phoneHash ? { phoneHash: docsResult.phoneHash } : {}),
+      ...(docsResult.phoneMasked ? { phoneMasked: docsResult.phoneMasked } : {}),
+      email: finalEmail,
+      emailVerified: Boolean(signedUser.emailVerified),
+      isNewUser: signedUser.isNewUser,
+      registrationCompleted: docsResult.registrationCompleted,
+      accountDocsReady: true,
+      vaultStatus: 'seal_failed',
+      needsPinSetup: true,
+      vaultError:
+        sealErr instanceof Error && sealErr.message
+          ? sealErr.message
+          : 'Não foi possível proteger o cofre local neste dispositivo. Define o PIN novamente.',
+      createdUsersDoc: docsResult.createdUsersDoc,
+      createdProfileDoc: docsResult.createdProfileDoc,
+      createdPrivacyDoc: docsResult.createdPrivacyDoc,
+    };
+  }
+}
+
+/**
+ * Configura (ou reconfigura) apenas o cofre local `VaultProvider` com PIN de 6 dígitos confirmado.
+ * Nunca altera credenciais do Firebase Auth nem escreve em `loginDirectory`.
+ */
+export async function setupCleanLocalVaultPin(params: {
+  uid: string;
+  pin: string;
+  pinConfirm: string;
+  payload?: string;
+  vaultProvider?: VaultProvider;
+}): Promise<VaultRecordMeta> {
+  const uid = (params.uid || '').trim();
+  if (!uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+  const pinCheck = validateSixDigitPinWithConfirm(params.pin, params.pinConfirm);
+  if (pinCheck.valid === false) {
+    throw new Error(pinCheck.error);
+  }
+  const vault = params.vaultProvider || getDefaultVaultProvider();
+  const payload =
+    typeof params.payload === 'string'
+      ? params.payload
+      : JSON.stringify({ v: 1, uid, authMode: 'passwordless-local-vault' });
+  return vault.seal({
+    uid,
+    pin: pinCheck.pin,
+    pinConfirm: pinCheck.pin,
+    payload,
+  });
+}
+
+/**
+ * Altera exclusivamente o PIN local no `VaultProvider`.
+ * Zero chamadas ao Firebase Auth, zero `pendingAuthSync`, zero `loginDirectory`.
+ */
+export async function rotateCleanLocalPin(params: {
+  uid: string;
+  currentPin: string;
+  newPin: string;
+  newPinConfirm: string;
+  vaultProvider?: VaultProvider;
+}): Promise<VaultRecordMeta> {
+  const uid = (params.uid || '').trim();
+  if (!uid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+  const vault = params.vaultProvider || getDefaultVaultProvider();
+  return vault.rotatePin({
+    uid,
+    currentPin: params.currentPin,
+    newPin: params.newPin,
+    newPinConfirm: params.newPinConfirm,
+  });
+}
+
+/**
+ * Recupera de forma idempotente uma conta já reautenticada (Email Link ou Google OAuth):
+ * garante `users/{uid} -> userProfiles/{talk2tmId} -> userPrivacy/{uid}` preservando
+ * `uid`, `talk2tmId` e `createdAt`, e opcionalmente inicializa o cofre local sem
+ * apagar a conta Firebase caso o cofre falhe.
+ */
+export async function recoverCleanAccountState(params: {
+  uid: string;
+  defaultDisplayName?: string;
+  pin?: string;
+  pinConfirm?: string;
+  vaultPayload?: string;
+  deps?: CleanAccountDocsDeps;
+  vaultProvider?: VaultProvider;
+}): Promise<{
+  docs: EnsureCleanAccountDocsResult;
+  vaultStatus: CleanVaultSetupStatus;
+  needsPinSetup: boolean;
+  vaultMeta?: VaultRecordMeta;
+  vaultError?: string;
+}> {
+  const docs = await ensureCleanAccountDocuments({
+    uid: params.uid,
+    defaultDisplayName: params.defaultDisplayName,
+    deps: params.deps,
+  });
+
+  if (params.pin === undefined && params.pinConfirm === undefined) {
+    return {
+      docs,
+      vaultStatus: 'pending_pin',
+      needsPinSetup: true,
+    };
+  }
+
+  const vault = params.vaultProvider || getDefaultVaultProvider();
+  const payload =
+    typeof params.vaultPayload === 'string'
+      ? params.vaultPayload
+      : JSON.stringify({
+          v: 1,
+          uid: docs.uid,
+          talk2tmId: docs.talk2tmId,
+          authMode: 'passwordless-local-vault',
+        });
+
+  try {
+    const vaultMeta = await vault.seal({
+      uid: docs.uid,
+      pin: params.pin || '',
+      pinConfirm: params.pinConfirm || '',
+      payload,
+    });
+    return {
+      docs,
+      vaultStatus: 'sealed',
+      needsPinSetup: false,
+      vaultMeta,
+    };
+  } catch (sealErr: any) {
+    return {
+      docs,
+      vaultStatus: 'seal_failed',
+      needsPinSetup: true,
+      vaultError:
+        sealErr instanceof Error && sealErr.message
+          ? sealErr.message
+          : 'Não foi possível proteger o cofre local neste dispositivo. Define o PIN novamente.',
+    };
+  }
+}
+
+/**
+ * Marca `registrationCompleted: true` em `users/{uid}` (e no registo local, se existir)
+ * após conclusão dos passos obrigatórios comuns (@username + telefone).
+ * Compatível com `firestore.rules` sem alterações.
+ */
+export async function markAccountRegistrationCompleted(
+  uid: string,
+  options?: {
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+    updateUserDoc?: (targetUid: string, patch: Partial<UserAccount>) => Promise<void>;
+  }
+): Promise<void> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) {
+    throw new Error(t('app.activeSessionRequired'));
+  }
+  if (options?.updateUserDoc) {
+    await options.updateUserDoc(cleanUid, { registrationCompleted: true });
+  } else {
+    await initFirebase();
+    const db = getFirebaseDB();
+    if (!db) {
+      throw new Error(t('err.firebaseUnavailable'));
+    }
+    await updateDoc(doc(db, 'users', cleanUid), { registrationCompleted: true });
+  }
+  const existing = getAllLocalIdentities(options?.storage).find((a) => a.uid === cleanUid);
+  if (existing) {
+    upsertLocalIdentity(
+      {
+        ...existing,
+        registrationCompleted: true,
+      },
+      true,
+      options?.storage
+    );
+  }
+}

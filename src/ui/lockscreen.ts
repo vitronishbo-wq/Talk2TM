@@ -50,6 +50,8 @@ export interface Talk2TMLockCallbacks {
   onOpenLogin?: () => void;
   onOpenAdminCamera?: () => Promise<void> | void;
   onGoogleAuth?: () => Promise<void> | void;
+  onRequestEmailLink?: (email: string) => Promise<{ email: string }>;
+  onConfirmPendingEmailLink?: (email: string) => Promise<void>;
   onSelectLocale?: (locale: SupportedLocale) => void | Promise<void>;
   resolveAccountPhoto?: (uid: string) => string | undefined;
   extractError?: (err: unknown) => string;
@@ -104,6 +106,21 @@ export class Talk2TMLockScreen {
   private pinToggleBtn!: HTMLButtonElement;
   private isPinRevealed = false;
   private isManualIdentifierOpen = false;
+  private isLegacyFormExpanded = false;
+  private isEmailConfirmOpen = false;
+  private isEmailSending = false;
+  private emailBlockEl!: HTMLElement;
+  private emailLabelEl!: HTMLLabelElement;
+  private emailInput!: HTMLInputElement;
+  private emailSubmitBtn!: HTMLButtonElement;
+  private emailSubmitTextEl!: HTMLElement;
+  private emailNoticeEl!: HTMLElement;
+  private emailOrSepEl!: HTMLElement;
+  private emailConfirmWrapEl!: HTMLElement;
+  private emailConfirmTitleEl!: HTMLElement;
+  private emailConfirmInput!: HTMLInputElement;
+  private emailConfirmBtn!: HTMLButtonElement;
+  private emailConfirmCancelBtn!: HTMLButtonElement;
   private feedbackEl!: HTMLElement;
   private submitBtn!: HTMLButtonElement;
   private submitSpinnerEl!: HTMLElement;
@@ -344,7 +361,15 @@ export class Talk2TMLockScreen {
     this.identifierBackBtn.setAttribute('aria-label', t('common.back'));
     this.identifierBackBtn.addEventListener('click', () => {
       const accounts = getAllLocalIdentities();
+      if (this.isLegacyFormExpanded && accounts.length === 0) {
+        this.isLegacyFormExpanded = false;
+        this.clearFeedback();
+        this.syncIdentifierFieldVisibility();
+        setTimeout(() => this.emailInput?.focus(), 20);
+        return;
+      }
       if (accounts.length > 0) {
+        this.isLegacyFormExpanded = false;
         this.selectLocalProfile(accounts[0].uid, true);
       }
     });
@@ -550,15 +575,127 @@ export class Talk2TMLockScreen {
     this.contingencyBtnEl.textContent = t('lock.contingencyBtn');
     this.contingencyBtnEl.addEventListener('click', () => {
       this.isManualIdentifierOpen = true;
+      this.isLegacyFormExpanded = true;
+      this.isEmailConfirmOpen = false;
       this.clearPinInput();
       this.clearFeedback();
       this.syncIdentifierFieldVisibility();
       setTimeout(() => {
         if (this.isVisible) {
-          this.pinInput?.focus();
+          if (this.selectedUid) {
+            this.pinInput?.focus();
+          } else {
+            this.identifierInput?.focus();
+          }
         }
       }, 20);
     });
+
+    // Fluxo passwordless minimalista: E-mail + Continuar (sem exigir palavra-passe tradicional)
+    this.emailBlockEl = document.createElement('div');
+    this.emailBlockEl.className = 'ttm-lock-email-block';
+
+    this.emailLabelEl = document.createElement('label');
+    this.emailLabelEl.className = 'sr-only';
+    this.emailLabelEl.htmlFor = 'ttm-email-link-input';
+    this.emailLabelEl.textContent = t('lock.emailLabel');
+
+    this.emailInput = document.createElement('input');
+    this.emailInput.type = 'email';
+    this.emailInput.id = 'ttm-email-link-input';
+    this.emailInput.className = 'ttm-input ttm-input-left ttm-lock-input';
+    this.emailInput.placeholder = t('lock.emailPlaceholder');
+    this.emailInput.autocomplete = 'email';
+    this.emailInput.autocapitalize = 'none';
+    this.emailInput.spellcheck = false;
+    this.emailInput.maxLength = 120;
+    this.emailInput.addEventListener('input', () => {
+      this.clearFeedback();
+      if (this.emailNoticeEl) this.emailNoticeEl.textContent = '';
+    });
+    this.emailInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.handleEmailLinkRequest();
+      }
+    });
+
+    this.emailSubmitBtn = document.createElement('button');
+    this.emailSubmitBtn.type = 'button';
+    this.emailSubmitBtn.id = 'ttm-email-link-submit-btn';
+    this.emailSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large ttm-lock-email-submit-btn';
+    this.emailSubmitTextEl = document.createElement('span');
+    this.emailSubmitTextEl.textContent = t('lock.emailContinueBtn');
+    this.emailSubmitBtn.appendChild(this.emailSubmitTextEl);
+    this.emailSubmitBtn.addEventListener('click', () => {
+      void this.handleEmailLinkRequest();
+    });
+
+    this.emailNoticeEl = document.createElement('div');
+    this.emailNoticeEl.id = 'ttm-email-link-notice';
+    this.emailNoticeEl.className = 'ttm-lock-email-notice';
+    this.emailNoticeEl.setAttribute('role', 'status');
+    this.emailNoticeEl.setAttribute('aria-live', 'polite');
+
+    this.emailOrSepEl = document.createElement('div');
+    this.emailOrSepEl.className = 'ttm-lock-or-sep';
+    this.emailOrSepEl.textContent = t('lock.emailOrDivider');
+
+    this.emailBlockEl.appendChild(this.emailLabelEl);
+    this.emailBlockEl.appendChild(this.emailInput);
+    this.emailBlockEl.appendChild(this.emailSubmitBtn);
+    this.emailBlockEl.appendChild(this.emailNoticeEl);
+    this.emailBlockEl.appendChild(this.emailOrSepEl);
+
+    // Confirmação leve de e-mail para Email Link aberto noutro dispositivo
+    this.emailConfirmWrapEl = document.createElement('div');
+    this.emailConfirmWrapEl.className = 'ttm-lock-email-confirm';
+    this.emailConfirmWrapEl.style.display = 'none';
+
+    this.emailConfirmTitleEl = document.createElement('p');
+    this.emailConfirmTitleEl.className = 'ttm-lock-email-confirm-title';
+    this.emailConfirmTitleEl.textContent = t('lock.emailConfirmTitle');
+
+    this.emailConfirmInput = document.createElement('input');
+    this.emailConfirmInput.type = 'email';
+    this.emailConfirmInput.id = 'ttm-email-link-confirm-input';
+    this.emailConfirmInput.className = 'ttm-input ttm-input-left ttm-lock-input';
+    this.emailConfirmInput.placeholder = t('lock.emailPlaceholder');
+    this.emailConfirmInput.autocomplete = 'email';
+    this.emailConfirmInput.autocapitalize = 'none';
+    this.emailConfirmInput.spellcheck = false;
+    this.emailConfirmInput.maxLength = 120;
+    this.emailConfirmInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.handleEmailLinkConfirm();
+      }
+    });
+
+    this.emailConfirmBtn = document.createElement('button');
+    this.emailConfirmBtn.type = 'button';
+    this.emailConfirmBtn.id = 'ttm-email-link-confirm-btn';
+    this.emailConfirmBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
+    this.emailConfirmBtn.textContent = t('lock.emailConfirmBtn');
+    this.emailConfirmBtn.addEventListener('click', () => {
+      void this.handleEmailLinkConfirm();
+    });
+
+    this.emailConfirmCancelBtn = document.createElement('button');
+    this.emailConfirmCancelBtn.type = 'button';
+    this.emailConfirmCancelBtn.className = 'ttm-lock-link';
+    this.emailConfirmCancelBtn.textContent = t('lock.emailConfirmCancelBtn');
+    this.emailConfirmCancelBtn.addEventListener('click', () => {
+      this.isEmailConfirmOpen = false;
+      if (this.emailConfirmInput) this.emailConfirmInput.value = '';
+      this.clearFeedback();
+      this.syncIdentifierFieldVisibility();
+    });
+
+    this.emailConfirmWrapEl.appendChild(this.emailConfirmTitleEl);
+    this.emailConfirmWrapEl.appendChild(this.emailConfirmInput);
+    this.emailConfirmWrapEl.appendChild(this.emailConfirmBtn);
+    this.emailConfirmWrapEl.appendChild(this.emailConfirmCancelBtn);
 
     this.googleBtnEl = document.createElement('button');
     this.googleBtnEl.type = 'button';
@@ -581,12 +718,14 @@ export class Talk2TMLockScreen {
       void this.handleSubmit();
     });
 
+    this.formEl.appendChild(this.emailConfirmWrapEl);
+    this.formEl.appendChild(this.emailBlockEl);
     this.formEl.appendChild(this.identifierFieldEl);
     this.formEl.appendChild(this.pinFieldEl);
     this.formEl.appendChild(this.feedbackEl);
     this.formEl.appendChild(this.submitBtn);
-    this.formEl.appendChild(this.contingencyBtnEl);
     this.formEl.appendChild(this.googleBtnEl);
+    this.formEl.appendChild(this.contingencyBtnEl);
 
     // 2d. Ligações secundárias no cartão
     const footerActions = document.createElement('div');
@@ -996,28 +1135,58 @@ export class Talk2TMLockScreen {
 
   private syncIdentifierFieldVisibility(): void {
     const returningMode = this.isReturningDeviceMode();
+    const hasEmailLink = Boolean(this.callbacks.onRequestEmailLink);
+    const showConfirm = this.isEmailConfirmOpen;
+    const showEmailEntry = !showConfirm && !returningMode && !this.isLegacyFormExpanded && hasEmailLink;
+    const showLegacyForm = !showConfirm && !returningMode && (this.isLegacyFormExpanded || !hasEmailLink);
+
+    if (this.emailConfirmWrapEl) {
+      this.emailConfirmWrapEl.style.display = showConfirm ? 'flex' : 'none';
+    }
+    if (this.emailBlockEl) {
+      this.emailBlockEl.style.display = showEmailEntry ? 'flex' : 'none';
+    }
     if (this.identifierFieldEl) {
-      this.identifierFieldEl.style.display = returningMode ? 'none' : 'block';
+      this.identifierFieldEl.style.display = showLegacyForm ? 'block' : 'none';
+    }
+    if (this.pinFieldEl) {
+      this.pinFieldEl.style.display = showConfirm || showEmailEntry ? 'none' : 'block';
     }
     if (this.pin6WrapEl) {
-      this.pin6WrapEl.style.display = returningMode ? 'grid' : 'none';
+      this.pin6WrapEl.style.display = !showConfirm && returningMode ? 'grid' : 'none';
     }
     if (this.pinWrapEl) {
-      this.pinWrapEl.style.display = returningMode ? 'none' : 'flex';
+      this.pinWrapEl.style.display = showLegacyForm ? 'flex' : 'none';
     }
     if (this.submitBtn) {
-      this.submitBtn.style.display = returningMode ? 'none' : 'inline-flex';
+      this.submitBtn.style.display = showLegacyForm ? 'inline-flex' : 'none';
     }
     if (this.contingencyBtnEl) {
-      this.contingencyBtnEl.style.display = returningMode ? 'inline-flex' : 'none';
+      const showContingency = !showConfirm && (returningMode || showEmailEntry);
+      this.contingencyBtnEl.style.display = showContingency ? 'inline-flex' : 'none';
+      this.contingencyBtnEl.textContent = returningMode
+        ? t('lock.contingencyBtn')
+        : t('lock.legacyLoginBtn');
     }
     if (this.googleBtnEl) {
-      this.googleBtnEl.style.display = this.callbacks.onGoogleAuth ? 'inline-flex' : 'none';
+      this.googleBtnEl.style.display =
+        !showConfirm && this.callbacks.onGoogleAuth ? 'inline-flex' : 'none';
+    }
+    if (this.emailOrSepEl) {
+      this.emailOrSepEl.style.display =
+        showEmailEntry && this.callbacks.onGoogleAuth ? 'flex' : 'none';
     }
     if (this.identifierHeaderEl) {
       const hasSaved = getAllLocalIdentities().length > 0;
+      const canGoBack = hasSaved || (this.isLegacyFormExpanded && hasEmailLink);
       this.identifierHeaderEl.style.display =
-        this.isManualIdentifierOpen && hasSaved ? 'flex' : 'none';
+        showLegacyForm && canGoBack ? 'flex' : 'none';
+      if (this.identifierBackBtn) {
+        const backLabel = hasSaved ? t('common.back') : t('lock.emailLinkBackBtn');
+        const span = this.identifierBackBtn.querySelector('span');
+        if (span) span.textContent = backLabel;
+        this.identifierBackBtn.setAttribute('aria-label', backLabel);
+      }
     }
   }
 
@@ -1126,6 +1295,77 @@ export class Talk2TMLockScreen {
         this.googleBtnTextEl.textContent = t('lock.googleContinueBtn');
       }
     }
+  }
+
+  private async handleEmailLinkRequest(): Promise<void> {
+    if (!this.callbacks.onRequestEmailLink || this.isEmailSending || this.isSubmitting) return;
+    this.clearFeedback();
+    if (this.emailNoticeEl) this.emailNoticeEl.textContent = '';
+
+    const rawEmail = (this.emailInput?.value || '').trim();
+    if (!rawEmail) {
+      this.showErrorMessage(t('onboarding.errEmailInvalid'));
+      this.emailInput?.focus();
+      return;
+    }
+
+    this.isEmailSending = true;
+    if (this.emailSubmitBtn) this.emailSubmitBtn.disabled = true;
+    if (this.emailSubmitTextEl) this.emailSubmitTextEl.textContent = t('lock.emailSendingBtn');
+    try {
+      await this.callbacks.onRequestEmailLink(rawEmail);
+      // Resposta sempre neutra: nunca expõe se o e-mail já tem conta registada.
+      if (this.emailNoticeEl) {
+        this.emailNoticeEl.textContent = t('lock.emailSentNeutral');
+      }
+    } catch (err) {
+      this.showErrorMessage(
+        this.callbacks.extractError?.(err) ||
+          (err instanceof Error ? err.message : t('app.unexpectedError'))
+      );
+    } finally {
+      this.isEmailSending = false;
+      if (this.emailSubmitBtn) this.emailSubmitBtn.disabled = false;
+      if (this.emailSubmitTextEl) this.emailSubmitTextEl.textContent = t('lock.emailContinueBtn');
+    }
+  }
+
+  private async handleEmailLinkConfirm(): Promise<void> {
+    if (!this.callbacks.onConfirmPendingEmailLink || this.isEmailSending) return;
+    this.clearFeedback();
+    const rawEmail = (this.emailConfirmInput?.value || '').trim();
+    if (!rawEmail) {
+      this.showErrorMessage(t('onboarding.errEmailInvalid'));
+      this.emailConfirmInput?.focus();
+      return;
+    }
+    this.isEmailSending = true;
+    if (this.emailConfirmBtn) this.emailConfirmBtn.disabled = true;
+    try {
+      await this.callbacks.onConfirmPendingEmailLink(rawEmail);
+      this.isEmailConfirmOpen = false;
+      if (this.emailConfirmInput) this.emailConfirmInput.value = '';
+      this.syncIdentifierFieldVisibility();
+    } catch (err) {
+      this.showErrorMessage(
+        this.callbacks.extractError?.(err) ||
+          (err instanceof Error ? err.message : t('app.unexpectedError'))
+      );
+    } finally {
+      this.isEmailSending = false;
+      if (this.emailConfirmBtn) this.emailConfirmBtn.disabled = false;
+    }
+  }
+
+  public promptPendingEmailLinkConfirmation(): void {
+    this.isEmailConfirmOpen = true;
+    this.clearFeedback();
+    this.syncIdentifierFieldVisibility();
+    setTimeout(() => {
+      if (this.isVisible && this.isEmailConfirmOpen) {
+        this.emailConfirmInput?.focus();
+      }
+    }, 30);
   }
 
   private getPinValue(): string {
@@ -1277,6 +1517,8 @@ export class Talk2TMLockScreen {
 
     this.selectedUid = acc.uid;
     this.isManualIdentifierOpen = false;
+    this.isLegacyFormExpanded = false;
+    this.isEmailConfirmOpen = false;
     this.selectedAutoIdentifier = resolveLocalProfileIdentifier(acc);
     this.identifierInput.value = this.selectedAutoIdentifier;
     this.clearPinInput();
@@ -1292,6 +1534,8 @@ export class Talk2TMLockScreen {
   private clearToOtherAccount(focusIdentifier: boolean): void {
     this.selectedUid = null;
     this.isManualIdentifierOpen = true;
+    this.isLegacyFormExpanded = false;
+    this.isEmailConfirmOpen = false;
     this.selectedAutoIdentifier = '';
     this.identifierInput.value = '';
     this.clearPinInput();
@@ -1300,7 +1544,13 @@ export class Talk2TMLockScreen {
     this.syncIdentifierFieldVisibility();
 
     if (focusIdentifier && this.isVisible) {
-      setTimeout(() => this.identifierInput.focus(), 40);
+      setTimeout(() => {
+        if (this.callbacks.onRequestEmailLink && !this.isLegacyFormExpanded) {
+          this.emailInput?.focus();
+        } else {
+          this.identifierInput.focus();
+        }
+      }, 40);
     }
   }
 
@@ -1565,9 +1815,14 @@ export class Talk2TMLockScreen {
     this.quickCheckSeq++;
     this.selectedUid = null;
     this.isManualIdentifierOpen = false;
+    this.isLegacyFormExpanded = false;
+    this.isEmailConfirmOpen = false;
     this.selectedAutoIdentifier = '';
     this.closeAccountModal(false);
     if (this.identifierInput) this.identifierInput.value = '';
+    if (this.emailInput) this.emailInput.value = '';
+    if (this.emailNoticeEl) this.emailNoticeEl.textContent = '';
+    if (this.emailConfirmInput) this.emailConfirmInput.value = '';
     this.clearPinInput();
     this.isPinRevealed = false;
     this.syncPinVisibilityUI();
@@ -1663,7 +1918,33 @@ export class Talk2TMLockScreen {
       this.pin6Boxes[i].setAttribute('aria-label', t('lock.pinDigitAria', { index: i + 1 }));
     }
     if (this.contingencyBtnEl) {
-      this.contingencyBtnEl.textContent = t('lock.contingencyBtn');
+      this.contingencyBtnEl.textContent = this.isReturningDeviceMode()
+        ? t('lock.contingencyBtn')
+        : t('lock.legacyLoginBtn');
+    }
+    if (this.emailLabelEl) {
+      this.emailLabelEl.textContent = t('lock.emailLabel');
+    }
+    if (this.emailInput) {
+      this.emailInput.placeholder = t('lock.emailPlaceholder');
+    }
+    if (this.emailSubmitTextEl && !this.isEmailSending) {
+      this.emailSubmitTextEl.textContent = t('lock.emailContinueBtn');
+    }
+    if (this.emailOrSepEl) {
+      this.emailOrSepEl.textContent = t('lock.emailOrDivider');
+    }
+    if (this.emailConfirmTitleEl) {
+      this.emailConfirmTitleEl.textContent = t('lock.emailConfirmTitle');
+    }
+    if (this.emailConfirmInput) {
+      this.emailConfirmInput.placeholder = t('lock.emailPlaceholder');
+    }
+    if (this.emailConfirmBtn) {
+      this.emailConfirmBtn.textContent = t('lock.emailConfirmBtn');
+    }
+    if (this.emailConfirmCancelBtn) {
+      this.emailConfirmCancelBtn.textContent = t('lock.emailConfirmCancelBtn');
     }
     if (this.googleBtnTextEl && !this.isGoogleAuthRunning) {
       this.googleBtnTextEl.textContent = t('lock.googleContinueBtn');
@@ -1689,27 +1970,32 @@ export class Talk2TMLockScreen {
     if (options?.focusAddAccount) {
       this.selectedUid = null;
       this.isManualIdentifierOpen = true;
+      this.isLegacyFormExpanded = false;
       this.selectedAutoIdentifier = '';
       this.identifierInput.value = '';
     } else if (accounts.length >= 1 && !this.selectedUid) {
       this.selectedUid = accounts[0].uid;
       this.isManualIdentifierOpen = false;
+      this.isLegacyFormExpanded = false;
       this.selectedAutoIdentifier = resolveLocalProfileIdentifier(accounts[0]);
       this.identifierInput.value = this.selectedAutoIdentifier;
     } else if (this.selectedUid) {
       const selectedAcc = accounts.find((a) => a.uid === this.selectedUid);
       if (selectedAcc) {
         this.isManualIdentifierOpen = false;
+        this.isLegacyFormExpanded = false;
         this.selectedAutoIdentifier = resolveLocalProfileIdentifier(selectedAcc);
         this.identifierInput.value = this.selectedAutoIdentifier;
       } else {
         this.selectedUid = null;
         this.isManualIdentifierOpen = true;
+        this.isLegacyFormExpanded = false;
         this.selectedAutoIdentifier = '';
         this.identifierInput.value = '';
       }
     } else {
       this.isManualIdentifierOpen = true;
+      this.isLegacyFormExpanded = false;
       this.identifierInput.value = '';
     }
 
@@ -1721,8 +2007,15 @@ export class Talk2TMLockScreen {
 
     setTimeout(() => {
       if (!this.isVisible) return;
-      if (this.selectedUid || (this.identifierInput.value.trim() && !this.isManualIdentifierOpen)) {
+      if (this.isEmailConfirmOpen) {
+        this.emailConfirmInput?.focus();
+      } else if (
+        this.selectedUid ||
+        (this.identifierInput.value.trim() && !this.isManualIdentifierOpen)
+      ) {
         this.focusPinInput();
+      } else if (this.callbacks.onRequestEmailLink && !this.isLegacyFormExpanded) {
+        this.emailInput?.focus();
       } else {
         this.identifierInput.focus();
       }

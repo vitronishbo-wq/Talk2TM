@@ -79,6 +79,7 @@ import { getPartnerLastRead } from '../firebase/firestore';
 import { getLocalConversationsForUser } from '../storage/indexeddb';
 import { PWAPromptBar } from './pwa-prompt';
 import {
+  type EmailPasswordlessWizardAuthInput,
   GoogleOnboardingWizard,
   type GoogleOnboardingWizardCallbacks,
 } from './google-onboarding-wizard';
@@ -138,6 +139,8 @@ export interface UIEvents {
   onRecordFailedPinAttempt?: () => { blocked: boolean; remainingMs: number } | null;
   onOpenAdminCamera?: () => Promise<void> | void;
   onGoogleAuth?: () => Promise<void> | void;
+  onRequestEmailLink?: (email: string) => Promise<{ email: string }>;
+  onConfirmPendingEmailLink?: (email: string) => Promise<void>;
   onPwaInstalled?: () => void;
   onLockToCalculator: () => void;
   onSendMessage: (text: string) => void;
@@ -820,6 +823,8 @@ export class ChatUI {
       },
       onOpenAdminCamera: () => this.events.onOpenAdminCamera?.(),
       onGoogleAuth: this.events.onGoogleAuth,
+      onRequestEmailLink: this.events.onRequestEmailLink,
+      onConfirmPendingEmailLink: this.events.onConfirmPendingEmailLink,
       onSelectLocale: (locale) => {
         this.settings = { ...this.settings, language: locale };
         return this.events.onSelectLocale?.(locale);
@@ -5371,6 +5376,27 @@ export class ChatUI {
       this.googleOnboardingWizard.updateCallbacks(resolvedCallbacks);
     }
     this.googleOnboardingWizard.openResumeForIdentity(identity, pin);
+  }
+
+  public openUnifiedOnboardingAfterEmailAuth(
+    authRes: EmailPasswordlessWizardAuthInput,
+    callbacks: Omit<GoogleOnboardingWizardCallbacks, 'extractError'>
+  ): void {
+    const resolvedCallbacks: GoogleOnboardingWizardCallbacks = {
+      ...callbacks,
+      extractError: (err) => this.extractReadableError(err),
+    };
+    if (!this.googleOnboardingWizard) {
+      this.googleOnboardingWizard = new GoogleOnboardingWizard(this.appWrapper, resolvedCallbacks);
+    } else {
+      this.googleOnboardingWizard.updateCallbacks(resolvedCallbacks);
+    }
+    this.googleOnboardingWizard.openAfterEmailPasswordlessAuth(authRes);
+  }
+
+  public promptEmailLinkConfirmation(): void {
+    this.showLockView();
+    this.lockScreen.promptPendingEmailLinkConfirmation();
   }
 
   public closeGoogleOnboardingWizard(): void {

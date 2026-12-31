@@ -21,12 +21,16 @@ import {
 } from '../types';
 import {
   completeGooglePinSetupAndUpsert,
+  getDefaultVaultProvider,
   getLocalOnboardingProgress,
   GooglePopupAuthResult,
   LocalIdentity,
+  markAccountRegistrationCompleted,
   saveLocalOnboardingProgress,
+  setupCleanLocalVaultPin,
   updateGoogleOnboardingHandle,
   updateGoogleOnboardingPhone,
+  upsertLocalIdentity,
   validateUsername,
 } from '../identity';
 import {
@@ -59,6 +63,22 @@ export interface GoogleOnboardingWizardCallbacks {
   onCompleted: (identity: LocalIdentity, pin?: string) => Promise<void> | void;
   onDismiss?: () => void;
   extractError?: (err: unknown) => string;
+}
+
+export interface EmailPasswordlessWizardAuthInput {
+  uid: string;
+  talk2tmId: string;
+  createdAt: string;
+  displayName: string;
+  email: string;
+  emailVerified: boolean;
+  needsPinSetup: boolean;
+  registrationCompleted: boolean;
+  username?: string;
+  phoneHash?: string;
+  phoneMasked?: string;
+  vaultError?: string;
+  existingLocalIdentity?: LocalIdentity | null;
 }
 
 export function findFirstMissingDatingStepForWizard(
@@ -97,8 +117,10 @@ export class GoogleOnboardingWizard {
   private primaryBtn!: HTMLButtonElement;
 
   private mode: 'pin_setup' | 'steps' = 'steps';
+  private authProvider: 'google' | 'email_link' = 'google';
   private pinStage: 'enter' | 'confirm' = 'enter';
   private pendingPinFirst: string = '';
+  private initialVaultError: string = '';
   private googleAuth: GooglePopupAuthResult | null = null;
   private activeIdentity: LocalIdentity | null = null;
   private activePin: string | undefined;
@@ -139,8 +161,10 @@ export class GoogleOnboardingWizard {
     this.selectedPhotoFile = null;
     this.selectedSeeking = '';
     this.selectedGender = '';
+    this.authProvider = 'google';
     this.pinStage = 'enter';
     this.pendingPinFirst = '';
+    this.initialVaultError = '';
     this.activePin = undefined;
     this.activeIdentity = null;
     this.googleAuth = null;
@@ -184,26 +208,90 @@ export class GoogleOnboardingWizard {
     this.renderCurrentScreen();
   }
 
+  public openAfterEmailPasswordlessAuth(authRes: EmailPasswordlessWizardAuthInput): void {
+    this.resetTransientState();
+    this.authProvider = 'email_link';
+    this.googleAuth = null;
+    this.initialVaultError = authRes.vaultError || '';
+
+    const prev = authRes.existingLocalIdentity || null;
+    this.activeIdentity = {
+      uid: authRes.uid,
+      talk2tmId: authRes.talk2tmId,
+      ...(authRes.username || prev?.username ? { username: authRes.username || prev?.username } : {}),
+      displayName: authRes.displayName || prev?.displayName || 'Talk2TM',
+      internalEmail: authRes.email,
+      emailVerified: Boolean(authRes.emailVerified),
+      ...(authRes.phoneHash || prev?.phoneHash
+        ? { phoneHash: authRes.phoneHash || prev?.phoneHash }
+        : {}),
+      ...(authRes.phoneMasked || prev?.phoneMasked
+        ? { phoneMasked: authRes.phoneMasked || prev?.phoneMasked }
+        : {}),
+      registrationCompleted: Boolean(authRes.registrationCompleted),
+      pinLength: 6,
+      createdAt: authRes.createdAt || prev?.createdAt || new Date().toISOString(),
+    };
+    this.activePin = undefined;
+
+    const existingProg = getLocalOnboardingProgress(authRes.uid);
+    const hasHandle = Boolean(this.activeIdentity.username);
+    const hasPhone = Boolean(this.activeIdentity.phoneHash);
+    const fallbackStep = !hasHandle ? 1 : !hasPhone ? 2 : 3;
+
+    this.progress =
+      existingProg ||
+      saveLocalOnboardingProgress(
+        authRes.uid,
+        {
+          currentStep: fallbackStep,
+          skippedSteps: [],
+          completedSteps: [
+            ...(hasHandle ? (['handle'] as OnboardingWizardStepId[]) : []),
+            ...(hasPhone ? (['phone'] as OnboardingWizardStepId[]) : []),
+          ],
+          displayName: this.activeIdentity.displayName,
+        },
+        { merge: true }
+      );
+    this.currentStep = Math.max(1, Math.min(8, this.progress.currentStep || fallbackStep));
+    if (!hasHandle) this.currentStep = 1;
+    else if (!hasPhone && this.currentStep > 2) this.currentStep = 2;
+
+    this.mode = authRes.needsPinSetup ? 'pin_setup' : 'steps';
+    this.ensureMounted();
+    this.renderCurrentScreen();
+    if (this.initialVaultError) {
+      this.setError(this.initialVaultError);
+    }
+  }
+
   public openResumeForIdentity(identity: LocalIdentity, pin?: string): void {
     this.resetTransientState();
     this.googleAuth = null;
+    this.authProvider = identity.googleLinked ? 'google' : 'email_link';
     this.activeIdentity = identity;
     this.activePin = pin;
     const existingProg = getLocalOnboardingProgress(identity.uid);
+    const hasHandle = Boolean(identity.username);
+    const hasPhone = Boolean(identity.phoneHash);
+    const fallbackStep = !hasHandle ? 1 : !hasPhone ? 2 : 3;
     this.progress =
       existingProg ||
       saveLocalOnboardingProgress(
         identity.uid,
         {
-          currentStep: 1,
+          currentStep: fallbackStep,
           skippedSteps: [],
           completedSteps: [],
           displayName: identity.displayName,
         },
         { merge: true }
       );
-    this.currentStep = this.progress.currentStep || 1;
-    this.mode = identity.vaultCiphertext ? 'steps' : 'pin_setup';
+    this.currentStep = this.progress.currentStep || fallbackStep;
+    const hasVault =
+      Boolean(identity.vaultCiphertext) || getDefaultVaultProvider().hasVault(identity.uid);
+    this.mode = hasVault ? 'steps' : 'pin_setup';
     this.ensureMounted();
     this.renderCurrentScreen();
   }
@@ -496,6 +584,10 @@ export class GoogleOnboardingWizard {
     const rawSuggestion =
       this.activeIdentity?.username ||
       (this.googleAuth?.email ? this.googleAuth.email.split('@')[0] : '') ||
+      (this.activeIdentity?.internalEmail &&
+      !this.activeIdentity.internalEmail.toLowerCase().endsWith('@talk2tm.internal')
+        ? this.activeIdentity.internalEmail.split('@')[0]
+        : '') ||
       '';
     const cleanSuggestion = rawSuggestion.replace(/[^a-zA-Z0-9._]/g, '').slice(0, 24);
     if (cleanSuggestion.length >= 3) {
@@ -816,6 +908,47 @@ export class GoogleOnboardingWizard {
         if (!uid) {
           throw new Error(t('app.activeSessionRequired'));
         }
+        if (this.authProvider === 'email_link') {
+          const currentIdentity = this.activeIdentity;
+          if (!currentIdentity) {
+            throw new Error(t('app.activeSessionRequired'));
+          }
+          await setupCleanLocalVaultPin({
+            uid,
+            pin: this.pendingPinFirst,
+            pinConfirm: pin6,
+            payload: JSON.stringify({
+              v: 1,
+              uid,
+              talk2tmId: currentIdentity.talk2tmId,
+              authMode: 'passwordless-local-vault',
+            }),
+          });
+          // Persiste apenas metadados seguros locais (sem pinFastHash, sem vaultCiphertext legado e sem googleLinked)
+          const savedIdentity: LocalIdentity = {
+            uid: currentIdentity.uid,
+            talk2tmId: currentIdentity.talk2tmId,
+            ...(currentIdentity.username ? { username: currentIdentity.username } : {}),
+            displayName: currentIdentity.displayName,
+            internalEmail: email,
+            emailVerified: Boolean(currentIdentity.emailVerified),
+            ...(currentIdentity.phoneHash ? { phoneHash: currentIdentity.phoneHash } : {}),
+            ...(currentIdentity.phoneMasked ? { phoneMasked: currentIdentity.phoneMasked } : {}),
+            registrationCompleted: Boolean(currentIdentity.registrationCompleted),
+            pinLength: 6,
+            createdAt: currentIdentity.createdAt,
+          };
+          upsertLocalIdentity(savedIdentity, true);
+          this.activeIdentity = savedIdentity;
+          this.activePin = this.pendingPinFirst;
+          this.pendingPinFirst = '';
+          this.initialVaultError = '';
+          this.pinStage = 'enter';
+          this.currentStep = Math.max(1, Math.min(8, this.progress?.currentStep || 1));
+          this.mode = 'steps';
+          this.renderCurrentScreen();
+          return;
+        }
         const { identity, progress } = await completeGooglePinSetupAndUpsert({
           uid,
           email,
@@ -882,7 +1015,10 @@ export class GoogleOnboardingWizard {
           ...identity,
           phoneHash: res.phoneHash,
           phoneMasked: res.phoneMasked,
+          registrationCompleted: true,
         };
+        // Marca registrationCompleted: true após os 2 passos obrigatórios comuns (@username + telefone)
+        await markAccountRegistrationCompleted(identity.uid).catch(() => {});
         this.progress = saveLocalOnboardingProgress(
           identity.uid,
           {
@@ -1089,11 +1225,18 @@ export class GoogleOnboardingWizard {
       this.close();
       await this.callbacks.onCompleted(identity, completedPin);
     } catch (err) {
-      if (this.mode === 'pin_setup' && this.pin6WrapEl) {
-        this.pin6Boxes.forEach((b) => (b.value = ''));
-        this.pin6WrapEl.classList.remove('is-shake');
-        this.pin6WrapEl.classList.add('is-shake');
-        this.pin6Boxes[0]?.focus();
+      if (this.mode === 'pin_setup') {
+        if (this.pinStage === 'confirm' && this.authProvider === 'email_link') {
+          // Falha ao selar o cofre local: mantém conta remota e pede apenas para redefinir o PIN local.
+          this.pinStage = 'enter';
+          this.pendingPinFirst = '';
+          this.renderCurrentScreen();
+        } else if (this.pin6WrapEl) {
+          this.pin6Boxes.forEach((b) => (b.value = ''));
+          this.pin6WrapEl.classList.remove('is-shake');
+          this.pin6WrapEl.classList.add('is-shake');
+          this.pin6Boxes[0]?.focus();
+        }
       }
       this.setError(
         this.callbacks.extractError?.(err) ||

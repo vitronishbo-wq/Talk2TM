@@ -142,8 +142,21 @@ import {
   completeGooglePinSetupAndUpsert,
   updateGoogleOnboardingHandle,
   updateGoogleOnboardingPhone,
+  requestEmailPasswordlessLink,
+  ensureCleanAccountDocuments,
+  completeEmailPasswordlessSignIn,
+  setupCleanLocalVaultPin,
+  rotateCleanLocalPin,
+  recoverCleanAccountState,
+  markAccountRegistrationCompleted,
+  validateSixDigitPinWithConfirm,
   LocalIdentity,
 } from '../src/identity';
+import {
+  PWA_VAULT_STORAGE_KEY,
+  WebCryptoVaultProvider,
+  VaultProvider,
+} from '../src/vault-provider';
 import {
   RATE_LIMITS,
   clearSafetyMemoryForTests,
@@ -10353,6 +10366,791 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         wizSrc.includes('pinConfirm: pin6') &&
         wizSrc.includes('findFirstMissingDatingStepForWizard('),
       'App, DOM e Wizard devem isolar sessão/callbacks, resetar rascunho, confirmar PIN de 6 dígitos e guiar passos em falta'
+    );
+  });
+
+  await checkAsync('Opção A / Etapa 1: VaultProvider PWA (hardwareBacked: false, sem pinFastHash/oráculos offline, AAD e rotação)', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const vault = new WebCryptoVaultProvider({ storage });
+
+    assert(vault.kind === 'web-crypto', 'kind da implementação PWA deve ser web-crypto');
+    assert((await vault.isHardwareBacked()) === false, 'PWA deve reportar hardwareBacked: false');
+
+    // Validação estrita de PIN 6 dígitos + confirmação
+    assert(validateSixDigitPinWithConfirm('12345', '12345').valid === false, 'PIN com 5 dígitos deve ser rejeitado');
+    assert(validateSixDigitPinWithConfirm('123456', '').valid === false, 'Confirmação ausente deve ser rejeitada');
+    assert(validateSixDigitPinWithConfirm('123456', '654321').valid === false, 'Confirmação divergente deve ser rejeitada');
+    assert(validateSixDigitPinWithConfirm('123456', '123456').valid === true, 'PIN válido confirmado deve passar');
+
+    let rejectedBadSeal = false;
+    try {
+      await vault.seal({ uid: 'u_bad', pin: '123456', pinConfirm: '000000', payload: 'secret' });
+    } catch {
+      rejectedBadSeal = true;
+    }
+    assert(rejectedBadSeal && !store.has(PWA_VAULT_STORAGE_KEY), 'seal com PIN divergente não deve persistir nada');
+
+    const meta = await vault.seal({
+      uid: 'u_1',
+      pin: '482915',
+      pinConfirm: '482915',
+      payload: JSON.stringify({ uid: 'u_1', tag: 'local-only' }),
+    });
+    assert(
+      meta.hardwareBacked === false && meta.backend === 'web-crypto' && meta.pinLength === 6,
+      'meta do cofre PWA deve declarar hardwareBacked: false e pinLength: 6'
+    );
+
+    const rawSerialized = store.get(PWA_VAULT_STORAGE_KEY) || '';
+    assert(
+      !rawSerialized.includes('pinFastHash') &&
+        !rawSerialized.includes('482915') &&
+        !rawSerialized.includes('local-only') &&
+        rawSerialized.includes('"hardwareBacked":false'),
+      'Storage do VaultProvider não pode conter pinFastHash, PIN em claro nem payload em claro'
+    );
+
+    const unsealed = await vault.unseal({ uid: 'u_1', pin: '482915' });
+    assert(JSON.parse(unsealed).tag === 'local-only', 'unseal com PIN correto deve restaurar payload');
+
+    let wrongPinFailed = false;
+    try {
+      await vault.unseal({ uid: 'u_1', pin: '111111' });
+    } catch {
+      wrongPinFailed = true;
+    }
+    assert(wrongPinFailed, 'unseal com PIN errado deve falhar pela tag AES-GCM');
+
+    // Troca de UID sobre o mesmo ciphertext deve falhar (AAD vinculada ao uid)
+    const parsedMap = JSON.parse(rawSerialized);
+    parsedMap.u_2 = { ...parsedMap.u_1, uid: 'u_2' };
+    storage.setItem(PWA_VAULT_STORAGE_KEY, JSON.stringify(parsedMap));
+    let aadMismatchFailed = false;
+    try {
+      await vault.unseal({ uid: 'u_2', pin: '482915' });
+    } catch {
+      aadMismatchFailed = true;
+    }
+    assert(aadMismatchFailed, 'AAD deve impedir decifrar blob copiado de outro UID');
+
+    // Rotação de PIN mantém payload e invalida PIN antigo
+    const rotated = await vault.rotatePin({
+      uid: 'u_1',
+      currentPin: '482915',
+      newPin: '739150',
+      newPinConfirm: '739150',
+    });
+    assert(rotated.hardwareBacked === false, 'rotatePin deve manter hardwareBacked: false na PWA');
+    let oldPinFailed = false;
+    try {
+      await vault.unseal({ uid: 'u_1', pin: '482915' });
+    } catch {
+      oldPinFailed = true;
+    }
+    assert(
+      oldPinFailed && JSON.parse(await vault.unseal({ uid: 'u_1', pin: '739150' })).tag === 'local-only',
+      'Após rotatePin, apenas o novo PIN deve decifrar o mesmo payload'
+    );
+
+    await vault.remove('u_1');
+    assert((await vault.hasVault('u_1')) === false, 'remove deve apagar cofre do UID informado');
+  });
+
+  await checkAsync('Opção A / Etapa 1: Email Link limpo, ordem Firestore, sem loginDirectory e Correções 1 e 2', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const vault = new WebCryptoVaultProvider({ storage });
+
+    // 1. Solicitação de Email Link (sem password, sem PIN)
+    let sentLinkArgs: { email: string; url: string; handleCodeInApp: boolean } | null = null;
+    const reqRes = await requestEmailPasswordlessLink({
+      email: 'Alice.Clean@Exemplo.com',
+      continueUrl: 'https://talk2tm.example/?authFlow=emailSignIn',
+      storage,
+      deps: {
+        sendSignInLink: async (email, settings) => {
+          sentLinkArgs = { email, url: settings.url, handleCodeInApp: settings.handleCodeInApp };
+        },
+      },
+    });
+    assert(
+      reqRes.email === 'alice.clean@exemplo.com' &&
+        sentLinkArgs !== null &&
+        sentLinkArgs.handleCodeInApp === true &&
+        store.get('talk2tm_pending_email_link_v1') === 'alice.clean@exemplo.com',
+      'requestEmailPasswordlessLink deve enviar link com handleCodeInApp: true e salvar apenas o e-mail pendente'
+    );
+
+    // 2. Sucesso ponta-a-ponta: ordem estrita users -> userProfiles -> userPrivacy e sem campos proibidos
+    const order: string[] = [];
+    const usersDb = new Map<string, any>();
+    const profilesDb = new Map<string, any>();
+    const privacyDb = new Map<string, any>();
+    let deleteCount = 0;
+    let signOutCount = 0;
+
+    const okRes = await completeEmailPasswordlessSignIn({
+      href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=abc',
+      pin: '246813',
+      pinConfirm: '246813',
+      storage,
+      vaultProvider: vault,
+      deps: {
+        isSignInLink: () => true,
+        signInWithLink: async (email) => {
+          order.push('auth:signInWithLink');
+          return {
+            uid: 'uid_clean_1',
+            email,
+            displayName: 'Alice Clean',
+            emailVerified: true,
+            isNewUser: true,
+            deleteUser: async () => {
+              deleteCount++;
+            },
+          };
+        },
+        getUserDoc: async (uid) => {
+          order.push('get:users');
+          const d = usersDb.get(uid);
+          return { exists: Boolean(d), data: d || null };
+        },
+        setUserDoc: async (uid, data) => {
+          order.push('set:users');
+          assert(
+            !('emailVerified' in data) && !('email' in data) && !('currentStep' in data),
+            'users/{uid} não pode conter emailVerified, email ou estado do wizard'
+          );
+          usersDb.set(uid, { ...data });
+        },
+        getUserProfileDoc: async (tid) => {
+          order.push('get:userProfiles');
+          const d = profilesDb.get(tid);
+          return { exists: Boolean(d), data: d || null };
+        },
+        setUserProfileDoc: async (tid, data) => {
+          order.push('set:userProfiles');
+          profilesDb.set(tid, { ...data });
+        },
+        getUserPrivacyDoc: async (uid) => {
+          order.push('get:userPrivacy');
+          const d = privacyDb.get(uid);
+          return { exists: Boolean(d), data: d || null };
+        },
+        setUserPrivacyDoc: async (uid, data) => {
+          order.push('set:userPrivacy');
+          privacyDb.set(uid, { ...data });
+        },
+        signOutUser: async () => {
+          signOutCount++;
+        },
+      },
+    });
+    assert(
+      order.join(',') ===
+        'auth:signInWithLink,get:users,set:users,get:userProfiles,set:userProfiles,get:userPrivacy,set:userPrivacy' &&
+        okRes.vaultStatus === 'sealed' &&
+        okRes.needsPinSetup === false &&
+        okRes.vaultMeta?.hardwareBacked === false &&
+        okRes.accountDocsReady === true &&
+        deleteCount === 0 &&
+        signOutCount === 0 &&
+        !store.has('talk2tm_pending_email_link_v1'),
+      'completeEmailPasswordlessSignIn deve respeitar ordem Firestore, selar cofre PWA e limpar e-mail pendente'
+    );
+
+    // 3. Correção 1A: falha na LEITURA inicial de users/{uid} NUNCA chama user.delete() e preserva sessão
+    deleteCount = 0;
+    signOutCount = 0;
+    let readFailThrew = false;
+    try {
+      await completeEmailPasswordlessSignIn({
+        href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=readfail',
+        email: 'readfail@exemplo.com',
+        pin: '135792',
+        pinConfirm: '135792',
+        storage,
+        vaultProvider: vault,
+        deps: {
+          isSignInLink: () => true,
+          signInWithLink: async (email) => ({
+            uid: 'uid_read_fail',
+            email,
+            displayName: 'Read Fail',
+            emailVerified: true,
+            isNewUser: true,
+            deleteUser: async () => {
+              deleteCount++;
+            },
+          }),
+          getUserDoc: async () => {
+            throw new Error('network_read_error');
+          },
+          setUserDoc: async () => {
+            throw new Error('should_not_write');
+          },
+          signOutUser: async () => {
+            signOutCount++;
+          },
+        },
+      });
+    } catch {
+      readFailThrew = true;
+    }
+    assert(
+      readFailThrew && deleteCount === 0 && signOutCount === 0 && !(await vault.hasVault('uid_read_fail')),
+      'Correção 1: falha de leitura em users/{uid} NUNCA deve acionar user.delete() nem deslogar nem selar cofre'
+    );
+
+    // 4. Correção 1B: falha em setDoc(users) + releitura confirma ausência -> chama user.delete() 1x
+    deleteCount = 0;
+    let setUsersFailThrew = false;
+    try {
+      await completeEmailPasswordlessSignIn({
+        href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=setfail',
+        email: 'setfail@exemplo.com',
+        pin: '135792',
+        pinConfirm: '135792',
+        storage,
+        vaultProvider: vault,
+        deps: {
+          isSignInLink: () => true,
+          signInWithLink: async (email) => ({
+            uid: 'uid_set_fail_absent',
+            email,
+            displayName: 'Set Fail',
+            emailVerified: true,
+            isNewUser: true,
+            deleteUser: async () => {
+              deleteCount++;
+            },
+          }),
+          getUserDoc: async () => ({ exists: false, data: null }),
+          setUserDoc: async () => {
+            throw new Error('write_rejected');
+          },
+        },
+      });
+    } catch {
+      setUsersFailThrew = true;
+    }
+    assert(
+      setUsersFailThrew && deleteCount === 1,
+      'setDoc(users) falhado em conta nova com ausência confirmada em releitura deve acionar user.delete() 1x'
+    );
+
+    // 5. Correção 1C: falha em setDoc(users) + releitura falha (ambíguo) -> NÃO chama user.delete()
+    deleteCount = 0;
+    let readAttempt = 0;
+    let ambiguousThrew = false;
+    try {
+      await completeEmailPasswordlessSignIn({
+        href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=ambig',
+        email: 'ambig@exemplo.com',
+        pin: '135792',
+        pinConfirm: '135792',
+        storage,
+        vaultProvider: vault,
+        deps: {
+          isSignInLink: () => true,
+          signInWithLink: async (email) => ({
+            uid: 'uid_ambig',
+            email,
+            displayName: 'Ambig',
+            emailVerified: true,
+            isNewUser: true,
+            deleteUser: async () => {
+              deleteCount++;
+            },
+          }),
+          getUserDoc: async () => {
+            readAttempt++;
+            if (readAttempt === 1) return { exists: false, data: null };
+            throw new Error('recheck_offline');
+          },
+          setUserDoc: async () => {
+            throw new Error('timeout_ambiguous');
+          },
+        },
+      });
+    } catch {
+      ambiguousThrew = true;
+    }
+    assert(
+      ambiguousThrew && deleteCount === 0,
+      'Se a releitura independente falhar, NÃO deve chamar user.delete()'
+    );
+
+    // 6. Correção 2: falha de vaultProvider.seal() após 3 escritas Firestore NÃO apaga nem desloga conta
+    deleteCount = 0;
+    signOutCount = 0;
+    const partialUsers = new Map<string, any>();
+    const partialProfiles = new Map<string, any>();
+    const partialPrivacy = new Map<string, any>();
+    const failingVault: VaultProvider = {
+      kind: 'web-crypto',
+      isHardwareBacked: async () => false,
+      hasVault: async () => false,
+      seal: async () => {
+        throw new Error('quota_exceeded');
+      },
+      unseal: async () => {
+        throw new Error('empty');
+      },
+      rotatePin: async () => {
+        throw new Error('empty');
+      },
+      remove: async () => {},
+    };
+    const sealFailRes = await completeEmailPasswordlessSignIn({
+      href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=sealfail',
+      email: 'sealfail@exemplo.com',
+      pin: '654321',
+      pinConfirm: '654321',
+      storage,
+      vaultProvider: failingVault,
+      deps: {
+        isSignInLink: () => true,
+        signInWithLink: async (email) => ({
+          uid: 'uid_seal_fail',
+          email,
+          displayName: 'Seal Fail',
+          emailVerified: true,
+          isNewUser: true,
+          deleteUser: async () => {
+            deleteCount++;
+          },
+        }),
+        getUserDoc: async (uid) => ({ exists: partialUsers.has(uid), data: partialUsers.get(uid) || null }),
+        setUserDoc: async (uid, data) => {
+          partialUsers.set(uid, { ...data });
+        },
+        getUserProfileDoc: async (tid) => ({ exists: partialProfiles.has(tid), data: partialProfiles.get(tid) || null }),
+        setUserProfileDoc: async (tid, data) => {
+          partialProfiles.set(tid, { ...data });
+        },
+        getUserPrivacyDoc: async (uid) => ({ exists: partialPrivacy.has(uid), data: partialPrivacy.get(uid) || null }),
+        setUserPrivacyDoc: async (uid, data) => {
+          partialPrivacy.set(uid, { ...data });
+        },
+        signOutUser: async () => {
+          signOutCount++;
+        },
+      },
+    });
+    assert(
+      deleteCount === 0 &&
+        signOutCount === 0 &&
+        sealFailRes.accountDocsReady === true &&
+        sealFailRes.vaultStatus === 'seal_failed' &&
+        sealFailRes.needsPinSetup === true &&
+        Boolean(sealFailRes.vaultError?.includes('quota_exceeded')),
+      'Correção 2: falha em vaultProvider.seal() após Firestore NÃO pode apagar nem deslogar a conta e deve devolver estado recuperável'
+    );
+
+    // 7. Reconfiguração posterior do cofre + rotação estritamente local
+    const setupMeta = await setupCleanLocalVaultPin({
+      uid: 'uid_seal_fail',
+      pin: '654321',
+      pinConfirm: '654321',
+      vaultProvider: vault,
+    });
+    const rotMeta = await rotateCleanLocalPin({
+      uid: 'uid_seal_fail',
+      currentPin: '654321',
+      newPin: '987654',
+      newPinConfirm: '987654',
+      vaultProvider: vault,
+    });
+    assert(
+      setupMeta.hardwareBacked === false && rotMeta.hardwareBacked === false && (await vault.hasVault('uid_seal_fail')),
+      'setupCleanLocalVaultPin e rotateCleanLocalPin devem operar apenas no VaultProvider'
+    );
+
+    // 8. Idempotência após falha em userPrivacy + preservação de uid, talk2tmId e createdAt
+    const recUsers = new Map<string, any>([
+      [
+        'uid_rec_1',
+        {
+          uid: 'uid_rec_1',
+          talk2tmId: 'TM-KEEP-9999',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          username: 'keepuser',
+          registrationCompleted: false,
+        },
+      ],
+    ]);
+    const recProfiles = new Map<string, any>([
+      [
+        'TM-KEEP-9999',
+        {
+          talk2tmId: 'TM-KEEP-9999',
+          uid: 'uid_rec_1',
+          displayName: 'Keep Name',
+          username: 'keepuser',
+          active: true,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    ]);
+    const recPrivacy = new Map<string, any>();
+    let privacyOverwriteCount = 0;
+    let userOverwriteCount = 0;
+    let profileOverwriteCount = 0;
+    let privacyReadCount = 0;
+
+    let partialFailThrew = false;
+    deleteCount = 0;
+    try {
+      await completeEmailPasswordlessSignIn({
+        href: 'https://talk2tm.example/?authFlow=emailSignIn&oobCode=part',
+        email: 'keep@exemplo.com',
+        storage,
+        vaultProvider: vault,
+        deps: {
+          isSignInLink: () => true,
+          signInWithLink: async (email) => ({
+            uid: 'uid_rec_1',
+            email,
+            displayName: 'Other Name',
+            emailVerified: true,
+            isNewUser: true,
+            deleteUser: async () => {
+              deleteCount++;
+            },
+          }),
+          getUserDoc: async (uid) => ({ exists: recUsers.has(uid), data: recUsers.get(uid) || null }),
+          setUserDoc: async () => {
+            userOverwriteCount++;
+          },
+          getUserProfileDoc: async (tid) => ({ exists: recProfiles.has(tid), data: recProfiles.get(tid) || null }),
+          setUserProfileDoc: async () => {
+            profileOverwriteCount++;
+          },
+          getUserPrivacyDoc: async (uid) => {
+            privacyReadCount++;
+            return { exists: recPrivacy.has(uid), data: recPrivacy.get(uid) || null };
+          },
+          setUserPrivacyDoc: async () => {
+            throw new Error('privacy_write_failed');
+          },
+        },
+      });
+    } catch {
+      partialFailThrew = true;
+    }
+    assert(
+      partialFailThrew && deleteCount === 0 && userOverwriteCount === 0 && profileOverwriteCount === 0,
+      'Falha em userPrivacy com users existente NÃO pode apagar Auth nem sobrescrever users/userProfiles'
+    );
+
+    const recovered = await recoverCleanAccountState({
+      uid: 'uid_rec_1',
+      defaultDisplayName: 'Other Name',
+      pin: '314159',
+      pinConfirm: '314159',
+      vaultProvider: vault,
+      deps: {
+        getUserDoc: async (uid) => ({ exists: recUsers.has(uid), data: recUsers.get(uid) || null }),
+        setUserDoc: async () => {
+          userOverwriteCount++;
+        },
+        getUserProfileDoc: async (tid) => ({ exists: recProfiles.has(tid), data: recProfiles.get(tid) || null }),
+        setUserProfileDoc: async () => {
+          profileOverwriteCount++;
+        },
+        getUserPrivacyDoc: async (uid) => ({ exists: recPrivacy.has(uid), data: recPrivacy.get(uid) || null }),
+        setUserPrivacyDoc: async (uid, data) => {
+          privacyOverwriteCount++;
+          recPrivacy.set(uid, { ...data });
+        },
+      },
+    });
+    assert(
+      recovered.docs.uid === 'uid_rec_1' &&
+        recovered.docs.talk2tmId === 'TM-KEEP-9999' &&
+        recovered.docs.createdAt === '2026-01-01T00:00:00.000Z' &&
+        recovered.docs.displayName === 'Keep Name' &&
+        recovered.docs.createdUsersDoc === false &&
+        recovered.docs.createdProfileDoc === false &&
+        recovered.docs.createdPrivacyDoc === true &&
+        userOverwriteCount === 0 &&
+        profileOverwriteCount === 0 &&
+        privacyOverwriteCount === 1 &&
+        privacyReadCount >= 1 &&
+        recovered.vaultStatus === 'sealed',
+      'recoverCleanAccountState deve preservar uid/talk2tmId/createdAt/displayName e criar apenas userPrivacy ausente'
+    );
+
+    // 9. Conta com accountStatus === 'deleting' é bloqueada com signOut e sem deleteUser
+    signOutCount = 0;
+    deleteCount = 0;
+    let deletingBlocked = false;
+    try {
+      await ensureCleanAccountDocuments({
+        uid: 'uid_del',
+        deps: {
+          getUserDoc: async () => ({
+            exists: true,
+            data: { uid: 'uid_del', talk2tmId: 'TM-DEL0-0001', accountStatus: 'deleting' },
+          }),
+          setUserDoc: async () => {},
+          getUserProfileDoc: async () => ({ exists: false, data: null }),
+          setUserProfileDoc: async () => {},
+          getUserPrivacyDoc: async () => ({ exists: false, data: null }),
+          setUserPrivacyDoc: async () => {},
+          signOutUser: async () => {
+            signOutCount++;
+          },
+        },
+      });
+    } catch {
+      deletingBlocked = true;
+    }
+    assert(
+      deletingBlocked && signOutCount === 1 && deleteCount === 0,
+      'Conta deleting deve ser bloqueada com signOut e nunca sobrescrita'
+    );
+
+    // 10. Garantia estática: novas funções não usam loginDirectory, pinFastHash nem derivePortableAuthCredential
+    const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
+    const cleanSliceRaw = idSrc.slice(idSrc.indexOf('OPÇÃO A / ETAPA 1 — IDENTIDADE LIMPA'));
+    const cleanSliceCode = cleanSliceRaw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    assert(
+      !cleanSliceCode.includes('loginDirectory') &&
+        !cleanSliceCode.includes('derivePortableAuthCredential') &&
+        !cleanSliceCode.includes('pinFastHash') &&
+        !cleanSliceCode.includes('pendingAuthSync'),
+      'Bloco da Etapa 1 em src/identity.ts não deve conter legado de PIN remoto ou loginDirectory'
+    );
+  });
+
+  await checkAsync('Opção A / Etapa 2: integração do ecrã minimalista, Email Link, PIN local VaultProvider, wizard unificado e continuidade de sessões', async () => {
+    // 1. markAccountRegistrationCompleted preserva identidade e marca registrationCompleted=true sem pinFastHash
+    const memStore = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStore.set(k, v);
+      },
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+    };
+    const existingClean: LocalIdentity = {
+      uid: 'uid_s2_clean',
+      talk2tmId: 'TM-STG2-0001',
+      username: 'ana_s2',
+      displayName: 'Ana S2',
+      internalEmail: 'ana@example.com',
+      emailVerified: true,
+      phoneHash: 'a'.repeat(64),
+      phoneMasked: '+244 *** 999',
+      registrationCompleted: false,
+      pinLength: 6,
+      createdAt: '2026-04-01T10:00:00.000Z',
+    };
+    upsertLocalIdentity(existingClean, true, fakeStorage);
+    let patchedUser: Record<string, any> | null = null;
+    await markAccountRegistrationCompleted('uid_s2_clean', {
+      storage: fakeStorage,
+      updateUserDoc: async (_uid, patch) => {
+        patchedUser = patch;
+      },
+    });
+    const updatedLocal = getAllLocalIdentities(fakeStorage).find((a) => a.uid === 'uid_s2_clean');
+    assert(
+      patchedUser?.registrationCompleted === true &&
+        updatedLocal?.registrationCompleted === true &&
+        updatedLocal?.uid === 'uid_s2_clean' &&
+        updatedLocal?.talk2tmId === 'TM-STG2-0001' &&
+        updatedLocal?.createdAt === '2026-04-01T10:00:00.000Z' &&
+        updatedLocal?.username === 'ana_s2' &&
+        updatedLocal?.phoneMasked === '+244 *** 999' &&
+        !updatedLocal?.pinFastHash &&
+        !updatedLocal?.vaultCiphertext,
+      'markAccountRegistrationCompleted deve marcar registrationCompleted=true preservando identidade e sem pinFastHash'
+    );
+
+    // 2. completeEmailPasswordlessSignIn encaminha username/phoneHash/phoneMasked/registrationCompleted para retomada noutro dispositivo
+    const vaultStore = new Map<string, string>();
+    const vaultStorage = {
+      getItem: (k: string) => vaultStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        vaultStore.set(k, v);
+      },
+      removeItem: (k: string) => {
+        vaultStore.delete(k);
+      },
+    };
+    const tempVault = new WebCryptoVaultProvider({ storage: vaultStorage });
+    const crossDeviceRes = await completeEmailPasswordlessSignIn({
+      href: 'https://talk2tm.web.app/?authFlow=emailSignIn&mode=signIn&oobCode=ok',
+      email: 'ana@example.com',
+      vaultProvider: tempVault,
+      storage: vaultStorage,
+      deps: {
+        isSignInLink: () => true,
+        signInWithLink: async (email) => ({
+          uid: 'uid_s2_clean',
+          email,
+          displayName: 'Ana S2',
+          emailVerified: true,
+          isNewUser: false,
+        }),
+        getUserDoc: async () => ({
+          exists: true,
+          data: {
+            uid: 'uid_s2_clean',
+            talk2tmId: 'TM-STG2-0001',
+            username: 'ana_s2',
+            phoneHash: 'a'.repeat(64),
+            phoneMasked: '+244 *** 999',
+            registrationCompleted: true,
+            createdAt: '2026-04-01T10:00:00.000Z',
+          },
+        }),
+        setUserDoc: async () => {
+          throw new Error('não deveria recriar users');
+        },
+        getUserProfileDoc: async () => ({
+          exists: true,
+          data: { uid: 'uid_s2_clean', talk2tmId: 'TM-STG2-0001', displayName: 'Ana S2', username: 'ana_s2', active: true, createdAt: '2026-04-01T10:00:00.000Z' },
+        }),
+        setUserProfileDoc: async () => {
+          throw new Error('não deveria recriar profile');
+        },
+        getUserPrivacyDoc: async () => ({
+          exists: true,
+          data: { uid: 'uid_s2_clean', visibility: 'public', showUsername: true, showPhoto: false, publicNote: '', updatedAt: '2026-04-01T10:00:00.000Z' },
+        }),
+        setUserPrivacyDoc: async () => {
+          throw new Error('não deveria recriar privacy');
+        },
+      },
+    });
+    assert(
+      crossDeviceRes.username === 'ana_s2' &&
+        crossDeviceRes.phoneHash === 'a'.repeat(64) &&
+        crossDeviceRes.phoneMasked === '+244 *** 999' &&
+        crossDeviceRes.registrationCompleted === true &&
+        crossDeviceRes.needsPinSetup === true &&
+        crossDeviceRes.vaultStatus === 'pending_pin',
+      'Email Link em dispositivo novo deve preservar metadados remotos e pedir apenas PIN local'
+    );
+
+    // 3. Contratos da UI integrada (lockscreen, dom, wizard, app) + seletores ISO-01..08 + i18n
+    const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
+    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const wizSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/google-onboarding-wizard.ts'),
+      'utf8'
+    );
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+
+    assert(
+      lockSrc.includes("id = 'ttm-lock-screen'") &&
+        lockSrc.includes("id = 'ttm-login-identifier'") &&
+        lockSrc.includes('ttm-lock-contingency-btn') &&
+        lockSrc.includes("id = 'ttm-login-pin'") &&
+        lockSrc.includes('ttm-lock-submit-btn') &&
+        lockSrc.includes("id = 'ttm-email-link-input'") &&
+        lockSrc.includes("id = 'ttm-email-link-submit-btn'") &&
+        lockSrc.includes("t('lock.emailSentNeutral')") &&
+        lockSrc.includes('promptPendingEmailLinkConfirmation') &&
+        lockSrc.includes('onRequestEmailLink') &&
+        lockSrc.includes('onGoogleAuth'),
+      'Lockscreen deve oferecer Email Link neutro + Google mantendo todos os seletores ISO-01..08'
+    );
+
+    assert(
+      wizSrc.includes('openAfterEmailPasswordlessAuth(') &&
+        wizSrc.includes('setupCleanLocalVaultPin(') &&
+        wizSrc.includes('completeGooglePinSetupAndUpsert(') &&
+        wizSrc.includes('markAccountRegistrationCompleted(') &&
+        wizSrc.includes("this.authProvider === 'email_link'") &&
+        wizSrc.includes("this.pinStage = 'enter';") &&
+        wizSrc.includes('getDefaultVaultProvider().hasVault(identity.uid)'),
+      'Wizard unificado deve suportar Email Link (VaultProvider + recuperação de seal_failed) e Google, marcando registrationCompleted no passo 2'
+    );
+
+    const emailLinkSlice = appSrc.slice(
+      appSrc.indexOf('public async handleCompleteEmailPasswordlessLink('),
+      appSrc.indexOf('public async handleGoogleOneClickAuth(')
+    );
+    const changePinSlice = appSrc.slice(
+      appSrc.indexOf('public async handleChangeLocalPin('),
+      appSrc.indexOf('private stopActiveChatMatchSubscription(')
+    );
+    assert(
+      appSrc.includes("authFlow === 'emailSignIn' || (mode === 'signIn' && oobCode)") &&
+        appSrc.indexOf('const fullHref = window.location.href;') <
+          appSrc.indexOf('await this.handleCompleteEmailPasswordlessLink(fullHref);') &&
+        emailLinkSlice.includes('hasVault && res.vaultStatus !== \'seal_failed\'') &&
+        emailLinkSlice.includes('openUnifiedOnboardingAfterEmailAuth(') &&
+        emailLinkSlice.includes('promptEmailLinkConfirmation()') &&
+        appSrc.includes('vaultProvider.unseal({ uid: acc.uid, pin: cleanPinCandidate })') &&
+        appSrc.includes('Boolean(authRes.identity.vaultCiphertext)') &&
+        appSrc.includes('Boolean(resolvedIdentity.vaultCiphertext)') &&
+        appSrc.includes('isCleanVaultAccount &&') &&
+        changePinSlice.includes('rotateCleanLocalPin(') &&
+        changePinSlice.includes('return;'),
+      'App deve rotear Email Link antes de replaceState, desbloquear/rotacionar VaultProvider sem syncPortableAuthInBackground e retomar wizard para ambos os fluxos'
+    );
+
+    assert(
+      domSrc.includes('openUnifiedOnboardingAfterEmailAuth(') &&
+        domSrc.includes('promptEmailLinkConfirmation()') &&
+        domSrc.includes('onRequestEmailLink: this.events.onRequestEmailLink') &&
+        domSrc.includes('onConfirmPendingEmailLink: this.events.onConfirmPendingEmailLink'),
+      'ChatUI deve ligar Email Link e wizard unificado preservando callbacks existentes'
+    );
+
+    // 4. Paridade i18n das novas chaves nos 4 idiomas
+    const newKeys = [
+      'lock.emailPlaceholder',
+      'lock.emailLabel',
+      'lock.emailContinueBtn',
+      'lock.emailSendingBtn',
+      'lock.emailSentNeutral',
+      'lock.emailOrDivider',
+      'lock.legacyLoginBtn',
+      'lock.emailConfirmTitle',
+      'lock.emailConfirmBtn',
+      'lock.emailConfirmCancelBtn',
+      'lock.emailLinkBackBtn',
+    ];
+    for (const loc of ['en', 'pt', 'es', 'fr']) {
+      const locSrc = fs.readFileSync(path.resolve(process.cwd(), `src/i18n/locales/${loc}.ts`), 'utf8');
+      for (const k of newKeys) {
+        assert(locSrc.includes(`'${k}':`), `Locale ${loc}.ts deve conter chave ${k}`);
+      }
+    }
+
+    // 5. Continuidade: firestore.rules intacto com loginDirectory funcional
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert(
+      rulesSrc.includes('match /loginDirectory/'),
+      'firestore.rules deve permanecer intacto com loginDirectory funcional'
     );
   });
 
