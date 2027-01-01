@@ -48,6 +48,7 @@ function createCleanFixture(name, withGit = false) {
     'firebase-blueprint.json',
     'firebase.json',
     'firestore.indexes.json',
+    'playwright.config.ts',
     'render.yaml',
     'storage.rules',
     'app.ts',
@@ -263,6 +264,90 @@ try {
     assert.notEqual(parsed.outcome, 'PASS');
     assert.equal(parsed.outcome, 'HOLD');
     assert.deepEqual(parsed.codes, ['HOLD']);
+  });
+
+  // 13. Ledger SHA-256: write & compare unchanged fixture without .git (advisory only)
+  test('ledger: --write-manifest e --compare-manifest (sem alterações, sem .git) registam manifesto consultivo', () => {
+    const d = createCleanFixture('ledger-clean', false);
+    const manifestPath = path.join(d, '.gov-manifest-pre.json');
+    const rw = runChecker(['--root', d, '--write-manifest', manifestPath, '--json']);
+    assert.equal(rw.status, 0, rw.stderr);
+    const wParsed = JSON.parse(rw.stdout);
+    assert.equal(wParsed.ledger.mode, 'write');
+    assert.equal(wParsed.ledger.advisoryOnly, true);
+    assert.equal(wParsed.ledger.replacesGit, false);
+    assert.equal(wParsed.ledger.grantsAuthority, false);
+    assert.ok(fs.existsSync(manifestPath));
+    const manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifestJson.schema, 'talk2tm-aeg-manifest/v1');
+    assert.equal(manifestJson.advisoryOnly, true);
+    assert.equal(manifestJson.replacesGit, false);
+    assert.equal(manifestJson.grantsAuthority, false);
+    assert.equal(manifestJson.gitPresent, false);
+    assert.ok(!('.gov-manifest-pre.json' in manifestJson.files));
+
+    // Anti-promotion: clean manifest + --strict-git without .git MUST remain HOLD (exit 2)
+    const rcStrict = runChecker(['--root', d, '--strict-git', '--compare-manifest', manifestPath, '--json']);
+    assert.equal(rcStrict.status, 2);
+    const sParsed = JSON.parse(rcStrict.stdout);
+    assert.equal(sParsed.outcome, 'HOLD');
+    assert.deepEqual(sParsed.codes, ['HOLD']);
+    assert.equal(sParsed.ledger.added.length, 0);
+    assert.equal(sParsed.ledger.modified.length, 0);
+    assert.equal(sParsed.ledger.removed.length, 0);
+    assert.ok(sParsed.warnings.some((w) => w.includes('consultivo')));
+  });
+
+  // 14. Ledger SHA-256: detects added/modified/removed and reports outsideWhitelist alongside HOLD without .git
+  test('ledger: --compare-manifest deteta added/modified/removed e sinaliza fora da whitelist sem substituir .git', () => {
+    const d = createCleanFixture('ledger-diff', false);
+    fs.writeFileSync(path.join(d, 'OLD_TEMP.txt'), 'old\n');
+    const manifestPath = path.join(TMP_ROOT, 'ledger-diff-pre.json');
+    const rw = runChecker(['--root', d, '--write-manifest', manifestPath, '--json']);
+    assert.equal(rw.status, 0, rw.stderr);
+
+    fs.writeFileSync(path.join(d, 'NEW_TEMP.txt'), 'temp\n');
+    fs.appendFileSync(path.join(d, 'firestore.rules'), '\n// drift\n');
+    fs.rmSync(path.join(d, 'OLD_TEMP.txt'));
+
+    // Without --whitelist: consultative PASS (exit 0) reporting exact diff counts
+    const rcDiff = runChecker(['--root', d, '--compare-manifest', manifestPath, '--json']);
+    assert.equal(rcDiff.status, 0, rcDiff.stderr);
+    const dParsed = JSON.parse(rcDiff.stdout);
+    assert.deepEqual(dParsed.ledger.added, ['NEW_TEMP.txt']);
+    assert.deepEqual(dParsed.ledger.modified, ['firestore.rules']);
+    assert.deepEqual(dParsed.ledger.removed, ['OLD_TEMP.txt']);
+
+    // With --whitelist without .git: HOLD + FAIL (exit 2) preserving both evidences
+    const rcWl = runChecker(['--root', d, '--compare-manifest', manifestPath, '--whitelist', 'OLD_TEMP.txt', '--json']);
+    assert.equal(rcWl.status, 2);
+    const wlParsed = JSON.parse(rcWl.stdout);
+    assert.equal(wlParsed.outcome, 'HOLD');
+    assert.deepEqual(wlParsed.codes, ['HOLD', 'FAIL']);
+    assert.deepEqual(wlParsed.ledger.outsideWhitelist, ['NEW_TEMP.txt', 'firestore.rules']);
+    assert.ok(wlParsed.failures.some((f) => f.includes('LEDGER-MANIFEST')));
+    assert.ok(wlParsed.envIssues.some((e) => e.includes('ENV-GIT-CHECK')));
+  });
+
+  // 15. Ledger SHA-256: malformed/missing manifest and repeated flags -> exit 2
+  test('negativo: manifesto SHA-256 ausente/inválido ou flags repetidas retornam exit 2', () => {
+    const d = createCleanFixture('ledger-bad', false);
+    const badPath = path.join(TMP_ROOT, 'bad-manifest.json');
+    fs.writeFileSync(badPath, JSON.stringify({ schema: 'invalid', files: {} }));
+
+    const rBad = runChecker(['--root', d, '--compare-manifest', badPath, '--json']);
+    assert.equal(rBad.status, 2);
+    const bParsed = JSON.parse(rBad.stdout);
+    assert.equal(bParsed.outcome, 'HOLD');
+    assert.ok(bParsed.envIssues.some((e) => e.includes('LEDGER-MANIFEST')));
+
+    const rMiss = runChecker(['--root', d, '--compare-manifest', path.join(TMP_ROOT, 'missing.json')]);
+    assert.equal(rMiss.status, 2);
+
+    const rRepW = runChecker(['--root', d, '--write-manifest', 'a.json', '--write-manifest', 'b.json']);
+    assert.equal(rRepW.status, 2);
+    const rRepC = runChecker(['--root', d, '--compare-manifest', 'a.json', '--compare-manifest', 'b.json']);
+    assert.equal(rRepC.status, 2);
   });
 } finally {
   fs.rmSync(TMP_ROOT, { recursive: true, force: true });

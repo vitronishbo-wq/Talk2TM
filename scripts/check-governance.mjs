@@ -8,6 +8,7 @@
  *   2 — INCONCLUSIVO / HOLD (ambiente incompleto ou --strict-git/--whitelist sem .git)
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -83,6 +84,8 @@ function parseArgs(argv) {
     strictGit: false,
     whitelist: null,
     mandates: null,
+    writeManifest: null,
+    compareManifest: null,
     json: false,
   };
 
@@ -124,11 +127,31 @@ function parseArgs(argv) {
       }
       opts.mandates = files.map((f) => path.resolve(f));
       i += 1;
+    } else if (arg === '--write-manifest') {
+      if (opts.writeManifest !== null) {
+        throw new Error('Flag --write-manifest não pode ser repetida');
+      }
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('Flag --write-manifest requer um caminho de ficheiro JSON');
+      }
+      opts.writeManifest = path.resolve(next);
+      i += 1;
+    } else if (arg === '--compare-manifest') {
+      if (opts.compareManifest !== null) {
+        throw new Error('Flag --compare-manifest não pode ser repetida');
+      }
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('Flag --compare-manifest requer um caminho de ficheiro JSON');
+      }
+      opts.compareManifest = path.resolve(next);
+      i += 1;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Uso: node scripts/check-governance.mjs [--root <dir>] [--strict-git] [--whitelist <p1,p2>] [--mandates <m1.json,m2.json>] [--json]\n'
+        'Uso: node scripts/check-governance.mjs [--root <dir>] [--strict-git] [--whitelist <p1,p2>] [--mandates <m1.json,m2.json>] [--write-manifest <file.json>] [--compare-manifest <file.json>] [--json]\n'
       );
       process.exit(0);
     } else {
@@ -308,7 +331,85 @@ function loadMandateFile(filePath) {
   }
 }
 
-function finalizeReport(opts, results, failures, envIssues, warnings) {
+const LEDGER_SCHEMA = 'talk2tm-aeg-manifest/v1';
+const LEDGER_IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist']);
+
+function collectWorkspaceSha256(rootDir, excludedAbsPaths = new Set()) {
+  const files = {};
+  const visit = (dirPath) => {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        if (LEDGER_IGNORED_DIRS.has(entry.name)) continue;
+        visit(full);
+      } else if (entry.isFile()) {
+        if (excludedAbsPaths.has(path.resolve(full))) continue;
+        const rel = toPosix(path.relative(rootDir, full));
+        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        files[rel] = hash;
+      }
+    }
+  };
+  visit(rootDir);
+  const sorted = {};
+  for (const key of Object.keys(files).sort()) {
+    sorted[key] = files[key];
+  }
+  return sorted;
+}
+
+function loadManifestFile(filePath) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    return { envError: `${filePath}: manifesto SHA-256 ausente ou ilegível` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    return { envError: `${filePath}: JSON de manifesto inválido (${err.message})` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { envError: `${filePath}: manifesto SHA-256 deve ser um objeto JSON` };
+  }
+  if (parsed.schema !== LEDGER_SCHEMA) {
+    return { envError: `${filePath}: schema inválido (esperado ${LEDGER_SCHEMA})` };
+  }
+  if (!parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
+    return { envError: `${filePath}: campo "files" deve ser um objeto mapa caminho->sha256` };
+  }
+  for (const [k, v] of Object.entries(parsed.files)) {
+    if (typeof k !== 'string' || !k.trim() || typeof v !== 'string' || !/^[a-f0-9]{64}$/i.test(v)) {
+      return { envError: `${filePath}: entrada SHA-256 inválida para "${k}"` };
+    }
+  }
+  return { manifest: parsed };
+}
+
+function diffSha256Maps(baseFiles, currentFiles) {
+  const added = [];
+  const removed = [];
+  const modified = [];
+
+  for (const key of Object.keys(currentFiles)) {
+    if (!(key in baseFiles)) {
+      added.push(key);
+    } else if (baseFiles[key].toLowerCase() !== currentFiles[key].toLowerCase()) {
+      modified.push(key);
+    }
+  }
+  for (const key of Object.keys(baseFiles)) {
+    if (!(key in currentFiles)) {
+      removed.push(key);
+    }
+  }
+  added.sort();
+  removed.sort();
+  modified.sort();
+  return { added, removed, modified };
+}
+
+function finalizeReport(opts, results, failures, envIssues, warnings, ledger = null) {
   const strictEnvHold = Boolean(opts.strictGit || opts.whitelist !== null) && envIssues.length > 0;
   let exitCode = 0;
   let codes = ['PASS'];
@@ -324,7 +425,11 @@ function finalizeReport(opts, results, failures, envIssues, warnings) {
     exitCode = 1;
   }
 
-  return { exitCode, outcome: codes[0], codes, results, failures, envIssues, warnings };
+  const report = { exitCode, outcome: codes[0], codes, results, failures, envIssues, warnings };
+  if (ledger) {
+    report.ledger = ledger;
+  }
+  return report;
 }
 
 export function runGovernanceCheck(opts) {
@@ -333,6 +438,7 @@ export function runGovernanceCheck(opts) {
   const failures = [];
   const envIssues = [];
   const warnings = [];
+  let ledger = null;
 
   const record = (id, status, detail) => {
     results.push({ id, status, detail });
@@ -660,7 +766,107 @@ export function runGovernanceCheck(opts) {
     }
   }
 
-  return finalizeReport(opts, results, failures, envIssues, warnings);
+  // 10. LEDGER-MANIFEST (consultivo pré/pós SHA-256 para sessões sem .git; NUNCA substitui .git nem concede autoridade)
+  if (opts.compareManifest || opts.writeManifest) {
+    const excludedAbs = new Set();
+    if (opts.compareManifest) excludedAbs.add(path.resolve(opts.compareManifest));
+    if (opts.writeManifest) excludedAbs.add(path.resolve(opts.writeManifest));
+
+    if (opts.compareManifest) {
+      const loadedManifest = loadManifestFile(opts.compareManifest);
+      if (loadedManifest.envError) {
+        record('LEDGER-MANIFEST', 'INCONCLUSIVO', loadedManifest.envError);
+      } else {
+        const currentFiles = collectWorkspaceSha256(rootDir, excludedAbs);
+        const { added, removed, modified } = diffSha256Maps(loadedManifest.manifest.files, currentFiles);
+        const changedAll = [...added, ...removed, ...modified].sort();
+        const outsideWhitelist = opts.whitelist
+          ? changedAll.filter((f) => !matchesWhitelist(f, opts.whitelist))
+          : [];
+
+        ledger = {
+          mode: 'compare',
+          advisoryOnly: true,
+          replacesGit: false,
+          grantsAuthority: false,
+          manifestPath: opts.compareManifest,
+          totalTracked: Object.keys(currentFiles).length,
+          added,
+          removed,
+          modified,
+          outsideWhitelist,
+        };
+
+        warnings.push(
+          '[GOV-WARN LEDGER] Manifesto SHA-256 é estritamente consultivo (não substitui .git nem concede autoridade)'
+        );
+
+        if (opts.whitelist && outsideWhitelist.length > 0) {
+          record(
+            'LEDGER-MANIFEST',
+            'FAIL',
+            `ledger consultivo detetou alteração fora da whitelist: ${outsideWhitelist.join(', ')} (não substitui .git)`
+          );
+        } else if (changedAll.length === 0) {
+          record(
+            'LEDGER-MANIFEST',
+            'PASS',
+            `0 alterações vs manifesto pré-sessão (${ledger.totalTracked} ficheiros; consultivo — não substitui .git nem concede autoridade)`
+          );
+        } else {
+          record(
+            'LEDGER-MANIFEST',
+            'PASS',
+            `${changedAll.length} alteração(ões) vs manifesto pré-sessão (+${added.length}/~${modified.length}/-${removed.length}; consultivo — não substitui .git nem concede autoridade)`
+          );
+        }
+      }
+    }
+
+    if (opts.writeManifest) {
+      try {
+        const snapshotFiles = collectWorkspaceSha256(rootDir, excludedAbs);
+        const payload = {
+          schema: LEDGER_SCHEMA,
+          advisoryOnly: true,
+          replacesGit: false,
+          grantsAuthority: false,
+          generatedAt: new Date().toISOString(),
+          gitPresent: hasGitDir,
+          fileCount: Object.keys(snapshotFiles).length,
+          files: snapshotFiles,
+        };
+        fs.mkdirSync(path.dirname(opts.writeManifest), { recursive: true });
+        fs.writeFileSync(opts.writeManifest, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        if (!ledger) {
+          ledger = {
+            mode: 'write',
+            advisoryOnly: true,
+            replacesGit: false,
+            grantsAuthority: false,
+            manifestPath: opts.writeManifest,
+            totalTracked: payload.fileCount,
+            added: [],
+            removed: [],
+            modified: [],
+            outsideWhitelist: [],
+          };
+          warnings.push(
+            '[GOV-WARN LEDGER] Manifesto SHA-256 é estritamente consultivo (não substitui .git nem concede autoridade)'
+          );
+        }
+        record(
+          'LEDGER-MANIFEST-WRITE',
+          'PASS',
+          `manifesto SHA-256 gravado (${payload.fileCount} ficheiros; consultivo — não substitui .git nem concede autoridade)`
+        );
+      } catch (err) {
+        record('LEDGER-MANIFEST-WRITE', 'INCONCLUSIVO', `falha ao gravar manifesto: ${err.message}`);
+      }
+    }
+  }
+
+  return finalizeReport(opts, results, failures, envIssues, warnings, ledger);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);

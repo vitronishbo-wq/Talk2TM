@@ -1,6 +1,6 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T18:30:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Data/Hora UTC (validação atual):** `2026-12-31T18:39:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
 > **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
@@ -634,5 +634,33 @@
   2. Registar decisão humana formal sobre `ARQ-002-F10` (política de convivência `package-lock.json` remoto para `npm ci` vs `bun.lock` do contentor).
   3. Validar `check-governance.mjs --strict-git` em ambiente com `.git` ativo (CI ou clone local), já que no contentor atual `.git` está ausente (`ENV-GIT-CHECK: NÃO EXECUTADO`).
 - **Gates finais após `§24`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
+## 25. `GOV-L4-FECHO` — Ledger SHA-256 Consultivo & Decisão Formal `ARQ-002-F10` (`2026-12-31`)
+
+> **Estado:** **`ARQ-002-F10: DONE`** · **`GOV-L4-FECHO: DONE (LOCAL) · AGUARDANDO CI`** *(zero alteração em código de aplicação, regras ou testes de produto; `GOVERNANCE-L4: PARTIAL`, `L5: BLOQUEADO` e `Implementação funcional: LOCKED` preservados até validação pós-push em runner com `.git` ativo)*.
+
+### 25.1 Evidências Remotas Pré-Mandato (`main`, commit `60c98f8`)
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #140` | `60c98f8` | `2m 26s` | **`PASS`** | Exit `0` em runner remoto com **`.git` ativo** (`docs: update validation report and task backlog gates`) |
+| `Deploy to Firebase #144` | `60c98f8` | `1m 42s` | **`PASS`** | Exit `0` — publicação em produção concluída |
+
+### 25.2 Ledger/Manifesto SHA-256 Consultivo (`scripts/check-governance.mjs`)
+
+- **Flags adicionadas (zero dependências externas; `node:crypto`):**
+  - `--write-manifest <file.json>`: gera snapshot determinístico com chaves ordenadas (`schema: 'talk2tm-aeg-manifest/v1'`, ignorando `.git`, `node_modules`, `dist` e o próprio manifesto), marcado explicitamente com `advisoryOnly: true`, `replacesGit: false` e `grantsAuthority: false`.
+  - `--compare-manifest <file.json>`: compara o estado atual contra o manifesto pré-sessão (`added`, `removed`, `modified` e `outsideWhitelist` quando combinado com `--whitelist`). **Nunca substitui `.git` nem concede autoridade**: sem `.git`, `--strict-git` ou `--whitelist` continuam a devolver `HOLD` (`exit 2`), mesmo com `0` alterações no manifesto.
+- **Validações negativas e testes (`scripts/check-governance.test.mjs`):** adicionados `3` novos casos (total `21/21 PASS`) cobrindo escrita/comparação limpa sem `.git` + anti-promoção (`--strict-git` mantém `exit 2 HOLD`), deteção `added`/`modified`/`removed` + `outsideWhitelist` com `codes: ['HOLD', 'FAIL']` e rejeição de manifesto ausente/inválido ou flags repetidas (`exit 2`).
+
+### 25.3 Decisão Humana Formal — `ARQ-002-F10`
+
+- **Decisão:** **manter convivência dual** entre lockfiles:
+  - **`bun.lock`** como fonte no ambiente de desenvolvimento / Render.
+  - **`package-lock.json`** mantido sincronizado automaticamente pelo workflow CI `Sync package-lock.json` (`.github/workflows/sync-lockfile.yml`) para execução determinística de `npm ci` nos pipelines GitHub Actions.
+- **Efeito:** **`ARQ-002-F10` → `DONE`**.
+- **Limite local mantido:** `.git` permanece `AUSENTE` neste contentor; `--strict-git` não é executado localmente e será validado no CI após `git push`.
+- **Gates após `§25`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
 
 
