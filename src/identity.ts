@@ -86,7 +86,7 @@ import {
   clearAccountScopedIndexedDBData,
   getLocalConversationsForUser,
 } from './storage/indexeddb';
-import { deleteDatingPhotoFromStorage, purgeUserRelayObjects } from './media/photo';
+import { deleteDatingPhotoFromStorage } from './media/photo';
 
 const LOCAL_IDENTITY_V1_KEY = 'talk2tm_identity_v1';
 const LOCAL_VAULT_V2_KEY = 'talk2tm_identities_v2';
@@ -2655,9 +2655,8 @@ export async function deleteOwnAccountCompletely(params: {
   }
   await finalBatch.commit();
 
-  // 7b. Remove eventual fotografia Dating e chunks pendentes no Relay (estritamente antes de apagar o utilizador no Auth)
+  // 7b. Remove eventual fotografia Dating na Edge Function (estritamente antes de apagar o utilizador no Auth)
   await deleteDatingPhotoFromStorage(uid, undefined, preDeletePhotoToken);
-  await purgeUserRelayObjects(uid, preDeletePhotoToken);
 
   // 8. Elimina o registo no Firebase Auth
   await user.delete();

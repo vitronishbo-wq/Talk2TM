@@ -1839,28 +1839,20 @@ export async function updateOwnDatingPhoto(params: {
     onProgress: params.onProgress,
   });
 
-  const isUploadStale = () =>
-    Boolean(params.signal?.aborted) ||
+  if (
+    params.signal?.aborted ||
     (params.expectedGeneration !== undefined &&
-      params.expectedGeneration !== getDatingPhotoGeneration(uid));
-
-  const rollbackStaleUpload = () => {
-    if (photoPath && !params.deps?.deletePhoto) {
-      void deleteDatingPhotoFromStorage(uid, undefined, undefined, undefined, undefined, {
-        photoPath,
-        staleOnly: true,
-      });
-    }
-  };
-
-  if (isUploadStale()) {
-    rollbackStaleUpload();
+      params.expectedGeneration !== getDatingPhotoGeneration(uid))
+  ) {
     throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
   }
 
   return await enqueueDatingProfileMutation(uid, async () => {
-    if (isUploadStale()) {
-      rollbackStaleUpload();
+    if (
+      params.signal?.aborted ||
+      (params.expectedGeneration !== undefined &&
+        params.expectedGeneration !== getDatingPhotoGeneration(uid))
+    ) {
       throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
     }
 
