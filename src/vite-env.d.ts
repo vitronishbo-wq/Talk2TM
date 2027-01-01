@@ -10,6 +10,8 @@ interface ImportMetaEnv {
   readonly VITE_SENTRY_DSN?: string;
   readonly VITE_PHOTO_STORAGE_ENDPOINT?: string;
   readonly VITE_ACTIVITY_CHECKIN_ENDPOINT?: string;
+  readonly VITE_DATING_DISCOVERY_ENDPOINT?: string;
+  readonly VITE_LIVENESS_VERIFY_ENDPOINT?: string;
 }
 
 interface ImportMeta {

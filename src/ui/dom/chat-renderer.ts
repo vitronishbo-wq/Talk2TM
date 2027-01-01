@@ -924,6 +924,8 @@ export function renderIncomingMediaRequestsDom(opts: {
   listEl: HTMLElement;
   requests: MediaSignalingDocument[];
   resolveRequesterLabel: (toUid: string) => string;
+  hasSavedVoiceIntro?: boolean;
+  onQuickSendVoiceIntro?: (reqDoc: MediaSignalingDocument, requesterLabel: string) => Promise<void>;
   onRespond: (reqDoc: MediaSignalingDocument, requesterLabel: string) => void;
   onDecline?: (transferId: string) => Promise<void>;
   onError: (err: unknown) => void;
@@ -968,6 +970,25 @@ export function renderIncomingMediaRequestsDom(opts: {
 
     const actions = document.createElement('div');
     actions.className = 'ttm-connect-item-actions ttm-invite-card-actions';
+
+    if (reqDoc.kind === 'audio' && opts.hasSavedVoiceIntro && opts.onQuickSendVoiceIntro) {
+      const quickBtn = document.createElement('button');
+      quickBtn.type = 'button';
+      quickBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-media-request-quick-btn';
+      quickBtn.textContent = t('media.voiceIntroQuickSendBtn');
+      quickBtn.addEventListener('click', async () => {
+        quickBtn.disabled = true;
+        respondBtn.disabled = true;
+        try {
+          await opts.onQuickSendVoiceIntro!(reqDoc, requesterLabel);
+        } catch (err) {
+          opts.onError(err);
+          quickBtn.disabled = false;
+          respondBtn.disabled = false;
+        }
+      });
+      actions.appendChild(quickBtn);
+    }
 
     const respondBtn = document.createElement('button');
     respondBtn.type = 'button';

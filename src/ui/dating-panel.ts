@@ -4,14 +4,15 @@ import {
   computeDatingRecentActivity,
   DATING_BIO_MAX_LENGTH,
   DATING_DAILY_DISCOVERY_LIMIT,
-  DATING_INTEREST_TAG_KEYS,
   DATING_MAX_AGE,
   DATING_MAX_INTERESTS,
   DATING_MAX_PROMPTS,
   DATING_MIN_AGE,
-  DATING_PROMPT_ANSWER_MAX_LENGTH,
+  DATING_MOOD_TTL_MS,
   DATING_PROMPT_QUESTION_IDS,
+  type DatingProfileQualityKey,
   filterActiveDatingMatches,
+  getActiveDatingMood,
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
   getDatingPhotoGeneration,
@@ -54,6 +55,7 @@ import {
   DatingIntent,
   DatingInterestTag,
   DatingMatch,
+  DatingMoodTag,
   DatingProfile,
   DatingProfileInput,
   DatingProfilePrompt,
@@ -87,6 +89,10 @@ import {
   renderMatchesActivitiesSectionDom,
   renderMatchesListDom,
   renderPublicDirectorySectionDom,
+  renderDatingInterestsEditorDom,
+  renderDatingMoodEditorDom,
+  renderDatingPromptsEditorDom,
+  renderDatingQualityChecklistDom,
 } from './dating/renderers';
 import type { DatingPanelCallbacks, UnifiedDiscoveryItem } from './dating/types';
 
@@ -130,6 +136,8 @@ export class DatingPanel {
   private pendingDiscardTimer: ReturnType<typeof setTimeout> | null = null;
   private draftInterests: DatingInterestTag[] = [];
   private draftPrompts: Array<{ questionId: DatingPromptQuestionId; answer: string }> = [];
+  private draftMoodTag: DatingMoodTag | null = null;
+  private draftMoodExpiresAt: string | null = null;
   private pendingRemovePhotoConfirm = false;
   private pendingRemovePhotoTimer: ReturnType<typeof setTimeout> | null = null;
   private photoUploadProgressPct: number | null = null;
@@ -226,6 +234,13 @@ export class DatingPanel {
   private profileBackBtn!: HTMLButtonElement;
   private profileTitleEl!: HTMLElement;
   private profileHintEl!: HTMLElement;
+  private qualityCardEl!: HTMLElement;
+  private qualityTitleEl!: HTMLElement;
+  private qualityScoreEl!: HTMLElement;
+  private qualityProgressTrackEl!: HTMLElement;
+  private qualityProgressBarEl!: HTMLElement;
+  private qualityHintEl!: HTMLElement;
+  private qualityListEl!: HTMLElement;
   private nameLabelEl!: HTMLElement;
   private nameInput!: HTMLInputElement;
   private ageLabelEl!: HTMLElement;
@@ -240,6 +255,9 @@ export class DatingPanel {
   private cityInput!: HTMLInputElement;
   private intentLabelEl!: HTMLElement;
   private intentSelect!: HTMLSelectElement;
+  private moodLabelEl!: HTMLElement;
+  private moodHintEl!: HTMLElement;
+  private moodGridEl!: HTMLElement;
   private bioLabelEl!: HTMLElement;
   private bioCounterEl!: HTMLElement;
   private bioTextarea!: HTMLTextAreaElement;
@@ -406,6 +424,8 @@ export class DatingPanel {
         bio: sanitizeVisibleDatingBio(cand.bio) || undefined,
         interests: normalizeDatingInterests(cand.interests),
         prompts: normalizeDatingPrompts(cand.prompts),
+        moodTag: cand.moodTag ?? null,
+        moodExpiresAt: cand.moodExpiresAt ?? null,
         photoUrl: cand.photoUrl || null,
         updatedAt: cand.updatedAt,
         recentActivityLabel: recentActivityLabel || undefined,
@@ -623,6 +643,8 @@ export class DatingPanel {
     this.cityLabelEl.textContent = t('dating.cityLabel');
     this.cityInput.placeholder = t('dating.cityPlaceholder');
     this.intentLabelEl.textContent = t('dating.intentLabel');
+    this.moodLabelEl.textContent = t('dating.moodLabel');
+    this.moodHintEl.textContent = t('dating.moodHint');
     this.bioLabelEl.textContent = t('dating.bioLabel', { max: DATING_BIO_MAX_LENGTH });
     this.bioTextarea.placeholder = t('dating.bioPlaceholder');
     this.interestsLabelEl.textContent = t('dating.interestsLabel', { max: DATING_MAX_INTERESTS });
@@ -650,109 +672,65 @@ export class DatingPanel {
     this.microIntroHintEl.textContent = t('media.profileIntroHint');
     this.hubActivitiesHighlightTitleEl.textContent = t('activities.hubHighlightTitle');
     this.renderMicroIntroEditorState();
+    this.renderMoodEditor();
     this.renderInterestsEditor();
     this.renderPromptsEditor();
 
     this.updateBioCounter();
+    this.renderQualityChecklist();
     this.render();
   }
 
-  private renderInterestsEditor(): void {
-    if (!this.interestsGridEl || !this.interestsCounterEl) return;
-    const selectedSet = new Set(this.draftInterests);
-    const atLimit = selectedSet.size >= DATING_MAX_INTERESTS;
-    this.interestsCounterEl.textContent = t('dating.interestsCounter', {
-      count: selectedSet.size,
-      max: DATING_MAX_INTERESTS,
+  private renderMoodEditor(): void {
+    renderDatingMoodEditorDom({
+      moodGridEl: this.moodGridEl,
+      selectedMood: this.draftMoodTag,
+      onSelect: (next) => {
+        this.draftMoodTag = next;
+        this.draftMoodExpiresAt = next ? new Date(Date.now() + DATING_MOOD_TTL_MS).toISOString() : null;
+        this.saveProfileBtn.classList.add('is-dirty');
+        this.renderMoodEditor();
+      },
     });
-    this.interestsGridEl.innerHTML = '';
-    for (const tag of DATING_INTEREST_TAG_KEYS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const isSelected = selectedSet.has(tag);
-      btn.className = `ttm-dating-interest-chip${isSelected ? ' is-selected' : ''}`;
-      btn.textContent = t(`dating.interestTag.${tag}`);
-      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-      if (atLimit && !isSelected) {
-        btn.disabled = true;
-      }
-      btn.addEventListener('click', () => {
-        if (selectedSet.has(tag)) {
-          this.draftInterests = this.draftInterests.filter((item) => item !== tag);
-        } else if (this.draftInterests.length < DATING_MAX_INTERESTS) {
-          this.draftInterests = [...this.draftInterests, tag];
-        }
+  }
+
+  private renderInterestsEditor(): void {
+    renderDatingInterestsEditorDom({
+      interestsGridEl: this.interestsGridEl,
+      interestsCounterEl: this.interestsCounterEl,
+      draftInterests: this.draftInterests,
+      onToggle: (_tag, next) => {
+        this.draftInterests = next;
         this.saveProfileBtn.classList.add('is-dirty');
         this.renderInterestsEditor();
-      });
-      this.interestsGridEl.appendChild(btn);
-    }
+        this.renderQualityChecklist();
+      },
+    });
   }
 
   private renderPromptsEditor(): void {
-    if (!this.promptsListEl || !this.promptsCounterEl || !this.promptAddBtn) return;
-    this.promptsCounterEl.textContent = t('dating.interestsCounter', {
-      count: this.draftPrompts.length,
-      max: DATING_MAX_PROMPTS,
-    });
-    this.promptAddBtn.style.display = this.draftPrompts.length >= DATING_MAX_PROMPTS ? 'none' : 'inline-flex';
-    this.promptsListEl.innerHTML = '';
-
-    this.draftPrompts.forEach((entry, idx) => {
-      const row = document.createElement('div');
-      row.className = 'ttm-dating-prompt-row';
-
-      const headRow = document.createElement('div');
-      headRow.className = 'ttm-dating-prompt-row-head';
-
-      const select = document.createElement('select');
-      select.className = 'ttm-select';
-      const otherUsed = new Set(
-        this.draftPrompts.filter((_, i) => i !== idx).map((p) => p.questionId)
-      );
-      for (const qId of DATING_PROMPT_QUESTION_IDS) {
-        if (otherUsed.has(qId)) continue;
-        const opt = document.createElement('option');
-        opt.value = qId;
-        opt.textContent = t(`dating.promptQuestion.${qId}`);
-        opt.selected = qId === entry.questionId;
-        select.appendChild(opt);
-      }
-      select.addEventListener('change', () => {
-        this.draftPrompts[idx].questionId = select.value as DatingPromptQuestionId;
+    renderDatingPromptsEditorDom({
+      promptsListEl: this.promptsListEl,
+      promptsCounterEl: this.promptsCounterEl,
+      promptAddBtn: this.promptAddBtn,
+      draftPrompts: this.draftPrompts,
+      onChangeQuestion: (idx, nextQ) => {
+        this.draftPrompts[idx].questionId = nextQ;
         this.saveProfileBtn.classList.add('is-dirty');
         this.renderPromptsEditor();
-      });
-
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'ttm-btn-mini';
-      removeBtn.setAttribute('aria-label', t('dating.promptRemoveAria'));
-      removeBtn.textContent = '×';
-      removeBtn.addEventListener('click', () => {
+      },
+      onRemove: (idx) => {
         this.draftPrompts = this.draftPrompts.filter((_, i) => i !== idx);
         this.saveProfileBtn.classList.add('is-dirty');
         this.renderPromptsEditor();
-      });
-
-      headRow.appendChild(select);
-      headRow.appendChild(removeBtn);
-
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'ttm-input';
-      input.maxLength = DATING_PROMPT_ANSWER_MAX_LENGTH;
-      input.placeholder = t('dating.promptAnswerPlaceholder');
-      input.value = entry.answer;
-      input.addEventListener('input', () => {
-        this.draftPrompts[idx].answer = input.value;
+      },
+      onInputAnswer: (idx, nextAnswer) => {
+        this.draftPrompts[idx].answer = nextAnswer;
         this.saveProfileBtn.classList.add('is-dirty');
-      });
-
-      row.appendChild(headRow);
-      row.appendChild(input);
-      this.promptsListEl.appendChild(row);
+        this.renderQualityChecklist();
+      },
     });
+    this.renderQualityChecklist();
   }
 
   private updateBioCounter(): void {
@@ -760,6 +738,63 @@ export class DatingPanel {
     this.bioCounterEl.textContent = t('dating.bioCounter', {
       count,
       max: DATING_BIO_MAX_LENGTH,
+    });
+    this.renderQualityChecklist();
+  }
+
+  private focusQualityItem(key: DatingProfileQualityKey): void {
+    const scrollTarget = (el: Element | null | undefined, focusEl?: HTMLElement | null): void => {
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (focusEl && typeof focusEl.focus === 'function') {
+        try {
+          focusEl.focus({ preventScroll: true });
+        } catch {
+          focusEl.focus();
+        }
+      }
+    };
+
+    if (key === 'photo') {
+      scrollTarget(this.photoLabelEl?.closest('.ttm-dating-field'), this.photoChooseBtn);
+    } else if (key === 'bio') {
+      scrollTarget(this.bioTextarea, this.bioTextarea);
+    } else if (key === 'interests') {
+      const firstChip = this.interestsGridEl?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+      scrollTarget(this.interestsGridEl?.closest('.ttm-dating-field'), firstChip);
+    } else if (key === 'prompts') {
+      const targetBtn =
+        this.draftPrompts.length === 0
+          ? this.promptAddBtn
+          : this.promptsListEl?.querySelector<HTMLInputElement>('input');
+      scrollTarget(this.promptsListEl?.closest('.ttm-dating-field'), targetBtn);
+    } else if (key === 'micro_intro') {
+      scrollTarget(this.microIntroColEl, this.microIntroRecordAudioBtn);
+    }
+  }
+
+  private renderQualityChecklist(): void {
+    if (!this.qualityCardEl || !this.qualityListEl) return;
+    renderDatingQualityChecklistDom({
+      qualityCardEl: this.qualityCardEl,
+      qualityTitleEl: this.qualityTitleEl,
+      qualityScoreEl: this.qualityScoreEl,
+      qualityProgressTrackEl: this.qualityProgressTrackEl,
+      qualityProgressBarEl: this.qualityProgressBarEl,
+      qualityHintEl: this.qualityHintEl,
+      qualityListEl: this.qualityListEl,
+      draftProfile: {
+        ...(this.currentProfile || {}),
+        bio: this.bioTextarea?.value || '',
+        interests: [...this.draftInterests],
+        prompts: this.draftPrompts
+          .map((entry) => ({ questionId: entry.questionId, answer: entry.answer.trim() }))
+          .filter((entry) => entry.answer.length > 0),
+      },
+      hasMicroIntro: Boolean(this.ownMicroIntroManifest),
+      microIntroAvailable: Boolean(this.callbacks.onRecordOwnProfileIntro) && this.microIntroSupported,
+      onFocusItem: (key) => this.focusQualityItem(key),
     });
   }
 
@@ -970,6 +1005,7 @@ export class DatingPanel {
     } else {
       this.photoStatusEl.textContent = t('dating.photoStatusNone');
     }
+    this.renderQualityChecklist();
   }
 
   private async handleSelectPhotoFile(file: File): Promise<void> {
@@ -1476,6 +1512,7 @@ export class DatingPanel {
 
     if (!this.callbacks.onRecordOwnProfileIntro) {
       this.microIntroColEl.style.display = 'none';
+      this.renderQualityChecklist();
       return;
     }
     this.microIntroColEl.style.display = 'flex';
@@ -1497,6 +1534,7 @@ export class DatingPanel {
       this.microIntroRecordAudioBtn.style.display = caps.supportsMediaRecorder ? 'inline-flex' : 'none';
       this.microIntroRecordVideoBtn.textContent = t('media.profileIntroRecordVideoBtn');
       this.microIntroRecordVideoBtn.style.display = caps.supportsMediaRecorder ? 'inline-flex' : 'none';
+      this.renderQualityChecklist();
       return;
     }
 
@@ -1508,6 +1546,7 @@ export class DatingPanel {
       this.microIntroStatusEl.classList.add('is-muted');
       this.microIntroRecordAudioBtn.style.display = 'none';
       this.microIntroRecordVideoBtn.style.display = 'none';
+      this.renderQualityChecklist();
       return;
     }
 
@@ -1517,6 +1556,7 @@ export class DatingPanel {
     this.microIntroRecordAudioBtn.style.display = 'inline-flex';
     this.microIntroRecordVideoBtn.textContent = t('media.profileIntroRecordVideoBtn');
     this.microIntroRecordVideoBtn.style.display = 'inline-flex';
+    this.renderQualityChecklist();
   }
 
   public updateMatches(matches: DatingMatch[]): void {
@@ -1713,10 +1753,14 @@ export class DatingPanel {
       questionId: p.questionId,
       answer: p.answer,
     }));
+    const activeMood = getActiveDatingMood(profile);
+    this.draftMoodTag = activeMood ? activeMood.tag : null;
+    this.draftMoodExpiresAt = activeMood ? activeMood.expiresAt : null;
     this.discoverableCheckbox.checked = profile.discoverable;
     this.pausedCheckbox.checked = profile.paused;
     this.adultCheckbox.checked = profile.adultConfirmed;
     this.termsCheckbox.checked = Boolean(profile.termsAcceptedAt);
+    this.renderMoodEditor();
     this.renderInterestsEditor();
     this.renderPromptsEditor();
     this.updateBioCounter();
@@ -1815,6 +1859,8 @@ export class DatingPanel {
       intent: this.intentSelect.value as DatingIntent,
       interests: [...this.draftInterests],
       prompts: cleanedPrompts,
+      moodTag: this.draftMoodTag,
+      moodExpiresAt: this.draftMoodTag ? this.draftMoodExpiresAt : null,
       adultConfirmed: this.adultCheckbox.checked,
       termsAccepted: this.termsCheckbox.checked,
       discoverable: this.discoverableCheckbox.checked,

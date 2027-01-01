@@ -990,6 +990,24 @@ service cloud.firestore {
              ));
     }
 
+    function isValidDatingMoodTag(tag) {
+      return tag in ['coffee_today', 'chat_only', 'walk', 'open_to_meet'];
+    }
+
+    function isValidOptionalDatingMood(data) {
+      return (!('moodTag' in data) || data.moodTag == null || isValidDatingMoodTag(data.moodTag)) &&
+             (!('moodExpiresAt' in data) || data.moodExpiresAt == null || (
+               data.moodExpiresAt is string &&
+               data.moodExpiresAt.size() >= 1 &&
+               data.moodExpiresAt.size() <= 64
+             )) &&
+             (
+               !('moodTag' in data) ||
+               data.moodTag == null ||
+               (('moodExpiresAt' in data) && data.moodExpiresAt is string && data.moodExpiresAt.size() >= 1 && data.moodExpiresAt.size() <= 64)
+             );
+    }
+
     function isValidDatingPhotoStatus(status) {
       return status in ['none', 'pending', 'approved', 'rejected'];
     }
@@ -1081,6 +1099,7 @@ service cloud.firestore {
                        request.resource.data.keys().hasOnly([
                          'uid', 'talk2tmId', 'displayName', 'age', 'gender', 'seeking',
                          'countryCode', 'city', 'cityKey', 'bio', 'intent', 'interests', 'prompts',
+                         'moodTag', 'moodExpiresAt',
                          'adultConfirmed', 'termsAcceptedAt', 'termsVersion',
                          'discoverable', 'paused', 'suspended',
                          'photoUrl', 'photoPath', 'photoBlurDataUrl', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
@@ -1091,6 +1110,7 @@ service cloud.firestore {
                        request.resource.data.suspended == false &&
                        isValidDatingProfileFields(request.resource.data) &&
                        isValidOptionalDatingPromptsAndInterests(request.resource.data) &&
+                       isValidOptionalDatingMood(request.resource.data) &&
                        isValidOptionalDatingPhotoFields(request.resource.data, profileUid) &&
                        isValidOwnerDatingPhotoState(request.resource.data, profileUid) &&
                        isCallerActiveMatchingTalk2tmId(request.resource.data.talk2tmId);
@@ -1107,6 +1127,7 @@ service cloud.firestore {
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                              'displayName', 'age', 'gender', 'seeking',
                              'countryCode', 'city', 'cityKey', 'bio', 'intent', 'interests', 'prompts',
+                             'moodTag', 'moodExpiresAt',
                              'adultConfirmed', 'termsAcceptedAt', 'termsVersion',
                              'discoverable', 'paused',
                              'photoUrl', 'photoPath', 'photoBlurDataUrl', 'photoStatus', 'photoUpdatedAt', 'photoModerationNote',
@@ -1114,6 +1135,7 @@ service cloud.firestore {
                            ]) &&
                            isValidDatingProfileFields(request.resource.data) &&
                            isValidOptionalDatingPromptsAndInterests(request.resource.data) &&
+                           isValidOptionalDatingMood(request.resource.data) &&
                            isValidOptionalDatingPhotoFields(request.resource.data, profileUid) &&
                            (
                              !request.resource.data.diff(resource.data).affectedKeys().hasAny([

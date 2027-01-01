@@ -55,7 +55,11 @@ import {
   loadSavedDatingProfile,
   markDatingMatchChatStarted,
 } from './dating';
-import { checkAndRecordMessageBurst } from './safety';
+import {
+  checkAndRecordMessageBurst,
+  evaluatePreSendSafetyNudge,
+  recordSentMessageForSafetyNudge,
+} from './safety';
 import { StorageAvailabilityResult } from './media/photo';
 import { MediaExchangeCoordinator, type ProcessedMediaAsset } from './media/engine';
 import { deleteAccountVaultMemory } from './media/engine/vault';
@@ -268,6 +272,7 @@ export class Talk2TMApp {
   private outboxRetryAttempt: number = 0;
   private isSyncingOutbox: boolean = false;
   private activeChatHeartbeatId: ReturnType<typeof setInterval> | null = null;
+  private pendingSafetyNudge: { channelId: string; fingerprint: string; expiresAtMs: number } | null = null;
 
   // Hub de Conexões Bilaterais (convites e conversas 1:1)
   private unsubscribeIncomingInvites: Unsubscribe | null = null;
@@ -557,6 +562,17 @@ export class Talk2TMApp {
       onDeclinePreMatchRequest: async (transferId: string) => {
         await this.ensureActiveNonAnonUid();
         await this.mediaCoordinator.declinePreMatchRequest(transferId);
+      },
+      onRespondVoiceWithOwnIntro: async ({ requestDoc, viewOnce, signal, onProgress }) => {
+        const uid = await this.ensureActiveNonAnonUid();
+        this.startMediaCoordinatorIfEligible(this.currentSession);
+        return await this.mediaCoordinator.respondToVoiceRequestWithOwnIntro({
+          myUid: uid,
+          requestDoc,
+          viewOnce,
+          signal,
+          onProgress,
+        });
       },
       onSendChatMedia: async ({ conversationId, peerUid, asset, viewOnce, signal, onProgress }) => {
         const uid = await this.ensureActiveNonAnonUid();
@@ -1473,6 +1489,41 @@ export class Talk2TMApp {
       }
     }
 
+    const nudgeNowMs = Date.now();
+    const safetyNudge = evaluatePreSendSafetyNudge({
+      uid: effectiveSenderId,
+      channelId,
+      text: sanitized.text,
+      nowMs: nudgeNowMs,
+    });
+    if (safetyNudge.flagged) {
+      const confirmed =
+        this.pendingSafetyNudge &&
+        this.pendingSafetyNudge.channelId === channelId &&
+        this.pendingSafetyNudge.fingerprint === safetyNudge.fingerprint &&
+        nudgeNowMs <= this.pendingSafetyNudge.expiresAtMs;
+      if (!confirmed) {
+        this.pendingSafetyNudge = {
+          channelId,
+          fingerprint: safetyNudge.fingerprint,
+          expiresAtMs: nudgeNowMs + 12_000,
+        };
+        this.ui.prefillChatMessage(sanitized.text);
+        const primaryReason = safetyNudge.reasons[0];
+        const nudgeKey =
+          primaryReason === 'mass_copy_paste'
+            ? 'safety.nudgeMassCopyPaste'
+            : primaryReason === 'suspicious_link'
+              ? 'safety.nudgeSuspiciousLink'
+              : 'safety.nudgeHarassment';
+        this.ui.showTemporaryNotice(t(nudgeKey));
+        return;
+      }
+      this.pendingSafetyNudge = null;
+    } else if (this.pendingSafetyNudge?.channelId === channelId) {
+      this.pendingSafetyNudge = null;
+    }
+
     try {
       checkAndRecordMessageBurst(effectiveSenderId, sanitized.text);
     } catch (rateErr: unknown) {
@@ -1480,6 +1531,12 @@ export class Talk2TMApp {
       this.ui.showTemporaryNotice(errMsg || t('safety.errRateLimitMessages'));
       return;
     }
+    recordSentMessageForSafetyNudge({
+      uid: effectiveSenderId,
+      channelId,
+      text: sanitized.text,
+      nowMs: nudgeNowMs,
+    });
 
     if (this.currentSession.conversationId) {
       void recordFunnelMilestoneIfNeeded(effectiveSenderId, 'primeira_interacao');

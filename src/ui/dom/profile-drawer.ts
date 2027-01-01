@@ -1,5 +1,6 @@
 import { countMutualCheckInsForPeer, countOwnMutualCheckIns, hasVerifiedPresenceBadge } from '../../activities';
 import {
+  getActiveDatingMood,
   normalizeDatingInterests,
   normalizeDatingPrompts,
   sanitizeVisibleDatingBio,
@@ -506,8 +507,9 @@ export function renderPublicProfileDrawerHeaderAndBio(opts: {
     ? countOwnMutualCheckIns(opts.activities, myUid)
     : countMutualCheckInsForPeer(opts.activities, myUid, target.uid);
   const showVerifiedPresence = hasVerifiedPresenceBadge(mutualVerifiedCount);
+  const activeMood = getActiveDatingMood(target);
 
-  if (metaParts.length > 0 || showVerifiedPresence) {
+  if (metaParts.length > 0 || showVerifiedPresence || activeMood) {
     metaParts.forEach((part, idx) => {
       if (idx > 0) {
         const sep = document.createElement('span');
@@ -520,6 +522,12 @@ export function renderPublicProfileDrawerHeaderAndBio(opts: {
       span.textContent = part;
       refs.metaEl.appendChild(span);
     });
+    if (activeMood) {
+      const moodBadge = document.createElement('span');
+      moodBadge.className = `ttm-dating-mood-badge is-${activeMood.tag}`;
+      moodBadge.textContent = t(`dating.moodTag.${activeMood.tag}`);
+      refs.metaEl.appendChild(moodBadge);
+    }
     if (showVerifiedPresence) {
       const verifiedBadge = document.createElement('span');
       verifiedBadge.className = 'ttm-verified-presence-badge';

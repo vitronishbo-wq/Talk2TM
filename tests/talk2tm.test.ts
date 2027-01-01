@@ -162,6 +162,8 @@ import {
   RATE_LIMITS,
   clearSafetyMemoryForTests,
   checkAndRecordMessageBurst,
+  evaluatePreSendSafetyNudge,
+  recordSentMessageForSafetyNudge,
   checkAccountCreationThrottle,
   recordAccountCreationAttempt,
   buildNextDailyRateLimitState,
@@ -222,13 +224,19 @@ import {
   buildDatingLikeId,
   buildDatingMatchId,
   buildDatingMatchPayload,
+  archiveMatchLocally,
   bumpDatingPhotoGeneration,
   cacheCandidatePhotoUrl,
   clearDatingMemoryFallbackForTests,
   clearDatingRuntimeStateForTests,
+  clearLocalDatingCachesForUser,
   computeCandidateCompatibilityReason,
+  computeDatingMatchStaleness,
+  computeDatingProfileCompleteness,
   computeDatingRecentActivity,
   discoverDatingProfiles,
+  loadArchivedMatchIds,
+  unarchiveMatchLocally,
   doesCandidateMatchActiveFilters,
   doesProfileMatchFilters,
   filterActiveDatingMatches,
@@ -271,7 +279,10 @@ import {
   validateDatingFilters,
   validateDatingProfileInput,
   normalizeDatingInterests,
+  normalizeDatingMoodTag,
   normalizeDatingPrompts,
+  getActiveDatingMood,
+  DATING_MOOD_TTL_MS,
   buildWizardDatingProfileInput,
   canCreateRemoteDatingProfileFromWizardState,
 } from '../src/dating';
@@ -2491,6 +2502,72 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       assert(
         syncOutboxIdx >= 0 && !syncOutboxBlock.includes('checkAndRecordMessageBurst'),
         'syncPendingOutbox offline não deve sofrer bloqueio de anti-rajada'
+      );
+
+      // Escudo heurístico pré-envio (FEAT-SAF-NUDGE-01)
+      clearSafetyMemoryForTests();
+      const normalMsg = 'Olá! Como foi o teu fim de semana por aí em Lisboa?';
+      assert(
+        !evaluatePreSendSafetyNudge({ uid: 'uid_nudge', channelId: 'ch_1', text: normalMsg, nowMs: baseTs }).flagged,
+        'Mensagem normal não deve disparar nudge pré-envio'
+      );
+      recordSentMessageForSafetyNudge({ uid: 'uid_nudge', channelId: 'ch_1', text: normalMsg, nowMs: baseTs });
+      recordSentMessageForSafetyNudge({ uid: 'uid_nudge', channelId: 'ch_2', text: normalMsg, nowMs: baseTs + 10_000 });
+      assert(
+        !evaluatePreSendSafetyNudge({ uid: 'uid_nudge', channelId: 'ch_2', text: normalMsg, nowMs: baseTs + 15_000 }).flagged,
+        'Reenviar no mesmo canal não deve ser confundido com copy-paste em massa'
+      );
+      const massCopyEval = evaluatePreSendSafetyNudge({
+        uid: 'uid_nudge',
+        channelId: 'ch_3',
+        text: normalMsg,
+        nowMs: baseTs + 20_000,
+      });
+      assert(
+        massCopyEval.flagged && massCopyEval.reasons.includes('mass_copy_paste'),
+        'Mesma mensagem em 3º canal distinto dentro de 10min deve sinalizar mass_copy_paste'
+      );
+      const expiredCopyEval = evaluatePreSendSafetyNudge({
+        uid: 'uid_nudge',
+        channelId: 'ch_3',
+        text: normalMsg,
+        nowMs: baseTs + 11 * 60_000,
+      });
+      assert(
+        !expiredCopyEval.flagged,
+        'Janela expirada (>10min) não deve manter alerta de mass_copy_paste'
+      );
+      const linkEval = evaluatePreSendSafetyNudge({
+        uid: 'uid_nudge',
+        channelId: 'ch_1',
+        text: 'Vê isto aqui: https://bit.ly/oferta123',
+        nowMs: baseTs,
+      });
+      const safeLinkEval = evaluatePreSendSafetyNudge({
+        uid: 'uid_nudge',
+        channelId: 'ch_1',
+        text: 'Curti este vídeo https://www.youtube.com/watch?v=abc123',
+        nowMs: baseTs,
+      });
+      assert(
+        linkEval.flagged &&
+          linkEval.reasons.includes('suspicious_link') &&
+          !safeLinkEval.flagged,
+        'Links encurtados devem sinalizar suspicious_link sem penalizar URLs normais'
+      );
+      const harassEval = evaluatePreSendSafetyNudge({
+        uid: 'uid_nudge',
+        channelId: 'ch_1',
+        text: 'Manda nudes agora',
+        nowMs: baseTs,
+      });
+      assert(
+        harassEval.flagged && harassEval.reasons.includes('harassment_pattern'),
+        'Padrão explícito de assédio/coerção deve sinalizar harassment_pattern'
+      );
+      assert(
+        syncOutboxIdx >= 0 && !syncOutboxBlock.includes('evaluatePreSendSafetyNudge'),
+        'syncPendingOutbox offline não deve aplicar nudge pré-envio'
       );
 
       // Limite de criação de contas (<= 3/hora)
@@ -7476,6 +7553,196 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         'mergeExplorableProfileTarget deve propagar interests e prompts do perfil enriquecido'
       );
 
+      // 4b. FEAT-DAT-QUALITY-01: score determinístico de completude (0–100%) e tie-breaker leve no Discover
+      const emptyQuality = computeDatingProfileCompleteness({
+        bio: 'Disponível para conversar.',
+        photoStatus: 'none',
+        photoUrl: null,
+      });
+      assert(
+        emptyQuality.score === 0 &&
+          emptyQuality.missingKeys.length === 5 &&
+          emptyQuality.missingKeys.includes('photo') &&
+          emptyQuality.missingKeys.includes('bio') &&
+          emptyQuality.missingKeys.includes('interests') &&
+          emptyQuality.missingKeys.includes('prompts') &&
+          emptyQuality.missingKeys.includes('micro_intro'),
+        'computeDatingProfileCompleteness deve retornar 0% para perfil só com bio placeholder e sem foto'
+      );
+
+      const partialQuality = computeDatingProfileCompleteness({
+        photoStatus: 'pending',
+        photoUrl: 'https://example.com/pending.webp',
+        bio: 'Gosto café',
+        interests: ['coffee'],
+      });
+      assert(
+        partialQuality.score === 18 &&
+          partialQuality.items.find((i) => i.key === 'photo')?.done === false &&
+          partialQuality.items.find((i) => i.key === 'bio')?.points === 10 &&
+          partialQuality.items.find((i) => i.key === 'interests')?.points === 8,
+        'computeDatingProfileCompleteness não deve contar foto pendente como aprovada e deve dar pontuação parcial a bio curta e 1 interesse'
+      );
+
+      const richCandidate = makeProfile('c_rich', {
+        city: 'Lisboa',
+        cityKey: 'lisboa',
+        countryCode: 'PT',
+        intent: 'meet_people',
+        age: 29,
+        photoStatus: 'approved',
+        photoUrl: 'https://example.com/rich.webp',
+        bio: 'Gosto de café, leitura, caminhadas ao ar livre e bons livros.',
+        interests: ['coffee', 'books', 'nature'],
+        prompts: [{ questionId: 'perfect_weekend', answer: 'Café, praia e um bom livro.' }],
+      });
+      const sparseSameCity = makeProfile('c_sparse', {
+        city: 'Lisboa',
+        cityKey: 'lisboa',
+        countryCode: 'PT',
+        intent: 'meet_people',
+        age: 29,
+        photoStatus: 'approved',
+        photoUrl: 'https://example.com/sparse.webp',
+        bio: 'Disponível para conversar.',
+        interests: [],
+        prompts: [],
+      });
+      const richDiffCity = makeProfile('c_rich_far', {
+        city: 'Porto',
+        cityKey: 'porto',
+        countryCode: 'PT',
+        intent: 'meet_people',
+        age: 29,
+        photoStatus: 'approved',
+        photoUrl: 'https://example.com/rich-far.webp',
+        bio: 'Gosto de café, leitura, caminhadas ao ar livre e bons livros.',
+        interests: ['coffee', 'books', 'nature'],
+        prompts: [{ questionId: 'perfect_weekend', answer: 'Café, praia e um bom livro.' }],
+      });
+
+      const richWithoutIntro = computeDatingProfileCompleteness(richCandidate);
+      const richWithIntro = computeDatingProfileCompleteness(richCandidate, { hasMicroIntro: true });
+      assert(
+        richWithoutIntro.score === 85 &&
+          richWithoutIntro.missingKeys.length === 1 &&
+          richWithoutIntro.missingKeys[0] === 'micro_intro' &&
+          richWithIntro.score === 100 &&
+          richWithIntro.missingKeys.length === 0,
+        'computeDatingProfileCompleteness deve atingir 85% sem micro-intro e 100% com micro-intro'
+      );
+
+      assert(
+        scoreDiscoveryCandidate(richCandidate, viewer, openFilters) >
+          scoreDiscoveryCandidate(sparseSameCity, viewer, openFilters) &&
+          scoreDiscoveryCandidate(sparseSameCity, viewer, openFilters) >
+            scoreDiscoveryCandidate(richDiffCity, viewer, openFilters),
+        'scoreDiscoveryCandidate deve usar completude como tie-breaker leve sem sobrepor cidade/filtros'
+      );
+
+      // 4c. FEAT-DAT-GHOST-01: anti-ghosting (>24h/>72h), arquivo local isolado por uid e desfazer
+      const nowGhostMs = Date.parse('2026-12-31T12:00:00.000Z');
+      assert(
+        computeDatingMatchStaleness(
+          { chatStarted: true, createdAt: '2026-12-20T00:00:00.000Z', updatedAt: '2026-12-20T00:00:00.000Z' },
+          nowGhostMs
+        ).level === 'active' &&
+          computeDatingMatchStaleness(
+            { chatStarted: false, createdAt: '2026-12-31T02:00:00.000Z', updatedAt: '2026-12-31T02:00:00.000Z' },
+            nowGhostMs
+          ).level === 'fresh' &&
+          computeDatingMatchStaleness(
+            { chatStarted: false, createdAt: '2026-12-30T10:00:00.000Z', updatedAt: '2026-12-30T10:00:00.000Z' },
+            nowGhostMs
+          ).level === 'waiting' &&
+          computeDatingMatchStaleness(
+            { createdAt: '2026-12-28T10:00:00.000Z', updatedAt: '2026-12-28T10:00:00.000Z' },
+            nowGhostMs
+          ).level === 'stale' &&
+          computeDatingMatchStaleness(
+            { createdAt: 'invalid-date', updatedAt: '' },
+            nowGhostMs
+          ).level === 'fresh',
+        'computeDatingMatchStaleness deve classificar corretamente active, fresh, waiting (24h+), stale (72h+) e data inválida'
+      );
+
+      clearDatingMemoryFallbackForTests();
+      archiveMatchLocally('ghost_u1', 'match_a');
+      archiveMatchLocally('ghost_u1', 'match_b');
+      unarchiveMatchLocally('ghost_u1', 'match_a');
+      assert(
+        !loadArchivedMatchIds('ghost_u1').has('match_a') &&
+          loadArchivedMatchIds('ghost_u1').has('match_b') &&
+          !loadArchivedMatchIds('ghost_u2').has('match_b'),
+        'archiveMatchLocally/unarchiveMatchLocally deve isolar matches arquivados por uid e suportar desfazer'
+      );
+      clearLocalDatingCachesForUser('ghost_u1');
+      assert(
+        loadArchivedMatchIds('ghost_u1').size === 0,
+        'clearLocalDatingCachesForUser deve limpar talk2tm_dating_archived_matches_v1_<uid>'
+      );
+
+      // 4d. FEAT-DAT-MOOD-01: Mood / disponibilidade efémera (24h) com expiração avaliada no cliente
+      const moodBaseNowMs = Date.parse('2026-12-31T12:00:00.000Z');
+      const moodValidExpiry = new Date(moodBaseNowMs + DATING_MOOD_TTL_MS).toISOString();
+      const moodExpiredIso = new Date(moodBaseNowMs - 1000).toISOString();
+      assert(
+        normalizeDatingMoodTag('coffee_today') === 'coffee_today' &&
+          normalizeDatingMoodTag('  WALK ') === 'walk' &&
+          normalizeDatingMoodTag('invalid_mood') === null &&
+          normalizeDatingMoodTag(null) === null,
+        'normalizeDatingMoodTag deve aceitar apenas tags allowlisted'
+      );
+      const activeMoodRes = getActiveDatingMood(
+        { moodTag: 'coffee_today', moodExpiresAt: moodValidExpiry },
+        moodBaseNowMs
+      );
+      assert(
+        activeMoodRes !== null &&
+          activeMoodRes.tag === 'coffee_today' &&
+          activeMoodRes.remainingMs === DATING_MOOD_TTL_MS &&
+          getActiveDatingMood({ moodTag: 'coffee_today', moodExpiresAt: moodExpiredIso }, moodBaseNowMs) === null &&
+          getActiveDatingMood({ moodTag: 'coffee_today', moodExpiresAt: null }, moodBaseNowMs) === null &&
+          getActiveDatingMood({ moodTag: 'coffee_today', moodExpiresAt: 'bad-date' }, moodBaseNowMs) === null &&
+          getActiveDatingMood({ moodTag: null, moodExpiresAt: moodValidExpiry }, moodBaseNowMs) === null,
+        'getActiveDatingMood deve retornar mood válido dentro de 24h e null quando expirado ou inválido'
+      );
+      const baseMoodInput = {
+        displayName: 'Ana',
+        age: 26,
+        gender: 'woman' as const,
+        seeking: 'all' as const,
+        countryCode: 'PT',
+        city: 'Lisboa',
+        bio: 'Adoro café e boas conversas.',
+        intent: 'meet_people' as const,
+        adultConfirmed: true,
+        termsAccepted: true,
+      };
+      const moodAutoExpiryCheck = validateDatingProfileInput({ ...baseMoodInput, moodTag: 'walk' });
+      const moodClearCheck = validateDatingProfileInput({ ...baseMoodInput, moodTag: null });
+      const moodBadTagCheck = validateDatingProfileInput({
+        ...baseMoodInput,
+        moodTag: 'bad_mood' as unknown as 'coffee_today',
+      });
+      const moodBadExpiryCheck = validateDatingProfileInput({
+        ...baseMoodInput,
+        moodTag: 'chat_only',
+        moodExpiresAt: 'not-a-date',
+      });
+      assert(
+        moodAutoExpiryCheck.valid &&
+          moodAutoExpiryCheck.normalized?.moodTag === 'walk' &&
+          typeof moodAutoExpiryCheck.normalized?.moodExpiresAt === 'string' &&
+          Number.isFinite(Date.parse(moodAutoExpiryCheck.normalized.moodExpiresAt)) &&
+          moodClearCheck.valid &&
+          moodClearCheck.normalized?.moodTag === null &&
+          moodClearCheck.normalized?.moodExpiresAt === null &&
+          !moodBadTagCheck.valid &&
+          !moodBadExpiryCheck.valid,
+        'validateDatingProfileInput deve normalizar/gerar expiração 24h, permitir limpeza e rejeitar moodTag/moodExpiresAt inválidos'
+      );
+
       // 5. Regressão de UI, CSS e Locales
       const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
       const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
@@ -7487,6 +7754,23 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           panelSrc.includes('reviewPassedBtn') &&
           panelSrc.includes('triggerLikeForCandidate') &&
           panelSrc.includes('triggerPassForCandidate') &&
+          panelSrc.includes('renderQualityChecklist') &&
+          panelSrc.includes('focusQualityItem') &&
+          panelSrc.includes('ttm-dating-quality-card') &&
+          styleSrc.includes('.ttm-dating-quality-card') &&
+          styleSrc.includes('.ttm-dating-quality-bar') &&
+          styleSrc.includes('.ttm-dating-quality-item') &&
+          panelSrc.includes('computeDatingMatchStaleness') &&
+          panelSrc.includes('buildProfileIcebreakerSuggestions') &&
+          panelSrc.includes('ttm-match-undo-bar') &&
+          panelSrc.includes('ttm-match-icebreaker-btn') &&
+          styleSrc.includes('.ttm-dating-ghost-badge') &&
+          styleSrc.includes('.ttm-match-undo-bar') &&
+          panelSrc.includes('ttm-dating-mood-grid') &&
+          panelSrc.includes('ttm-dating-mood-badge') &&
+          panelSrc.includes('getActiveDatingMood') &&
+          styleSrc.includes('.ttm-dating-mood-chip') &&
+          styleSrc.includes('.ttm-dating-mood-badge') &&
           domSrc.includes('ttm-profile-drawer') &&
           (domSrc.includes('profileGroupSlotEl') ||
             (domSrc.includes('groupSlotEl') && domSrc.includes('ttm-profile-group-slot'))),
@@ -7514,10 +7798,40 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
             Boolean(bundle['explore.recoverySwitchDatingBtn']) &&
             Boolean(bundle['dating.intentBadgeSerious']) &&
             Boolean(bundle['dating.compatSharedInterest']) &&
-            Boolean(bundle['dating.activityRecent']),
-          'Todos os idiomas (PT/EN/ES/FR) devem conter as chaves da Fase 1 de descoberta e cartão enriquecido'
+            Boolean(bundle['dating.activityRecent']) &&
+            Boolean(bundle['dating.moodLabel']) &&
+            Boolean(bundle['dating.moodTag.coffee_today']) &&
+            Boolean(bundle['dating.moodTag.chat_only']) &&
+            Boolean(bundle['dating.moodTag.walk']) &&
+            Boolean(bundle['dating.moodTag.open_to_meet']) &&
+            Boolean(bundle['dating.errMoodInvalid']) &&
+            Boolean(bundle['media.voiceIntroMatchBtn']) &&
+            Boolean(bundle['media.voiceIntroMatchTitle']) &&
+            Boolean(bundle['media.voiceIntroQuickSendBtn']) &&
+            Boolean(bundle['media.voiceIntroSentNotice']) &&
+            Boolean(bundle['media.voiceIntroNotSavedNotice']) &&
+            Boolean(bundle['media.voiceIntroEgressHint']) &&
+            Boolean(bundle['media.voiceIntroEgressBlocked']),
+          'Todos os idiomas (PT/EN/ES/FR) devem conter as chaves da Fase 1 de descoberta, cartão enriquecido e Voice Intro 10s'
         );
       }
+
+      // 6. FEAT-MED-VOICE-01: regressão UI/CSS/handler para Voice Intro 10s no Discover/Match e guarda de egress 4.25 GB
+      const appSrcVoice = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      assert(
+        panelSrc.includes('onRequestVoiceIntroForMatch') &&
+          panelSrc.includes('ttm-match-voice-btn') &&
+          domSrc.includes('onRespondVoiceWithOwnIntro') &&
+          domSrc.includes('ttm-media-request-quick-btn') &&
+          domSrc.includes('ttm-profile-context-egress-hint') &&
+          domSrc.includes('RELAY_EGRESS_GUARD_REACHED') &&
+          domSrc.includes('EGRESS_QUOTA_EXCEEDED') &&
+          appSrcVoice.includes('respondToVoiceRequestWithOwnIntro') &&
+          styleSrc.includes('.ttm-match-voice-btn') &&
+          styleSrc.includes('.ttm-profile-context-egress-hint') &&
+          styleSrc.includes('.ttm-media-request-quick-btn'),
+        'FEAT-MED-VOICE-01 deve ligar Discover/Match/quick-send, guarda de egress 4.25 GB e estilos dark/alabaster'
+      );
     } finally {
       clearDatingMemoryFallbackForTests();
       clearSafetyMemoryForTests();
@@ -11734,6 +12048,396 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       panelLines < 2700 && domLines < 5500 && appLines < 3500,
       `Orquestradores devem manter redução estrutural após ARQ-002-F11 (dating-panel=${panelLines}, dom=${domLines}, app=${appLines})`
     );
+  });
+
+  await checkAsync('FEAT-DAT-GEO-01: Geohash grosso (sem GPS exato), ranking Supabase server-side e fallback Firestore', async () => {
+    const geoMod = await import('../src/geo');
+    const datingMod = await import('../src/dating');
+    const { pt } = await import('../src/i18n/locales/pt');
+    const { en } = await import('../src/i18n/locales/en');
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+
+    // 1. Geohash grosso estritamente limitado a 4–5 chars (sem precisão GPS exata)
+    const luandaCell5 = geoMod.encodeCoarseGeohash(-8.839, 13.289, 12); // pedido 12 deve ser limitado a 5
+    const luandaCell4 = geoMod.encodeCoarseGeohash(-8.839, 13.289, 2); // pedido 2 deve subir para 4
+    const luandaNearby = geoMod.encodeCoarseGeohash(-8.840, 13.290, 5);
+    const lisbonCell5 = geoMod.encodeCoarseGeohash(38.722, -9.139, 5);
+    assert(
+      luandaCell5.length === 5 &&
+        luandaCell4.length === 4 &&
+        luandaCell5.startsWith(luandaCell4) &&
+        geoMod.isValidCoarseGeohash(luandaCell5) &&
+        !geoMod.isValidCoarseGeohash('u33dc0ab') &&
+        !geoMod.isValidCoarseGeohash('u33'),
+      'encodeCoarseGeohash deve limitar precisão a 4..5 caracteres e validar apenas células grossas'
+    );
+    assert(
+      geoMod.computeGeohashProximityBand(luandaCell5, luandaNearby) === 'nearby' &&
+        geoMod.computeGeohashProximityBand(luandaCell4, luandaCell5) === 'metro' &&
+        geoMod.computeGeohashProximityBand(luandaCell5, lisbonCell5) === null,
+      'computeGeohashProximityBand deve classificar apenas bandas grossas sem distância exata'
+    );
+
+    let invalidCoordRejected = false;
+    try {
+      geoMod.encodeCoarseGeohash(120, 0, 5);
+    } catch {
+      invalidCoordRejected = true;
+    }
+    assert(invalidCoordRejected, 'encodeCoarseGeohash deve rejeitar coordenadas fora do intervalo válido');
+
+    // 2. Cache local da célula grossa é purgado em clearLocalDatingCachesForUser
+    geoMod.saveLocalCoarseGeohash('geo_uid_1', luandaCell5);
+    assert(geoMod.loadLocalCoarseGeohash('geo_uid_1') === luandaCell5, 'Deve persistir célula grossa localmente');
+    datingMod.clearLocalDatingCachesForUser('geo_uid_1');
+    assert(geoMod.loadLocalCoarseGeohash('geo_uid_1') === null, 'clearLocalDatingCachesForUser deve limpar célula grossa');
+
+    // 3. Resolução de endpoint e recusa de HTTP externo inseguro
+    assert(
+      geoMod.getDatingDiscoveryEndpoint('https://proj.supabase.co/functions/v1/dating-discovery/') ===
+        'https://proj.supabase.co/functions/v1/dating-discovery' &&
+        geoMod.getDatingDiscoveryEndpoint('http://evil.example.com/functions/v1/dating-discovery') === '',
+      'getDatingDiscoveryEndpoint deve exigir HTTPS (exceto localhost) e remover barra final'
+    );
+
+    // 4. discoverRankedUidsViaSupabase com fetch mockado (sem enviar lat/lng)
+    let capturedBody = '';
+    const rankedRes = await geoMod.discoverRankedUidsViaSupabase({
+      viewerUid: 'geo_viewer',
+      filters: { minAge: 20, maxAge: 35, seeking: 'all', countryCode: 'AO', city: 'Luanda' },
+      excludedUids: ['geo_blocked'],
+      allowWidening: false,
+      limit: 10,
+      geohash: luandaCell5,
+      endpointOverride: 'https://demo.supabase.co/functions/v1/dating-discovery',
+      idTokenOverride: 'jwt-test-token',
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedBody = String(init?.body || '');
+        return new Response(
+          JSON.stringify({
+            source: 'supabase_geo',
+            items: [{ uid: 'cand_geo_1', proximityBand: 'nearby', rankScore: 1010900 }],
+            totalReturned: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    assert(
+      rankedRes !== null &&
+        rankedRes.length === 1 &&
+        rankedRes[0].uid === 'cand_geo_1' &&
+        rankedRes[0].proximityBand === 'nearby' &&
+        capturedBody.includes('"action":"discover"') &&
+        !capturedBody.includes('"lat"') &&
+        !capturedBody.includes('"lng"') &&
+        !capturedBody.includes('"latitude"'),
+      'discoverRankedUidsViaSupabase deve enviar apenas geohash grosso e devolver banda de proximidade'
+    );
+
+    // 5. discoverDatingProfiles usa ranking server-side antes do scan de 75 docs e cai para fallback se null
+    const sampleCandidate = {
+      uid: 'cand_geo_1',
+      talk2tmId: 'tm-geo-1',
+      displayName: 'Sofia',
+      age: 26,
+      gender: 'woman' as const,
+      seeking: 'all' as const,
+      countryCode: 'AO',
+      city: 'Luanda',
+      cityKey: 'luanda',
+      bio: 'Adoro música e café.',
+      intent: 'meet_people' as const,
+      adultConfirmed: true,
+      termsAcceptedAt: '2026-12-01T00:00:00.000Z',
+      termsVersion: 'v1',
+      discoverable: true,
+      paused: false,
+      suspended: false,
+      photoStatus: 'approved' as const,
+      photoUrl: 'https://example.com/sofia.webp',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+    };
+    let scopeScanCalls = 0;
+    const serverFirstResult = await datingMod.discoverDatingProfiles({
+      viewerUid: 'geo_viewer_2',
+      filters: { minAge: 20, maxAge: 35, seeking: 'all', countryCode: 'AO', city: 'Luanda' },
+      deps: {
+        skipEvaluationSync: true,
+        rankGeoCandidates: async () => [{ uid: 'cand_geo_1', proximityBand: 'nearby', rankScore: 1010900 }],
+        fetchByUids: async () => [sampleCandidate],
+        fetchScopePage: async () => {
+          scopeScanCalls++;
+          return [];
+        },
+      },
+    });
+    assert(
+      scopeScanCalls === 0 &&
+        serverFirstResult.candidates.length === 1 &&
+        serverFirstResult.candidates[0].proximityBand === 'nearby',
+      'Ranking server-side deve evitar scan de 75 docs no Firestore e anexar proximityBand'
+    );
+
+    const fallbackResult = await datingMod.discoverDatingProfiles({
+      viewerUid: 'geo_viewer_2',
+      filters: { minAge: 20, maxAge: 35, seeking: 'all', countryCode: 'AO', city: 'Luanda' },
+      deps: {
+        skipEvaluationSync: true,
+        rankGeoCandidates: async () => null,
+        fetchScopePage: async () => {
+          scopeScanCalls++;
+          return [sampleCandidate];
+        },
+      },
+    });
+    assert(
+      scopeScanCalls === 1 && fallbackResult.candidates.length === 1,
+      'Quando o endpoint geo não responde, deve cair automaticamente para o scan Firestore'
+    );
+
+    // 6. Auditoria estrutural da migração SQL, Edge Function, config.toml, deploy workflow e i18n
+    const sqlGeo = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20270101_dating_geo_discovery.sql'),
+      'utf8'
+    );
+    const fnGeo = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/functions/dating-discovery/index.ts'),
+      'utf8'
+    );
+    const tomlGeo = fs.readFileSync(path.resolve(process.cwd(), 'supabase/config.toml'), 'utf8');
+    const deployGeo = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/supabase-deploy.yml'),
+      'utf8'
+    );
+    const rendererGeo = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating/renderers.ts'), 'utf8');
+
+    assert(
+      sqlGeo.includes('CREATE TABLE IF NOT EXISTS public.dating_discovery_index') &&
+        sqlGeo.includes('ENABLE ROW LEVEL SECURITY') &&
+        sqlGeo.includes('SECURITY DEFINER') &&
+        sqlGeo.includes('SET search_path = public') &&
+        sqlGeo.includes('rank_dating_discovery_candidates') &&
+        sqlGeo.includes('REVOKE ALL ON TABLE public.dating_discovery_index FROM anon, authenticated') &&
+        !/^\s*(latitude|longitude|lat|lng)\b/im.test(sqlGeo),
+      'Migração SQL geo deve ativar RLS, RPC restrita a service_role e nunca ter colunas latitude/longitude'
+    );
+    assert(
+      fnGeo.includes("algorithms: ['RS256']") &&
+        fnGeo.includes("sign_in_provider === 'anonymous'") &&
+        fnGeo.includes('EXACT_COORDINATES_FORBIDDEN') &&
+        fnGeo.includes('rank_dating_discovery_candidates') &&
+        fnGeo.includes("'Cache-Control': 'no-store'") &&
+        fnGeo.includes('.rpc(') &&
+        !fnGeo.includes('.catch(() =>'),
+      'Edge Function dating-discovery deve validar JWT RS256 não-anónimo, rejeitar coordenadas exatas e evitar .catch() em PostgrestFilterBuilder'
+    );
+    assert(
+      tomlGeo.includes('[functions.dating-discovery]') &&
+        deployGeo.includes('supabase functions deploy dating-discovery') &&
+        deployGeo.includes('supabase/functions/dating-discovery/index.ts'),
+      'config.toml e supabase-deploy.yml devem incluir dating-discovery'
+    );
+    assert(
+      rendererGeo.includes('dating.proximityBand.'),
+      'Discover card renderer deve exibir banda de proximidade aproximada quando presente'
+    );
+    for (const bundle of [pt, en, es, fr]) {
+      assert(
+        Boolean(bundle['dating.proximityBand.nearby']) &&
+          Boolean(bundle['dating.proximityBand.metro']) &&
+          Boolean(bundle['dating.proximityBand.region']),
+        'Todos os idiomas (PT/EN/ES/FR) devem conter as chaves dating.proximityBand.*'
+      );
+    }
+  });
+
+  await checkAsync('FEAT-SEC-LIVENESS-01: Liveness zero-cost, burn-after-review, fila humana admin e guardas Supabase', async () => {
+    const liveMod = await import('../src/liveness');
+    const { pt } = await import('../src/i18n/locales/pt');
+    const { en } = await import('../src/i18n/locales/en');
+    const { es } = await import('../src/i18n/locales/es');
+    const { fr } = await import('../src/i18n/locales/fr');
+
+    // 1. Validação cliente da selfie WebP <= 200 KB
+    const goodWebp = new Blob([new Uint8Array(1024)], { type: 'image/webp' });
+    const badMime = new Blob([new Uint8Array(1024)], { type: 'image/png' });
+    const tooBig = new Blob([new Uint8Array(liveMod.LIVENESS_MAX_SELFIE_BYTES + 1)], { type: 'image/webp' });
+    assert(
+      liveMod.validateLivenessSelfieBlob(goodWebp).valid &&
+        !liveMod.validateLivenessSelfieBlob(badMime).valid &&
+        liveMod.validateLivenessSelfieBlob(badMime).reason === 'type' &&
+        !liveMod.validateLivenessSelfieBlob(tooBig).valid &&
+        liveMod.validateLivenessSelfieBlob(tooBig).reason === 'size',
+      'validateLivenessSelfieBlob deve aceitar apenas WebP > 0 e <= 200 KB'
+    );
+
+    // 2. Resolução de endpoint HTTPS-only
+    assert(
+      liveMod.getLivenessVerifyEndpoint('https://proj.supabase.co/functions/v1/liveness-verify/') ===
+        'https://proj.supabase.co/functions/v1/liveness-verify' &&
+        liveMod.getLivenessVerifyEndpoint('http://insecure.example.com/functions/v1/liveness-verify') === '',
+      'getLivenessVerifyEndpoint deve exigir HTTPS (exceto localhost)'
+    );
+
+    // 3. Fluxo challenge -> submit -> admin-queue -> admin-review (burn-after-review)
+    const calls: string[] = [];
+    const mockFetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      calls.push(body.action);
+      if (body.action === 'start-challenge') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            challenge: {
+              id: '11111111-1111-4111-8111-111111111111',
+              pose: 'smile',
+              expiresAt: '2026-12-31T23:00:00.000Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (body.action === 'submit-selfie') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            id: body.challengeId,
+            status: 'pending_review',
+            submittedAt: '2026-12-31T22:55:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (body.action === 'admin-queue') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            items: [
+              {
+                id: '11111111-1111-4111-8111-111111111111',
+                uid: 'user_live_1',
+                status: 'pending_review',
+                pose: 'smile',
+                signedUrl: 'https://proj.supabase.co/storage/v1/object/sign/talk2tm-liveness/x.webp',
+                submittedAt: '2026-12-31T22:55:00.000Z',
+                decidedAt: null,
+                reviewNote: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (body.action === 'admin-review') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            id: body.verificationId,
+            status: body.decision,
+            burnedSelfie: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 400 });
+    }) as typeof fetch;
+
+    const ep = 'https://proj.supabase.co/functions/v1/liveness-verify';
+    const challenge = await liveMod.startLivenessChallenge({
+      endpointOverride: ep,
+      idTokenOverride: 'tok-user',
+      fetchImpl: mockFetch,
+    });
+    const submitted = await liveMod.submitLivenessSelfie({
+      challengeId: challenge.id,
+      imageBlob: goodWebp,
+      endpointOverride: ep,
+      idTokenOverride: 'tok-user',
+      fetchImpl: mockFetch,
+    });
+    const queue = await liveMod.fetchAdminLivenessQueue({
+      status: 'pending_review',
+      idToken: 'tok-admin',
+      endpointOverride: ep,
+      fetchImpl: mockFetch,
+    });
+    const reviewed = await liveMod.reviewAdminLivenessVerification({
+      verificationId: challenge.id,
+      decision: 'approved',
+      note: 'ok',
+      idToken: 'tok-admin',
+      endpointOverride: ep,
+      fetchImpl: mockFetch,
+    });
+    assert(
+      challenge.pose === 'smile' &&
+        submitted.status === 'pending_review' &&
+        queue.length === 1 &&
+        reviewed.status === 'approved' &&
+        reviewed.burnedSelfie === true &&
+        calls.join(',') === 'start-challenge,submit-selfie,admin-queue,admin-review',
+      'Ciclo completo de liveness deve executar start-challenge -> submit-selfie -> admin-queue -> admin-review com burnSelfie'
+    );
+
+    // 4. Auditoria estrutural: SQL privado/RLS, Edge Function RS256/ADMIN_EMAIL/magic bytes/burn, Admin UI, config, workflow e i18n
+    const sqlLive = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20270102_liveness_verification.sql'),
+      'utf8'
+    );
+    const fnLive = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/functions/liveness-verify/index.ts'),
+      'utf8'
+    );
+    const adminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
+    const tomlLive = fs.readFileSync(path.resolve(process.cwd(), 'supabase/config.toml'), 'utf8');
+    const deployLive = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/supabase-deploy.yml'),
+      'utf8'
+    );
+
+    assert(
+      sqlLive.includes("'talk2tm-liveness'") &&
+        sqlLive.includes('204800') &&
+        sqlLive.includes('false') &&
+        sqlLive.includes('ENABLE ROW LEVEL SECURITY') &&
+        sqlLive.includes('REVOKE ALL ON TABLE public.liveness_verifications FROM anon, authenticated'),
+      'Migração liveness deve provisionar bucket privado 200KB WebP e RLS restrita a service_role'
+    );
+    assert(
+      fnLive.includes("algorithms: ['RS256']") &&
+        fnLive.includes("sign_in_provider === 'anonymous'") &&
+        fnLive.includes('caller.emailVerified') &&
+        fnLive.includes('ADMIN_EMAIL') &&
+        fnLive.includes('isValidWebpMagicBytes') &&
+        fnLive.includes("storage.from(LIVENESS_BUCKET).remove([row.storage_path])") &&
+        fnLive.includes("'Cache-Control': 'no-store'"),
+      'Edge Function liveness-verify deve validar RS256 não-anónimo, ADMIN_EMAIL verificado, magic bytes WebP e burn-after-review'
+    );
+    assert(
+      adminSrc.includes("activeTab === 'liveness'") &&
+        adminSrc.includes('fetchAdminLivenessQueue') &&
+        adminSrc.includes('reviewAdminLivenessVerification') &&
+        adminSrc.includes('safeSignedUrl') &&
+        tomlLive.includes('[functions.liveness-verify]') &&
+        deployLive.includes('supabase functions deploy liveness-verify') &&
+        deployLive.includes('supabase/functions/liveness-verify/index.ts'),
+      'Admin UI, config.toml e supabase-deploy.yml devem expor e publicar fila humana liveness com segurança'
+    );
+    for (const bundle of [pt, en, es, fr]) {
+      assert(
+        Boolean(bundle['liveness.pose.turn_left']) &&
+          Boolean(bundle['liveness.pose.turn_right']) &&
+          Boolean(bundle['liveness.pose.smile']) &&
+          Boolean(bundle['liveness.pose.thumbs_up']) &&
+          Boolean(bundle['liveness.status.pending_review']) &&
+          Boolean(bundle['liveness.status.approved']) &&
+          Boolean(bundle['liveness.status.rejected']),
+        'Todos os idiomas (PT/EN/ES/FR) devem conter as chaves liveness.pose.* e liveness.status.*'
+      );
+    }
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

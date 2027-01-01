@@ -532,6 +532,18 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
   intentCol.appendChild(intentLabelEl);
   intentCol.appendChild(intentSelect);
 
+  const moodCol = document.createElement('div');
+  moodCol.className = 'ttm-dating-field';
+  const moodLabelEl = document.createElement('label');
+  moodLabelEl.className = 'ttm-setting-label';
+  const moodHintEl = document.createElement('div');
+  moodHintEl.className = 'ttm-field-hint';
+  const moodGridEl = document.createElement('div');
+  moodGridEl.className = 'ttm-dating-mood-grid';
+  moodCol.appendChild(moodLabelEl);
+  moodCol.appendChild(moodHintEl);
+  moodCol.appendChild(moodGridEl);
+
   const bioCol = document.createElement('div');
   bioCol.className = 'ttm-dating-field';
   const bioHead = document.createElement('div');
@@ -802,10 +814,45 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
     saveProfileBtn.classList.add('is-dirty');
   });
 
+  const qualityCardEl = document.createElement('div');
+  qualityCardEl.className = 'ttm-dating-quality-card';
+
+  const qualityHeadRow = document.createElement('div');
+  qualityHeadRow.className = 'ttm-dating-quality-head';
+  const qualityTitleEl = document.createElement('span');
+  qualityTitleEl.className = 'ttm-dating-quality-title';
+  const qualityScoreEl = document.createElement('span');
+  qualityScoreEl.className = 'ttm-dating-quality-score';
+  qualityHeadRow.appendChild(qualityTitleEl);
+  qualityHeadRow.appendChild(qualityScoreEl);
+
+  const qualityProgressTrackEl = document.createElement('div');
+  qualityProgressTrackEl.className = 'ttm-dating-quality-track';
+  qualityProgressTrackEl.setAttribute('role', 'progressbar');
+  qualityProgressTrackEl.setAttribute('aria-valuemin', '0');
+  qualityProgressTrackEl.setAttribute('aria-valuemax', '100');
+  qualityProgressTrackEl.setAttribute('aria-valuenow', '0');
+  const qualityProgressBarEl = document.createElement('div');
+  qualityProgressBarEl.className = 'ttm-dating-quality-bar';
+  qualityProgressTrackEl.appendChild(qualityProgressBarEl);
+
+  const qualityHintEl = document.createElement('div');
+  qualityHintEl.className = 'ttm-field-hint ttm-dating-quality-hint';
+
+  const qualityListEl = document.createElement('div');
+  qualityListEl.className = 'ttm-dating-quality-list';
+
+  qualityCardEl.appendChild(qualityHeadRow);
+  qualityCardEl.appendChild(qualityProgressTrackEl);
+  qualityCardEl.appendChild(qualityHintEl);
+  qualityCardEl.appendChild(qualityListEl);
+
+  profileFormEl.appendChild(qualityCardEl);
   profileFormEl.appendChild(nameRow);
   profileFormEl.appendChild(genderRow);
   profileFormEl.appendChild(locRow);
   profileFormEl.appendChild(intentCol);
+  profileFormEl.appendChild(moodCol);
   profileFormEl.appendChild(bioCol);
   profileFormEl.appendChild(interestsCol);
   profileFormEl.appendChild(promptsCol);
@@ -897,6 +944,13 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
     profileTitleEl,
     profileHintEl,
     profileFormEl,
+    qualityCardEl,
+    qualityTitleEl,
+    qualityScoreEl,
+    qualityProgressTrackEl,
+    qualityProgressBarEl,
+    qualityHintEl,
+    qualityListEl,
     nameLabelEl,
     nameInput,
     ageLabelEl,
@@ -911,6 +965,9 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
     cityInput,
     intentLabelEl,
     intentSelect,
+    moodLabelEl,
+    moodHintEl,
+    moodGridEl,
     bioLabelEl,
     bioCounterEl,
     bioTextarea,

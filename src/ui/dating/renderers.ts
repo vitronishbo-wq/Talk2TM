@@ -5,17 +5,53 @@ import {
   toActivityMillis,
 } from '../../activities';
 import {
+  archiveMatchLocally,
   cacheCandidatePhotoUrl,
+  computeDatingMatchStaleness,
+  computeDatingProfileCompleteness,
+  DATING_INTEREST_TAG_KEYS,
+  DATING_MAX_INTERESTS,
+  DATING_MAX_PROMPTS,
+  DATING_MOOD_TAG_KEYS,
+  DATING_PROFILE_QUALITY_BIO_MIN_LENGTH,
+  DATING_PROFILE_QUALITY_INTERESTS_TARGET,
+  DATING_PROMPT_ANSWER_MAX_LENGTH,
+  DATING_PROMPT_QUESTION_IDS,
+  type DatingProfileQualityKey,
   filterActiveDatingMatches,
+  getActiveDatingMood,
   getCachedCandidatePhotoUrl,
   getDatingMatchPartner,
+  loadArchivedMatchIds,
   normalizeCandidatePhotoUrl,
+  unarchiveMatchLocally,
 } from '../../dating';
 import { t } from '../../i18n';
-import type { Activity, DatingIntent, DatingMatch, PublicDirectoryEntry } from '../../types';
+import { buildProfileIcebreakerSuggestions } from '../../privacy';
+import type { Activity, DatingIntent, DatingInterestTag, DatingMatch, DatingMoodTag, DatingProfile, DatingPromptQuestionId, PublicDirectoryEntry } from '../../types';
 import { formatFullDateTime } from '../../utils/sanitize';
 import { buildVerifiedPresenceBadge, createMonogramAvatar } from './avatar';
 import type { DatingPanelCallbacks, UnifiedDiscoveryItem } from './types';
+
+const expandedArchivedUids = new Set<string>();
+const lastArchivedByUid = new Map<string, { matchId: string; partnerName: string }>();
+
+function buildFirstIcebreakerForMatch(partnerName: string): string {
+  const suggestions = buildProfileIcebreakerSuggestions(
+    { displayName: partnerName },
+    {
+      byCity: (city, name) => t('explore.icebreakerCity', { name, city }),
+      byIntent: (intentLabel, name) => t('explore.icebreakerIntent', { name, intent: intentLabel }),
+      generic: (name) => t('explore.icebreakerGeneric', { name }),
+      intentLabels: {
+        serious: t('dating.intentSerious'),
+        meet_people: t('dating.intentMeetPeople'),
+        chat: t('dating.intentChat'),
+      },
+    }
+  );
+  return suggestions[0] || t('explore.icebreakerGeneric', { name: partnerName });
+}
 
 export function formatDatingIntentLabel(intent?: DatingIntent | null): string {
   if (intent === 'serious') return t('dating.intentSerious');
@@ -202,10 +238,38 @@ export function renderMatchesListDom(params: {
   } = params;
 
   const activeMatches = filterActiveDatingMatches(matches, myUid);
-  matchesTitleEl.textContent = t('dating.matchesSectionTitle', { count: activeMatches.length });
+  const archivedSet = loadArchivedMatchIds(myUid);
+  const visibleMatches = activeMatches.filter((m) => !archivedSet.has(m.matchId));
+  const archivedMatches = activeMatches.filter((m) => archivedSet.has(m.matchId));
+
+  matchesTitleEl.textContent = t('dating.matchesSectionTitle', { count: visibleMatches.length });
   matchesListEl.innerHTML = '';
 
-  if (activeMatches.length === 0) {
+  const undoState = myUid ? lastArchivedByUid.get(myUid) : undefined;
+  if (undoState && archivedSet.has(undoState.matchId)) {
+    const undoBar = document.createElement('div');
+    undoBar.className = 'ttm-match-undo-bar';
+    const undoText = document.createElement('span');
+    undoText.className = 'ttm-match-undo-text';
+    undoText.textContent = t('dating.matchArchivedNotice', { name: undoState.partnerName });
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'ttm-btn-mini ttm-match-undo-btn';
+    undoBtn.textContent = t('dating.matchUndoBtn');
+    undoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      unarchiveMatchLocally(myUid, undoState.matchId);
+      lastArchivedByUid.delete(myUid);
+      onReRender();
+    });
+    undoBar.appendChild(undoText);
+    undoBar.appendChild(undoBtn);
+    matchesListEl.appendChild(undoBar);
+  } else if (myUid && undoState) {
+    lastArchivedByUid.delete(myUid);
+  }
+
+  if (visibleMatches.length === 0 && archivedMatches.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'ttm-connect-empty';
     empty.textContent = t('dating.matchesEmpty');
@@ -213,12 +277,16 @@ export function renderMatchesListDom(params: {
     return;
   }
 
-  activeMatches.forEach((match) => {
+  const nowMs = Date.now();
+  const renderMatchRow = (match: DatingMatch, isArchived: boolean): HTMLElement => {
     const partner = getDatingMatchPartner(match, myUid);
     const isSeen = match.participantA === myUid ? match.seenByA : match.seenByB;
+    const staleness = isArchived ? { level: 'active' as const, hoursElapsed: 0 } : computeDatingMatchStaleness(match, nowMs);
 
     const item = document.createElement('div');
-    item.className = 'ttm-connect-item ttm-match-row';
+    item.className = `ttm-connect-item ttm-match-row${
+      staleness.level === 'stale' ? ' is-stale' : staleness.level === 'waiting' ? ' is-waiting' : ''
+    }${isArchived ? ' is-archived' : ''}`;
 
     const partnerName = partner.displayName || t('connect.defaultContact');
     const partnerPhoto = getCachedCandidatePhotoUrl(partner.uid);
@@ -261,6 +329,14 @@ export function renderMatchesListDom(params: {
       nameRow.appendChild(newBadge);
     }
 
+    if (staleness.level === 'waiting' || staleness.level === 'stale') {
+      const ghostBadge = document.createElement('span');
+      ghostBadge.className = `ttm-dating-ghost-badge is-${staleness.level}`;
+      ghostBadge.textContent =
+        staleness.level === 'stale' ? t('dating.matchStaleBadge') : t('dating.matchWaitingBadge');
+      nameRow.appendChild(ghostBadge);
+    }
+
     const mutualCheckIns = countMutualCheckInsForPeer(activities, myUid, partner.uid);
     if (hasVerifiedPresenceBadge(mutualCheckIns)) {
       nameRow.appendChild(buildVerifiedPresenceBadge(mutualCheckIns));
@@ -268,7 +344,17 @@ export function renderMatchesListDom(params: {
 
     const subEl = document.createElement('div');
     subEl.className = 'ttm-connect-item-sub';
-    subEl.textContent = t('dating.matchSubLabel');
+    if (staleness.level === 'stale') {
+      subEl.textContent = t('dating.matchGhostStaleSub', {
+        days: Math.max(3, Math.floor(staleness.hoursElapsed / 24)),
+      });
+    } else if (staleness.level === 'waiting') {
+      subEl.textContent = t('dating.matchGhostWaitingSub', {
+        hours: Math.max(24, Math.floor(staleness.hoursElapsed)),
+      });
+    } else {
+      subEl.textContent = t('dating.matchSubLabel');
+    }
 
     meta.appendChild(nameRow);
     meta.appendChild(subEl);
@@ -379,13 +465,78 @@ export function renderMatchesListDom(params: {
       }
     });
 
+    const archiveToggleBtn = document.createElement('button');
+    archiveToggleBtn.type = 'button';
+    archiveToggleBtn.className = 'ttm-more-menu-item';
+    archiveToggleBtn.textContent = isArchived ? t('dating.matchUnarchiveBtn') : t('dating.matchArchiveBtn');
+    archiveToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setOpenMatchMenuId(null);
+      if (!myUid) return;
+      if (isArchived) {
+        unarchiveMatchLocally(myUid, match.matchId);
+        if (lastArchivedByUid.get(myUid)?.matchId === match.matchId) {
+          lastArchivedByUid.delete(myUid);
+        }
+      } else {
+        archiveMatchLocally(myUid, match.matchId);
+        lastArchivedByUid.set(myUid, {
+          matchId: match.matchId,
+          partnerName,
+        });
+      }
+      onReRender();
+    });
+
+    menu.appendChild(archiveToggleBtn);
     menu.appendChild(reportBtn);
     menu.appendChild(blockBtn);
     menu.appendChild(unmatchBtn);
     moreWrap.appendChild(moreBtn);
     moreWrap.appendChild(menu);
 
-    if (callbacks.onProposeActivityForMatch) {
+    if (!isArchived && match.chatStarted !== true && callbacks.onPrefillMatchIcebreaker) {
+      const icebreakerText = buildFirstIcebreakerForMatch(partnerName);
+      const iceBtn = document.createElement('button');
+      iceBtn.type = 'button';
+      iceBtn.className = 'ttm-btn-mini ttm-match-icebreaker-btn';
+      iceBtn.textContent = t('dating.matchIcebreakerBtn');
+      iceBtn.title = icebreakerText;
+      iceBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        iceBtn.disabled = true;
+        try {
+          await callbacks.onPrefillMatchIcebreaker?.(match, icebreakerText);
+        } catch (err: any) {
+          discoveryFeedbackEl.textContent = err?.message || t('app.unexpectedError');
+          discoveryFeedbackEl.classList.add('is-error');
+          iceBtn.disabled = false;
+        }
+      });
+      actions.appendChild(iceBtn);
+    }
+
+    if (callbacks.onRequestVoiceIntroForMatch && !isArchived) {
+      const voiceBtn = document.createElement('button');
+      voiceBtn.type = 'button';
+      voiceBtn.className = 'ttm-btn-mini ttm-match-voice-btn';
+      voiceBtn.textContent = t('media.voiceIntroMatchBtn');
+      voiceBtn.title = t('media.voiceIntroMatchTitle');
+      voiceBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        voiceBtn.disabled = true;
+        try {
+          await callbacks.onRequestVoiceIntroForMatch?.(match);
+        } catch (err: any) {
+          discoveryFeedbackEl.textContent = err?.message || t('app.unexpectedError');
+          discoveryFeedbackEl.classList.add('is-error');
+          voiceBtn.disabled = false;
+        }
+      });
+      actions.appendChild(voiceBtn);
+    }
+
+    if (callbacks.onProposeActivityForMatch && !isArchived) {
       const proposeBtn = document.createElement('button');
       proposeBtn.type = 'button';
       proposeBtn.className = 'ttm-btn-mini ttm-match-activity-btn';
@@ -402,8 +553,48 @@ export function renderMatchesListDom(params: {
     actions.appendChild(moreWrap);
     item.appendChild(meta);
     item.appendChild(actions);
-    matchesListEl.appendChild(item);
-  });
+    return item;
+  };
+
+  if (visibleMatches.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ttm-connect-empty';
+    empty.textContent = t('dating.matchesEmpty');
+    matchesListEl.appendChild(empty);
+  } else {
+    visibleMatches.forEach((match) => {
+      matchesListEl.appendChild(renderMatchRow(match, false));
+    });
+  }
+
+  if (archivedMatches.length > 0 && myUid) {
+    const isExpanded = expandedArchivedUids.has(myUid);
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'ttm-match-archived-toggle';
+    toggleBtn.textContent = isExpanded
+      ? t('dating.matchArchivedSectionHideBtn', { count: archivedMatches.length })
+      : t('dating.matchArchivedSectionBtn', { count: archivedMatches.length });
+    toggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (expandedArchivedUids.has(myUid)) {
+        expandedArchivedUids.delete(myUid);
+      } else {
+        expandedArchivedUids.add(myUid);
+      }
+      onReRender();
+    });
+    matchesListEl.appendChild(toggleBtn);
+
+    if (isExpanded) {
+      const archivedWrap = document.createElement('div');
+      archivedWrap.className = 'ttm-match-archived-list';
+      archivedMatches.forEach((match) => {
+        archivedWrap.appendChild(renderMatchRow(match, true));
+      });
+      matchesListEl.appendChild(archivedWrap);
+    }
+  }
 }
 
 export function renderDiscoverMosaicGridDom(params: {
@@ -490,12 +681,27 @@ export function renderDiscoverMosaicGridDom(params: {
     rowEl.appendChild(nameEl);
     scrimEl.appendChild(rowEl);
 
-    const metaText = [item.contextLine, item.recentActivityLabel].filter(Boolean).join(' · ');
+    const proximityBand = item.datingCandidate?.proximityBand;
+    const proximityLabel =
+      proximityBand === 'nearby' || proximityBand === 'metro' || proximityBand === 'region'
+        ? t(`dating.proximityBand.${proximityBand}`)
+        : '';
+    const metaText = [proximityLabel, item.contextLine, item.recentActivityLabel]
+      .filter(Boolean)
+      .join(' · ');
     if (metaText) {
       const metaEl = document.createElement('div');
       metaEl.className = 'ttm-discover-card-meta';
       metaEl.textContent = metaText;
       scrimEl.appendChild(metaEl);
+    }
+
+    const activeMood = getActiveDatingMood(item);
+    if (activeMood) {
+      const moodBadge = document.createElement('span');
+      moodBadge.className = `ttm-dating-mood-badge is-${activeMood.tag}`;
+      moodBadge.textContent = t(`dating.moodTag.${activeMood.tag}`);
+      scrimEl.appendChild(moodBadge);
     }
 
     mediaEl.appendChild(scrimEl);
@@ -603,3 +809,226 @@ export function renderPublicDirectorySectionDom(params: {
   loadMoreDirBtnEl.style.display =
     directoryHasMore && callbacks.onLoadMoreDirectory ? 'inline-flex' : 'none';
 }
+
+export function renderDatingQualityChecklistDom(params: {
+  qualityCardEl: HTMLElement;
+  qualityTitleEl: HTMLElement;
+  qualityScoreEl: HTMLElement;
+  qualityProgressTrackEl: HTMLElement;
+  qualityProgressBarEl: HTMLElement;
+  qualityHintEl: HTMLElement;
+  qualityListEl: HTMLElement;
+  draftProfile: Partial<DatingProfile>;
+  hasMicroIntro: boolean;
+  microIntroAvailable: boolean;
+  onFocusItem: (key: DatingProfileQualityKey) => void;
+}): void {
+  const {
+    qualityCardEl,
+    qualityTitleEl,
+    qualityScoreEl,
+    qualityProgressTrackEl,
+    qualityProgressBarEl,
+    qualityHintEl,
+    qualityListEl,
+    draftProfile,
+    hasMicroIntro,
+    microIntroAvailable,
+    onFocusItem,
+  } = params;
+
+  const completeness = computeDatingProfileCompleteness(draftProfile, { hasMicroIntro });
+  const isComplete = completeness.score >= 100;
+
+  qualityCardEl.classList.toggle('is-complete', isComplete);
+  qualityTitleEl.textContent = t('dating.qualityTitle');
+  qualityScoreEl.textContent = t('dating.qualityScoreValue', { score: completeness.score });
+  qualityProgressBarEl.style.width = `${completeness.score}%`;
+  qualityProgressTrackEl.setAttribute('aria-valuenow', String(completeness.score));
+  qualityHintEl.textContent = isComplete
+    ? t('dating.qualityHintComplete')
+    : t('dating.qualityHintIncomplete');
+
+  const photoPending = draftProfile.photoStatus === 'pending' && Boolean(draftProfile.photoUrl);
+
+  qualityListEl.innerHTML = '';
+  for (const item of completeness.items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isMicroIntroUnavailable = item.key === 'micro_intro' && !item.done && !microIntroAvailable;
+    btn.className = `ttm-dating-quality-item${item.done ? ' is-done' : ''}${
+      isMicroIntroUnavailable ? ' is-unavailable' : ''
+    }`;
+    btn.disabled = item.done || isMicroIntroUnavailable;
+
+    const checkEl = document.createElement('span');
+    checkEl.className = 'ttm-dating-quality-check';
+    checkEl.setAttribute('aria-hidden', 'true');
+    checkEl.textContent = item.done ? '✓' : '○';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'ttm-dating-quality-item-label';
+    if (item.key === 'photo') {
+      labelEl.textContent = photoPending
+        ? t('dating.qualityItem.photoPending')
+        : t('dating.qualityItem.photo');
+    } else if (item.key === 'bio') {
+      labelEl.textContent = t('dating.qualityItem.bio', {
+        min: DATING_PROFILE_QUALITY_BIO_MIN_LENGTH,
+      });
+    } else if (item.key === 'interests') {
+      labelEl.textContent = t('dating.qualityItem.interests', {
+        target: DATING_PROFILE_QUALITY_INTERESTS_TARGET,
+      });
+    } else if (item.key === 'prompts') {
+      labelEl.textContent = t('dating.qualityItem.prompts');
+    } else {
+      labelEl.textContent = t('dating.qualityItem.micro_intro');
+    }
+
+    btn.appendChild(checkEl);
+    btn.appendChild(labelEl);
+
+    if (!item.done) {
+      const remainingPts = item.maxPoints - item.points;
+      const ptsEl = document.createElement('span');
+      ptsEl.className = 'ttm-dating-quality-item-pts';
+      ptsEl.textContent = t('dating.qualityItemPoints', { points: remainingPts });
+      btn.appendChild(ptsEl);
+      if (!isMicroIntroUnavailable) {
+        btn.addEventListener('click', () => onFocusItem(item.key));
+      }
+    }
+
+    qualityListEl.appendChild(btn);
+  }
+}
+
+export function renderDatingInterestsEditorDom(params: {
+  interestsGridEl: HTMLElement | null;
+  interestsCounterEl: HTMLElement | null;
+  draftInterests: DatingInterestTag[];
+  onToggle: (tag: DatingInterestTag, next: DatingInterestTag[]) => void;
+}): void {
+  const { interestsGridEl, interestsCounterEl, draftInterests, onToggle } = params;
+  if (!interestsGridEl || !interestsCounterEl) return;
+  const selectedSet = new Set(draftInterests);
+  const atLimit = selectedSet.size >= DATING_MAX_INTERESTS;
+  interestsCounterEl.textContent = t('dating.interestsCounter', {
+    count: selectedSet.size,
+    max: DATING_MAX_INTERESTS,
+  });
+  interestsGridEl.innerHTML = '';
+  for (const tag of DATING_INTEREST_TAG_KEYS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isSelected = selectedSet.has(tag);
+    btn.className = `ttm-dating-interest-chip${isSelected ? ' is-selected' : ''}`;
+    btn.textContent = t(`dating.interestTag.${tag}`);
+    btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    if (atLimit && !isSelected) btn.disabled = true;
+    btn.addEventListener('click', () => {
+      if (selectedSet.has(tag)) {
+        onToggle(
+          tag,
+          draftInterests.filter((item) => item !== tag)
+        );
+      } else if (draftInterests.length < DATING_MAX_INTERESTS) {
+        onToggle(tag, [...draftInterests, tag]);
+      }
+    });
+    interestsGridEl.appendChild(btn);
+  }
+}
+
+export function renderDatingMoodEditorDom(params: {
+  moodGridEl: HTMLElement | null;
+  selectedMood: DatingMoodTag | null;
+  onSelect: (nextMood: DatingMoodTag | null) => void;
+}): void {
+  const { moodGridEl, selectedMood, onSelect } = params;
+  if (!moodGridEl) return;
+  moodGridEl.innerHTML = '';
+  for (const tag of DATING_MOOD_TAG_KEYS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isSelected = selectedMood === tag;
+    btn.className = `ttm-dating-mood-chip${isSelected ? ' is-selected' : ''}`;
+    btn.textContent = t(`dating.moodTag.${tag}`);
+    btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    btn.addEventListener('click', () => onSelect(isSelected ? null : tag));
+    moodGridEl.appendChild(btn);
+  }
+}
+
+export function renderDatingPromptsEditorDom(params: {
+  promptsListEl: HTMLElement | null;
+  promptsCounterEl: HTMLElement | null;
+  promptAddBtn: HTMLButtonElement | null;
+  draftPrompts: Array<{ questionId: DatingPromptQuestionId; answer: string }>;
+  onChangeQuestion: (idx: number, nextQuestionId: DatingPromptQuestionId) => void;
+  onRemove: (idx: number) => void;
+  onInputAnswer: (idx: number, nextAnswer: string) => void;
+}): void {
+  const {
+    promptsListEl,
+    promptsCounterEl,
+    promptAddBtn,
+    draftPrompts,
+    onChangeQuestion,
+    onRemove,
+    onInputAnswer,
+  } = params;
+  if (!promptsListEl || !promptsCounterEl || !promptAddBtn) return;
+  promptsCounterEl.textContent = t('dating.interestsCounter', {
+    count: draftPrompts.length,
+    max: DATING_MAX_PROMPTS,
+  });
+  promptAddBtn.style.display = draftPrompts.length >= DATING_MAX_PROMPTS ? 'none' : 'inline-flex';
+  promptsListEl.innerHTML = '';
+
+  draftPrompts.forEach((entry, idx) => {
+    const row = document.createElement('div');
+    row.className = 'ttm-dating-prompt-row';
+
+    const headRow = document.createElement('div');
+    headRow.className = 'ttm-dating-prompt-row-head';
+
+    const select = document.createElement('select');
+    select.className = 'ttm-select';
+    const otherUsed = new Set(draftPrompts.filter((_, i) => i !== idx).map((p) => p.questionId));
+    for (const qId of DATING_PROMPT_QUESTION_IDS) {
+      if (otherUsed.has(qId)) continue;
+      const opt = document.createElement('option');
+      opt.value = qId;
+      opt.textContent = t(`dating.promptQuestion.${qId}`);
+      opt.selected = qId === entry.questionId;
+      select.appendChild(opt);
+    }
+    select.addEventListener('change', () => onChangeQuestion(idx, select.value as DatingPromptQuestionId));
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'ttm-btn-mini';
+    removeBtn.setAttribute('aria-label', t('dating.promptRemoveAria'));
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', () => onRemove(idx));
+
+    headRow.appendChild(select);
+    headRow.appendChild(removeBtn);
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'ttm-input';
+    input.maxLength = DATING_PROMPT_ANSWER_MAX_LENGTH;
+    input.placeholder = t('dating.promptAnswerPlaceholder');
+    input.value = entry.answer;
+    input.addEventListener('input', () => onInputAnswer(idx, input.value));
+
+    row.appendChild(headRow);
+    row.appendChild(input);
+    promptsListEl.appendChild(row);
+  });
+}
+
+

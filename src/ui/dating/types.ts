@@ -8,6 +8,7 @@ import type {
   DatingInterestTag,
   DatingLikeResult,
   DatingMatch,
+  DatingMoodTag,
   DatingProfile,
   DatingProfileInput,
   DatingProfilePrompt,
@@ -30,6 +31,8 @@ export interface UnifiedDiscoveryItem {
   bio?: string;
   interests?: DatingInterestTag[];
   prompts?: DatingProfilePrompt[];
+  moodTag?: DatingMoodTag | null;
+  moodExpiresAt?: string | null;
   publicNote?: string;
   photoUrl?: string | null;
   updatedAt?: string;
@@ -66,6 +69,7 @@ export interface DatingPanelCallbacks {
   onEvaluate?: (targetUid: string, decision: DatingEvaluationDecision) => Promise<void>;
   onLike?: (candidate: DatingProfile) => Promise<DatingLikeResult>;
   onOpenMatchChat?: (match: DatingMatch) => Promise<void>;
+  onPrefillMatchIcebreaker?: (match: DatingMatch, draftText: string) => Promise<void>;
   onUnmatch?: (matchId: string) => Promise<void>;
   onMarkMatchSeen?: (match: DatingMatch) => Promise<void>;
   onReportCandidate?: (candidate: DatingProfile) => void;
@@ -87,6 +91,7 @@ export interface DatingPanelCallbacks {
   onOpenActivityChat?: (activity: Activity) => Promise<void> | void;
   onConfirmActivity?: (activityId: string) => Promise<void>;
   onProposeActivityForMatch?: (match: DatingMatch) => void;
+  onRequestVoiceIntroForMatch?: (match: DatingMatch) => Promise<void> | void;
   onOpenActivitiesHub?: () => void;
   onLoadOwnProfileIntro?: () => Promise<VaultManifestRecord | null>;
   onRecordOwnProfileIntro?: (kind: 'audio' | 'video') => void;
@@ -170,6 +175,13 @@ export interface DatingPanelDomRefs {
   profileTitleEl: HTMLElement;
   profileHintEl: HTMLElement;
   profileFormEl: HTMLFormElement;
+  qualityCardEl: HTMLElement;
+  qualityTitleEl: HTMLElement;
+  qualityScoreEl: HTMLElement;
+  qualityProgressTrackEl: HTMLElement;
+  qualityProgressBarEl: HTMLElement;
+  qualityHintEl: HTMLElement;
+  qualityListEl: HTMLElement;
   nameLabelEl: HTMLElement;
   nameInput: HTMLInputElement;
   ageLabelEl: HTMLElement;
@@ -184,6 +196,9 @@ export interface DatingPanelDomRefs {
   cityInput: HTMLInputElement;
   intentLabelEl: HTMLElement;
   intentSelect: HTMLSelectElement;
+  moodLabelEl: HTMLElement;
+  moodHintEl: HTMLElement;
+  moodGridEl: HTMLElement;
   bioLabelEl: HTMLElement;
   bioCounterEl: HTMLElement;
   bioTextarea: HTMLTextAreaElement;

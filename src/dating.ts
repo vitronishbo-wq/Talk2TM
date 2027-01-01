@@ -40,6 +40,7 @@ import {
   DatingLike,
   DatingLikeResult,
   DatingMatch,
+  DatingMoodTag,
   DatingProfile,
   DatingProfileInput,
   DatingProfilePrompt,
@@ -57,6 +58,12 @@ import {
 import { buildUidConversationId } from './conversation';
 import { sanitizeName } from './utils/sanitize';
 import { normalizeSearchText, PHONE_COUNTRIES } from './utils/phone';
+import {
+  clearLocalCoarseGeohash,
+  discoverRankedUidsViaSupabase,
+  RankedGeoCandidateItem,
+  syncDatingDiscoveryIndex,
+} from './geo';
 import { t } from './i18n';
 import {
   addBlockedUidLocally,
@@ -113,6 +120,15 @@ export const DATING_PROMPT_QUESTION_IDS: readonly DatingPromptQuestionId[] = [
   'green_flag',
 ] as const;
 
+export const DATING_MOOD_TTL_MS = 24 * 60 * 60 * 1000;
+
+export const DATING_MOOD_TAG_KEYS: readonly DatingMoodTag[] = [
+  'coffee_today',
+  'chat_only',
+  'walk',
+  'open_to_meet',
+] as const;
+
 const DATING_TERMS_VERSION = '2026-11';
 const DATING_FETCH_PAGE_SIZE = 25;
 const DATING_MAX_PAGES_PER_DISCOVERY = 3;
@@ -123,6 +139,7 @@ const DATING_EVALUATIONS_CACHE_PREFIX = 'talk2tm_dating_evals_v1_';
 const DATING_BLOCKS_CACHE_PREFIX = 'talk2tm_dating_blocks_v1_';
 const DATING_MATCHES_CACHE_PREFIX = 'talk2tm_dating_matches_v1_';
 const DATING_PASSED_PROFILES_CACHE_PREFIX = 'talk2tm_dating_passed_v1_';
+const DATING_ARCHIVED_MATCHES_CACHE_PREFIX = 'talk2tm_dating_archived_matches_v1_';
 const DATING_PARTNER_PHOTOS_CACHE_KEY = 'talk2tm_partner_photos_v1';
 const MAX_CACHED_PARTNER_PHOTOS = 60;
 const MAX_CACHED_PASSED_PROFILES = 25;
@@ -133,6 +150,7 @@ const VALID_SEEKING = new Set<DatingSeeking>(['women', 'men', 'all']);
 const VALID_INTENTS = new Set<DatingIntent>(['serious', 'meet_people', 'chat']);
 const VALID_INTEREST_TAGS = new Set<DatingInterestTag>(DATING_INTEREST_TAG_KEYS);
 const VALID_PROMPT_QUESTION_IDS = new Set<DatingPromptQuestionId>(DATING_PROMPT_QUESTION_IDS);
+const VALID_MOOD_TAGS = new Set<DatingMoodTag>(DATING_MOOD_TAG_KEYS);
 
 const memoryStorageFallback = new Map<string, string>();
 const partnerPhotoMemoryCache = new Map<string, string>();
@@ -175,6 +193,9 @@ export function clearLocalDatingCachesForUser(
 ): void {
   const cleanUid = (uid || '').trim();
   clearDatingSessionMemory();
+  if (cleanUid) {
+    clearLocalCoarseGeohash(cleanUid);
+  }
   const storeRef = storage || (typeof localStorage !== 'undefined' ? localStorage : undefined);
   if (!storeRef) return;
 
@@ -186,7 +207,8 @@ export function clearLocalDatingCachesForUser(
       `${DATING_EVALUATIONS_CACHE_PREFIX}${cleanUid}`,
       `${DATING_BLOCKS_CACHE_PREFIX}${cleanUid}`,
       `${DATING_MATCHES_CACHE_PREFIX}${cleanUid}`,
-      `${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`
+      `${DATING_PASSED_PROFILES_CACHE_PREFIX}${cleanUid}`,
+      `${DATING_ARCHIVED_MATCHES_CACHE_PREFIX}${cleanUid}`
     );
   }
   for (const key of keys) {
@@ -465,6 +487,39 @@ export function normalizeDatingPrompts(raw: unknown): DatingProfilePrompt[] {
   return out;
 }
 
+export function normalizeDatingMoodTag(raw: unknown): DatingMoodTag | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase() as DatingMoodTag;
+  return VALID_MOOD_TAGS.has(key) ? key : null;
+}
+
+export interface ActiveDatingMood {
+  tag: DatingMoodTag;
+  expiresAt: string;
+  remainingMs: number;
+}
+
+/**
+ * Avalia no cliente se o mood efémero (24h) do perfil ainda está válido e não expirou.
+ */
+export function getActiveDatingMood(
+  profile: Pick<DatingProfile, 'moodTag' | 'moodExpiresAt'> | null | undefined,
+  nowMs: number = Date.now()
+): ActiveDatingMood | null {
+  if (!profile) return null;
+  const tag = normalizeDatingMoodTag(profile.moodTag);
+  if (!tag) return null;
+  const expiresAt = typeof profile.moodExpiresAt === 'string' ? profile.moodExpiresAt.trim() : '';
+  if (!expiresAt || expiresAt.length > 64) return null;
+  const expiresMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) return null;
+  return {
+    tag,
+    expiresAt,
+    remainingMs: expiresMs - nowMs,
+  };
+}
+
 export interface ValidatedDatingProfilePayload {
   displayName: string;
   age: number;
@@ -477,6 +532,8 @@ export interface ValidatedDatingProfilePayload {
   intent: DatingIntent;
   interests?: DatingInterestTag[];
   prompts?: DatingProfilePrompt[];
+  moodTag?: DatingMoodTag | null;
+  moodExpiresAt?: string | null;
   adultConfirmed: true;
   discoverable: boolean;
   paused: boolean;
@@ -582,6 +639,30 @@ export function validateDatingProfileInput(input: DatingProfileInput): {
     normalizedPrompts = cleanPrompts;
   }
 
+  let normalizedMoodTag: DatingMoodTag | null | undefined;
+  let normalizedMoodExpiresAt: string | null | undefined;
+  if (input.moodTag !== undefined) {
+    if (input.moodTag === null) {
+      normalizedMoodTag = null;
+      normalizedMoodExpiresAt = null;
+    } else {
+      const cleanMood = normalizeDatingMoodTag(input.moodTag);
+      if (!cleanMood) {
+        return { valid: false, error: t('dating.errMoodInvalid') };
+      }
+      if (input.moodExpiresAt !== undefined && input.moodExpiresAt !== null) {
+        const rawExpiry = typeof input.moodExpiresAt === 'string' ? input.moodExpiresAt.trim() : '';
+        if (!rawExpiry || rawExpiry.length > 64 || !Number.isFinite(Date.parse(rawExpiry))) {
+          return { valid: false, error: t('dating.errMoodInvalid') };
+        }
+        normalizedMoodExpiresAt = rawExpiry;
+      } else {
+        normalizedMoodExpiresAt = new Date(Date.now() + DATING_MOOD_TTL_MS).toISOString();
+      }
+      normalizedMoodTag = cleanMood;
+    }
+  }
+
   const normalized: ValidatedDatingProfilePayload = {
     displayName,
     age: parsedAge,
@@ -601,6 +682,10 @@ export function validateDatingProfileInput(input: DatingProfileInput): {
   }
   if (normalizedPrompts !== undefined) {
     normalized.prompts = normalizedPrompts;
+  }
+  if (normalizedMoodTag !== undefined) {
+    normalized.moodTag = normalizedMoodTag;
+    normalized.moodExpiresAt = normalizedMoodExpiresAt ?? null;
   }
 
   return {
@@ -874,9 +959,10 @@ export function scoreDiscoveryCandidate(
   const ageDiff = Math.abs((candidate.age || targetAge) - targetAge);
   score += Math.max(0, 100 - ageDiff * 2);
 
-  if (sanitizeVisibleDatingBio(candidate.bio).length >= 20) {
-    score += 30;
-  }
+  const completeness = computeDatingProfileCompleteness(candidate);
+  // Tie-breaker leve de completude (0..50 pts): desempata perfis equivalentes
+  // sem sobrepor foto (10_000), cidade (400/500), país (180/250), intenção (150), preferência (120) ou proximidade etária.
+  score += Math.round(completeness.score * 0.5);
 
   return score;
 }
@@ -1412,6 +1498,107 @@ export function computeDatingRecentActivity(
   return { kind: 'older', isRecent: false, daysAgo };
 }
 
+export type DatingProfileQualityKey = 'photo' | 'bio' | 'interests' | 'prompts' | 'micro_intro';
+
+export interface DatingProfileQualityItem {
+  key: DatingProfileQualityKey;
+  done: boolean;
+  points: number;
+  maxPoints: number;
+}
+
+export interface DatingProfileCompleteness {
+  score: number;
+  items: DatingProfileQualityItem[];
+  missingKeys: DatingProfileQualityKey[];
+}
+
+export const DATING_PROFILE_QUALITY_BIO_MIN_LENGTH = 20;
+export const DATING_PROFILE_QUALITY_INTERESTS_TARGET = 3;
+
+const DATING_PROFILE_QUALITY_WEIGHTS: Readonly<Record<DatingProfileQualityKey, number>> = {
+  photo: 35,
+  bio: 20,
+  interests: 15,
+  prompts: 15,
+  micro_intro: 15,
+};
+
+/**
+ * Calcula de forma determinística a completude do perfil (0–100%).
+ * Totalmente client-side: avalia foto aprovada, bio real (não-placeholder),
+ * interesses estruturados, prompts respondidos e micro-intro de 10s.
+ */
+export function computeDatingProfileCompleteness(
+  profile: Partial<DatingProfile> | null | undefined,
+  options?: { hasMicroIntro?: boolean }
+): DatingProfileCompleteness {
+  const photoDone = shouldDisplayCandidatePhoto(profile);
+  const photoPoints = photoDone ? DATING_PROFILE_QUALITY_WEIGHTS.photo : 0;
+
+  const visibleBioLen = sanitizeVisibleDatingBio(profile?.bio).length;
+  const bioDone = visibleBioLen >= DATING_PROFILE_QUALITY_BIO_MIN_LENGTH;
+  const bioPoints = bioDone
+    ? DATING_PROFILE_QUALITY_WEIGHTS.bio
+    : visibleBioLen > 0
+      ? Math.round(DATING_PROFILE_QUALITY_WEIGHTS.bio / 2)
+      : 0;
+
+  const interestCount = normalizeDatingInterests(profile?.interests).length;
+  const interestsDone = interestCount >= DATING_PROFILE_QUALITY_INTERESTS_TARGET;
+  const interestsPoints = interestsDone
+    ? DATING_PROFILE_QUALITY_WEIGHTS.interests
+    : interestCount > 0
+      ? Math.ceil(DATING_PROFILE_QUALITY_WEIGHTS.interests / 2)
+      : 0;
+
+  const promptCount = normalizeDatingPrompts(profile?.prompts).length;
+  const promptsDone = promptCount >= 1;
+  const promptsPoints = promptsDone ? DATING_PROFILE_QUALITY_WEIGHTS.prompts : 0;
+
+  const microIntroDone = options?.hasMicroIntro === true;
+  const microIntroPoints = microIntroDone ? DATING_PROFILE_QUALITY_WEIGHTS.micro_intro : 0;
+
+  const items: DatingProfileQualityItem[] = [
+    {
+      key: 'photo',
+      done: photoDone,
+      points: photoPoints,
+      maxPoints: DATING_PROFILE_QUALITY_WEIGHTS.photo,
+    },
+    {
+      key: 'bio',
+      done: bioDone,
+      points: bioPoints,
+      maxPoints: DATING_PROFILE_QUALITY_WEIGHTS.bio,
+    },
+    {
+      key: 'interests',
+      done: interestsDone,
+      points: interestsPoints,
+      maxPoints: DATING_PROFILE_QUALITY_WEIGHTS.interests,
+    },
+    {
+      key: 'prompts',
+      done: promptsDone,
+      points: promptsPoints,
+      maxPoints: DATING_PROFILE_QUALITY_WEIGHTS.prompts,
+    },
+    {
+      key: 'micro_intro',
+      done: microIntroDone,
+      points: microIntroPoints,
+      maxPoints: DATING_PROFILE_QUALITY_WEIGHTS.micro_intro,
+    },
+  ];
+
+  const totalPoints = items.reduce((acc, item) => acc + item.points, 0);
+  const score = Math.max(0, Math.min(100, Math.round(totalPoints)));
+  const missingKeys = items.filter((item) => !item.done).map((item) => item.key);
+
+  return { score, items, missingKeys };
+}
+
 const BIO_INTEREST_STOPWORDS = new Set([
   'para', 'como', 'mais', 'muito', 'muita', 'sobre', 'aqui', 'tudo', 'nada', 'quero', 'gosto',
   'procuro', 'pessoas', 'pessoa', 'conhecer', 'conversar', 'disponivel', 'aberto', 'aberta',
@@ -1767,6 +1954,9 @@ function buildUpdatedDatingProfileFields(
     intent: norm.intent,
     ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
     ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
+    ...(norm.moodTag !== undefined
+      ? { moodTag: norm.moodTag, moodExpiresAt: norm.moodExpiresAt ?? null }
+      : {}),
     adultConfirmed: true,
     termsAcceptedAt: base.termsAcceptedAt || nowIso,
     termsVersion: base.termsVersion || DATING_TERMS_VERSION,
@@ -1788,6 +1978,9 @@ function buildUpdatedDatingProfileFields(
     intent: merged.intent,
     ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
     ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
+    ...(norm.moodTag !== undefined
+      ? { moodTag: norm.moodTag, moodExpiresAt: norm.moodExpiresAt ?? null }
+      : {}),
     adultConfirmed: true,
     termsAcceptedAt: merged.termsAcceptedAt,
     termsVersion: merged.termsVersion,
@@ -1852,6 +2045,9 @@ export async function upsertOwnDatingProfileWithSyncMeta(
         intent: norm.intent,
         ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
         ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
+        ...(norm.moodTag !== undefined
+          ? { moodTag: norm.moodTag, moodExpiresAt: norm.moodExpiresAt ?? null }
+          : {}),
         adultConfirmed: true,
         termsAcceptedAt: nowIso,
         termsVersion: DATING_TERMS_VERSION,
@@ -1884,6 +2080,9 @@ export async function upsertOwnDatingProfileWithSyncMeta(
         offline,
       });
       const finalProfile = loadSavedDatingProfile(uid) || profile;
+      if (!syncRes.pendingOfflineSync && !customDeps) {
+        void syncDatingDiscoveryIndex({ uid });
+      }
       return { profile: finalProfile, pendingOfflineSync: syncRes.pendingOfflineSync };
     }
 
@@ -1895,6 +2094,9 @@ export async function upsertOwnDatingProfileWithSyncMeta(
       writeTimeoutMs: options.writeTimeoutMs,
       offline,
     });
+    if (!syncRes.pendingOfflineSync && !customDeps) {
+      void syncDatingDiscoveryIndex({ uid });
+    }
     return { profile: merged, pendingOfflineSync: syncRes.pendingOfflineSync };
   });
 }
@@ -2198,6 +2400,14 @@ export interface DiscoverDatingScopePageParams {
 
 export interface DiscoverDatingDeps {
   fetchScopePage?: (params: DiscoverDatingScopePageParams) => Promise<DatingProfile[]>;
+  rankGeoCandidates?: (params: {
+    viewerUid: string;
+    filters: DatingDiscoveryFilters;
+    excludedUids: string[];
+    allowWidening: boolean;
+    limit: number;
+  }) => Promise<RankedGeoCandidateItem[] | null>;
+  fetchByUids?: (uids: string[]) => Promise<DatingProfile[]>;
   skipEvaluationSync?: boolean;
 }
 
@@ -2338,6 +2548,89 @@ export async function discoverDatingProfiles(params: {
     dayKey: refreshedQuota.dayKey,
   };
   const recycleOpts = { allowRecycleEvaluated: true };
+
+  // 0. Ranking server-side em Postgres/Supabase (FEAT-DAT-GEO-01) — evita scan de 75 docs no Firestore.
+  // Cai automaticamente para o scan paginado Firestore se offline, não configurado ou sem resultados.
+  const shouldTryGeoServer =
+    Boolean(deps?.rankGeoCandidates) ||
+    (!deps?.fetchScopePage && !params.cursorUpdatedAt && (typeof navigator === 'undefined' || navigator.onLine !== false));
+  if (shouldTryGeoServer) {
+    const excludedUids = Array.from(
+      new Set<string>([
+        viewerUid,
+        ...blockedUids,
+        ...matchedPartnerUids,
+        ...Object.keys(refreshedQuota.evaluationsByUid || {}),
+      ])
+    ).slice(0, 500);
+    const rankFn =
+      deps?.rankGeoCandidates ??
+      ((geoParams) => discoverRankedUidsViaSupabase(geoParams));
+    const geoRanked = await rankFn({
+      viewerUid,
+      filters,
+      excludedUids,
+      allowWidening: params.allowExplicitWidening === true,
+      limit: Math.min(25, Math.max(refreshedQuota.remainingToday * 3, 10)),
+    }).catch(() => null);
+
+    if (geoRanked && geoRanked.length > 0) {
+      const bandByUid = new Map<string, DatingProfile['proximityBand']>();
+      const rankedUids: string[] = [];
+      for (const item of geoRanked) {
+        if (!item?.uid || blockedUids.has(item.uid) || matchedPartnerUids.has(item.uid)) continue;
+        bandByUid.set(item.uid, item.proximityBand);
+        rankedUids.push(item.uid);
+      }
+      if (rankedUids.length > 0) {
+        let fetchedDocs: DatingProfile[] = [];
+        if (deps?.fetchByUids) {
+          fetchedDocs = await deps.fetchByUids(rankedUids);
+        } else {
+          const db = getFirebaseDB();
+          if (db) {
+            const snaps = await Promise.all(
+              rankedUids.slice(0, 25).map((targetUid) =>
+                getDoc(doc(db, 'datingProfiles', targetUid)).catch(() => null)
+              )
+            );
+            fetchedDocs = snaps
+              .filter((s): s is NonNullable<typeof s> => Boolean(s && s.exists()))
+              .map((s) => s.data() as DatingProfile);
+          }
+        }
+        const docByUid = new Map<string, DatingProfile>();
+        for (const p of fetchedDocs) {
+          if (p?.uid && isDiscoveryCandidateCollectible(p, viewerScope, recycleOpts)) {
+            docByUid.set(p.uid, { ...p, proximityBand: bandByUid.get(p.uid) });
+          }
+        }
+        const hydrated = rankedUids
+          .map((u) => docByUid.get(u))
+          .filter((p): p is DatingProfile => Boolean(p))
+          .slice(0, refreshedQuota.remainingToday);
+
+        if (hydrated.length > 0) {
+          for (const item of hydrated) {
+            if (shouldDisplayCandidatePhoto(item)) {
+              cacheCandidatePhotoUrl(item.uid, item.photoUrl);
+            }
+            const existingEval = refreshedQuota.evaluationsByUid[item.uid];
+            if (existingEval && (existingEval.decision === 'pass' || existingEval.decision === 'seen')) {
+              savePassedCandidateSnapshot(viewerUid, item);
+            }
+          }
+          return {
+            candidates: hydrated,
+            usedToday: refreshedQuota.usedToday,
+            remainingToday: refreshedQuota.remainingToday,
+            dailyLimit: refreshedQuota.dailyLimit,
+            nextCursorUpdatedAt: hydrated[hydrated.length - 1]?.updatedAt,
+          };
+        }
+      }
+    }
+  }
 
   let lastCursor: string | undefined;
 
@@ -3040,3 +3333,80 @@ export function canCreateRemoteDatingProfileFromWizardState(params: {
   if (!candidate) return false;
   return validateDatingProfileInput(candidate).valid;
 }
+
+export const DATING_GHOST_WARNING_HOURS = 24;
+export const DATING_GHOST_STALE_HOURS = 72;
+
+export type DatingMatchStalenessLevel = 'active' | 'fresh' | 'waiting' | 'stale';
+
+export interface DatingMatchStalenessInfo {
+  level: DatingMatchStalenessLevel;
+  hoursElapsed: number;
+}
+
+/**
+ * Avalia no cliente há quanto tempo um match permanece sem conversa iniciada
+ * (`chatStarted !== true`), reutilizando `createdAt`/`updatedAt` já existentes.
+ */
+export function computeDatingMatchStaleness(
+  match: Pick<DatingMatch, 'chatStarted' | 'createdAt' | 'updatedAt'>,
+  nowMs: number = Date.now()
+): DatingMatchStalenessInfo {
+  if (match.chatStarted === true) {
+    return { level: 'active', hoursElapsed: 0 };
+  }
+  const refMs = Date.parse(match.createdAt || match.updatedAt || '');
+  if (!Number.isFinite(refMs)) {
+    return { level: 'fresh', hoursElapsed: 0 };
+  }
+  const hoursElapsed = Math.max(0, (nowMs - refMs) / 3_600_000);
+  if (hoursElapsed >= DATING_GHOST_STALE_HOURS) {
+    return { level: 'stale', hoursElapsed };
+  }
+  if (hoursElapsed >= DATING_GHOST_WARNING_HOURS) {
+    return { level: 'waiting', hoursElapsed };
+  }
+  return { level: 'fresh', hoursElapsed };
+}
+
+export function loadArchivedMatchIds(uid: string): Set<string> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return new Set();
+  const raw = readStorageItem(`${DATING_ARCHIVED_MATCHES_CACHE_PREFIX}${cleanUid}`);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function archiveMatchLocally(uid: string, matchId: string): Set<string> {
+  const cleanUid = (uid || '').trim();
+  const cleanMatchId = (matchId || '').trim();
+  const set = loadArchivedMatchIds(cleanUid);
+  if (!cleanUid || !cleanMatchId) return set;
+  set.add(cleanMatchId);
+  writeStorageItem(
+    `${DATING_ARCHIVED_MATCHES_CACHE_PREFIX}${cleanUid}`,
+    JSON.stringify(Array.from(set))
+  );
+  return set;
+}
+
+export function unarchiveMatchLocally(uid: string, matchId: string): Set<string> {
+  const cleanUid = (uid || '').trim();
+  const cleanMatchId = (matchId || '').trim();
+  const set = loadArchivedMatchIds(cleanUid);
+  if (!cleanUid || !cleanMatchId) return set;
+  if (set.delete(cleanMatchId)) {
+    writeStorageItem(
+      `${DATING_ARCHIVED_MATCHES_CACHE_PREFIX}${cleanUid}`,
+      JSON.stringify(Array.from(set))
+    );
+  }
+  return set;
+}
+

@@ -734,4 +734,73 @@ export class MediaExchangeCoordinator {
       // Fallback imediato sem bloquear o perfil
     }
   }
+
+  /**
+   * Carrega a micro-mídia local (10s máx.) pronta para envio P2P-first com fallback Relay
+   * protegido pela trava mensal de egress (4.25 GB).
+   */
+  async loadOwnProfileMicroMediaAsset(
+    uid: string
+  ): Promise<{ manifest: VaultManifestRecord; asset: ProcessedMediaAsset } | null> {
+    if (!uid) return null;
+    const manifest = await this.getOwnProfileMicroMedia(uid);
+    if (!manifest || (manifest.kind !== 'audio' && manifest.kind !== 'video')) {
+      return null;
+    }
+    try {
+      const opened = await this.openVaultMedia(manifest.transferId, { markConsumedIfViewOnce: false });
+      const check = validateProfileMicroMediaAsset({
+        kind: manifest.kind,
+        byteSize: opened.blob.size,
+        durationMs: manifest.durationMs,
+      });
+      if (!check.valid) return null;
+      return {
+        manifest: opened.manifest,
+        asset: {
+          blob: opened.blob,
+          kind: manifest.kind,
+          mimeType: manifest.mimeType || (manifest.kind === 'audio' ? 'audio/webm' : 'video/mp4'),
+          byteSize: opened.blob.size,
+          captureSource: manifest.captureSource || (manifest.kind === 'audio' ? 'microphone' : 'live_camera'),
+          width: manifest.width,
+          height: manifest.height,
+          durationMs: manifest.durationMs,
+          previewBlurDataUrl: manifest.previewBlurDataUrl,
+          recommendedChunkSize: 65536,
+          relayEligible: true,
+          p2pEligible: true,
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Responde a um pedido de áudio 10s reutilizando a Voice Intro local (P2P-first -> Relay sob guarda 4.25 GB).
+   * Retorna false se não existir Voice Intro de áudio válida guardada no cofre local.
+   */
+  async respondToVoiceRequestWithOwnIntro(params: {
+    myUid: string;
+    requestDoc: MediaSignalingDocument;
+    viewOnce?: boolean;
+    signal?: AbortSignal;
+    onProgress?: (ev: TransferProgressEvent) => void;
+  }): Promise<boolean> {
+    if (params.requestDoc.kind !== 'audio') return false;
+    const loaded = await this.loadOwnProfileMicroMediaAsset(params.myUid);
+    if (!loaded || loaded.asset.kind !== 'audio') {
+      return false;
+    }
+    await this.respondToPreMatchRequest({
+      myUid: params.myUid,
+      requestDoc: params.requestDoc,
+      asset: loaded.asset,
+      viewOnce: params.viewOnce ?? Boolean(params.requestDoc.viewOnce),
+      signal: params.signal,
+      onProgress: params.onProgress,
+    });
+    return true;
+  }
 }

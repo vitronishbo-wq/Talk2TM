@@ -36,6 +36,19 @@ import {
   suspendReportedAccountAndResolve,
   type AdminUsersPageResult,
 } from '../firebase/admin';
+import {
+  AdminLivenessFilter,
+  AdminLivenessQueueItem,
+  fetchAdminLivenessQueue,
+  reviewAdminLivenessVerification,
+} from '../liveness';
+
+const LIVENESS_POSE_LABELS: Record<AdminLivenessQueueItem['pose'], string> = {
+  turn_left: 'Virar à esquerda',
+  turn_right: 'Virar à direita',
+  smile: 'Sorriso',
+  thumbs_up: 'Polegar para cima',
+};
 
 export function formatAdminActivationDate(iso: string): string {
   if (!iso) return '—';
@@ -81,6 +94,9 @@ export function mountAdminOverlay(
   let photoRows: AdminPhotoQueueItem[] = [];
   let photoLastCursor: QueryDocumentSnapshot<DocumentData> | null = null;
   let photoHasMore = false;
+
+  let activeLivenessFilter: AdminLivenessFilter = 'pending_review';
+  let livenessRows: AdminLivenessQueueItem[] = [];
 
   let metricsSnapshot: AdminGrowthMetricsSnapshot | null = null;
 
@@ -218,6 +234,11 @@ export function mountAdminOverlay(
   tabPhotosBtn.className = 'ttm-btn-mini';
   tabPhotosBtn.textContent = 'Fotos';
 
+  const tabLivenessBtn = document.createElement('button');
+  tabLivenessBtn.type = 'button';
+  tabLivenessBtn.className = 'ttm-btn-mini';
+  tabLivenessBtn.textContent = 'Liveness';
+
   const tabMetricsBtn = document.createElement('button');
   tabMetricsBtn.type = 'button';
   tabMetricsBtn.className = 'ttm-btn-mini';
@@ -226,6 +247,7 @@ export function mountAdminOverlay(
   tabsEl.appendChild(tabUsersBtn);
   tabsEl.appendChild(tabReportsBtn);
   tabsEl.appendChild(tabPhotosBtn);
+  tabsEl.appendChild(tabLivenessBtn);
   tabsEl.appendChild(tabMetricsBtn);
 
   // Barra de filtro e busca pontual O(1) — Utilizadores
@@ -362,6 +384,41 @@ export function mountAdminOverlay(
   });
   photoControlsEl.appendChild(photoFilterBar);
 
+  // Barra de filtro — Verificação por Selfie / Liveness (burn-after-review)
+  const livenessControlsEl = document.createElement('div');
+  livenessControlsEl.className = 'ttm-admin-controls';
+  livenessControlsEl.style.display = 'none';
+
+  const livenessFilterBar = document.createElement('div');
+  livenessFilterBar.className = 'ttm-admin-filters';
+
+  const livenessFilterButtons: Record<AdminLivenessFilter, HTMLButtonElement> = {
+    pending_review: document.createElement('button'),
+    approved: document.createElement('button'),
+    rejected: document.createElement('button'),
+  };
+
+  (
+    [
+      ['pending_review', 'pendentes'],
+      ['approved', 'aprovadas'],
+      ['rejected', 'rejeitadas'],
+    ] as [AdminLivenessFilter, string][]
+  ).forEach(([key, label]) => {
+    const btn = livenessFilterButtons[key];
+    btn.type = 'button';
+    btn.className = 'ttm-btn-mini';
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      if (isLoading) return;
+      activeLivenessFilter = key;
+      updateFilterButtons();
+      void loadLivenessQueue();
+    });
+    livenessFilterBar.appendChild(btn);
+  });
+  livenessControlsEl.appendChild(livenessFilterBar);
+
   const feedbackEl = document.createElement('div');
   feedbackEl.className = 'ttm-admin-feedback';
 
@@ -380,6 +437,7 @@ export function mountAdminOverlay(
   panelEl.appendChild(controlsEl);
   panelEl.appendChild(reportControlsEl);
   panelEl.appendChild(photoControlsEl);
+  panelEl.appendChild(livenessControlsEl);
   panelEl.appendChild(feedbackEl);
   panelEl.appendChild(listEl);
   panelEl.appendChild(loadMoreBtn);
@@ -425,6 +483,18 @@ export function mountAdminOverlay(
     }
   });
 
+  tabLivenessBtn.addEventListener('click', () => {
+    if (activeTab === 'liveness' || isLoading) return;
+    activeTab = 'liveness';
+    pendingSuspendReportId = null;
+    updateFilterButtons();
+    if (livenessRows.length === 0) {
+      void loadLivenessQueue();
+    } else {
+      renderCurrentTab();
+    }
+  });
+
   tabMetricsBtn.addEventListener('click', () => {
     if (activeTab === 'metrics' || isLoading) return;
     activeTab = 'metrics';
@@ -441,10 +511,12 @@ export function mountAdminOverlay(
     tabUsersBtn.classList.toggle('ttm-btn-mini-primary', activeTab === 'users');
     tabReportsBtn.classList.toggle('ttm-btn-mini-primary', activeTab === 'reports');
     tabPhotosBtn.classList.toggle('ttm-btn-mini-primary', activeTab === 'photos');
+    tabLivenessBtn.classList.toggle('ttm-btn-mini-primary', activeTab === 'liveness');
     tabMetricsBtn.classList.toggle('ttm-btn-mini-primary', activeTab === 'metrics');
     controlsEl.style.display = activeTab === 'users' ? 'flex' : 'none';
     reportControlsEl.style.display = activeTab === 'reports' ? 'flex' : 'none';
     photoControlsEl.style.display = activeTab === 'photos' ? 'flex' : 'none';
+    livenessControlsEl.style.display = activeTab === 'liveness' ? 'flex' : 'none';
 
     (['all', 'active', 'inactive'] as AdminStatusFilter[]).forEach((key) => {
       if (key === activeFilter && !isSearchMode) {
@@ -459,6 +531,9 @@ export function mountAdminOverlay(
     (['pending', 'reported', 'rejected', 'approved'] as AdminPhotoFilter[]).forEach((key) => {
       photoFilterButtons[key].classList.toggle('ttm-btn-mini-primary', key === activePhotoFilter);
     });
+    (['pending_review', 'approved', 'rejected'] as AdminLivenessFilter[]).forEach((key) => {
+      livenessFilterButtons[key].classList.toggle('ttm-btn-mini-primary', key === activeLivenessFilter);
+    });
     clearSearchBtn.style.display = isSearchMode ? 'inline-block' : 'none';
   }
 
@@ -467,6 +542,11 @@ export function mountAdminOverlay(
       summaryEl.textContent = metricsSnapshot
         ? `WAU: ${metricsSnapshot.weeklyActiveUsers} · atv: ${metricsSnapshot.totalActiveUsers}`
         : 'indicadores de crescimento';
+      return;
+    }
+    if (activeTab === 'liveness') {
+      const pendingCount = livenessRows.filter((i) => i.status === 'pending_review').length;
+      summaryEl.textContent = `liveness: ${livenessRows.length} (${pendingCount} pend.)`;
       return;
     }
     if (activeTab === 'photos') {
@@ -528,6 +608,8 @@ export function mountAdminOverlay(
   function renderCurrentTab(): void {
     if (activeTab === 'metrics') {
       renderMetricsView();
+    } else if (activeTab === 'liveness') {
+      renderLivenessRows();
     } else if (activeTab === 'photos') {
       renderPhotoRows();
     } else if (activeTab === 'reports') {
@@ -1243,6 +1325,185 @@ export function mountAdminOverlay(
     }
   }
 
+  function renderLivenessRows(): void {
+    listEl.innerHTML = '';
+    updateSummary();
+    loadMoreBtn.style.display = 'none';
+
+    if (livenessRows.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ttm-admin-empty';
+      empty.textContent = isLoading
+        ? 'A carregar fila de liveness...'
+        : 'Nenhuma verificação encontrada neste filtro.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    livenessRows.forEach((item) => {
+      const cell = document.createElement('div');
+      cell.className = `ttm-admin-cell ttm-admin-photo-cell ttm-admin-liveness-cell is-${item.status}`;
+
+      const rowBody = document.createElement('div');
+      rowBody.className = 'ttm-admin-photo-row';
+
+      const safeSignedUrl =
+        item.signedUrl &&
+        (item.signedUrl.startsWith('https://') ||
+          item.signedUrl.startsWith('http://localhost') ||
+          item.signedUrl.startsWith('http://127.0.0.1'))
+          ? item.signedUrl
+          : null;
+      if (safeSignedUrl && item.status === 'pending_review') {
+        const thumb = document.createElement('img');
+        thumb.className = 'ttm-admin-photo-thumb';
+        thumb.src = safeSignedUrl;
+        thumb.alt = `Selfie ${LIVENESS_POSE_LABELS[item.pose] || item.pose}`;
+        thumb.loading = 'lazy';
+        thumb.referrerPolicy = 'no-referrer';
+        rowBody.appendChild(thumb);
+      } else {
+        const placeholder = document.createElement('div');
+        placeholder.className = 'ttm-admin-photo-empty';
+        placeholder.textContent = item.status === 'pending_review' ? 'Sem imagem' : 'Apagada';
+        rowBody.appendChild(placeholder);
+      }
+
+      const info = document.createElement('div');
+      info.className = 'ttm-admin-photo-info';
+
+      const line1 = document.createElement('div');
+      line1.className = 'ttm-admin-cell-head';
+
+      const nameEl = document.createElement('strong');
+      nameEl.className = 'ttm-admin-cell-name';
+      nameEl.textContent = `Pose: ${LIVENESS_POSE_LABELS[item.pose] || item.pose}`;
+
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `ttm-admin-report-badge is-${
+        item.status === 'approved' ? 'resolved' : item.status === 'rejected' ? 'dismissed' : 'pending'
+      }`;
+      statusBadge.textContent =
+        item.status === 'approved'
+          ? 'Aprovada'
+          : item.status === 'rejected'
+          ? 'Rejeitada'
+          : 'Pendente';
+
+      line1.appendChild(nameEl);
+      line1.appendChild(statusBadge);
+
+      const line2 = document.createElement('div');
+      line2.className = 'ttm-admin-cell-meta';
+      const refIso = item.status === 'pending_review' ? item.submittedAt : item.decidedAt;
+      line2.textContent = `UID: ${item.uid.slice(0, 14)} · ${formatAdminActivationDate(refIso || '')}`;
+
+      info.appendChild(line1);
+      info.appendChild(line2);
+
+      if (item.reviewNote) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'ttm-admin-cell-meta';
+        noteEl.textContent = `Nota: ${item.reviewNote}`;
+        info.appendChild(noteEl);
+      }
+
+      if (item.status === 'pending_review') {
+        const actionsEl = document.createElement('div');
+        actionsEl.className = 'ttm-admin-report-actions';
+
+        const approveBtn = document.createElement('button');
+        approveBtn.type = 'button';
+        approveBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
+        approveBtn.textContent = '[aprovar]';
+        approveBtn.addEventListener('click', () => {
+          void handleReviewLiveness(item, 'approved', approveBtn);
+        });
+
+        const rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
+        rejectBtn.textContent = '[rejeitar]';
+        rejectBtn.addEventListener('click', () => {
+          void handleReviewLiveness(item, 'rejected', rejectBtn);
+        });
+
+        actionsEl.appendChild(approveBtn);
+        actionsEl.appendChild(rejectBtn);
+        info.appendChild(actionsEl);
+      }
+
+      rowBody.appendChild(info);
+      cell.appendChild(rowBody);
+      listEl.appendChild(cell);
+    });
+  }
+
+  async function handleReviewLiveness(
+    item: AdminLivenessQueueItem,
+    decision: 'approved' | 'rejected',
+    btn: HTMLButtonElement
+  ): Promise<void> {
+    btn.disabled = true;
+    setFeedback('');
+    try {
+      const adminUser = getAdminCurrentUser();
+      if (!adminUser) {
+        throw new Error('Sessão administrativa expirada.');
+      }
+      const idToken = await adminUser.getIdToken();
+      const note =
+        decision === 'rejected'
+          ? 'Selfie não correspondeu ao desafio pedido.'
+          : 'Verificação humana confirmada.';
+      await reviewAdminLivenessVerification({
+        verificationId: item.id,
+        decision,
+        note,
+        idToken,
+      });
+      livenessRows = livenessRows.filter((row) => row.id !== item.id);
+      renderLivenessRows();
+      setFeedback(
+        decision === 'approved'
+          ? 'Verificação aprovada e selfie removida do Storage.'
+          : 'Verificação rejeitada e selfie removida do Storage.'
+      );
+    } catch (err: any) {
+      btn.disabled = false;
+      setFeedback(err?.message || 'Erro ao rever verificação de liveness.', true);
+    }
+  }
+
+  async function loadLivenessQueue(): Promise<void> {
+    if (isLoading || isDestroyed) return;
+    isLoading = true;
+    livenessRows = [];
+    setFeedback('');
+    renderLivenessRows();
+
+    try {
+      const adminUser = getAdminCurrentUser();
+      if (!adminUser) {
+        throw new Error('Sessão administrativa expirada.');
+      }
+      const idToken = await adminUser.getIdToken();
+      const items = await fetchAdminLivenessQueue({
+        status: activeLivenessFilter,
+        idToken,
+      });
+      if (isDestroyed) return;
+      livenessRows = items;
+    } catch (err: any) {
+      if (!isDestroyed) {
+        setFeedback(err?.message || 'Erro ao carregar fila de liveness.', true);
+      }
+    } finally {
+      isLoading = false;
+      if (!isDestroyed && activeTab === 'liveness') renderLivenessRows();
+    }
+  }
+
   async function loadInitialPage(): Promise<void> {
     if (isLoading || isDestroyed) return;
     isLoading = true;
@@ -1426,6 +1687,10 @@ export function mountAdminOverlay(
     pendingSuspendReportId = null;
     if (activeTab === 'metrics') {
       void loadGrowthMetrics();
+      return;
+    }
+    if (activeTab === 'liveness') {
+      void loadLivenessQueue();
       return;
     }
     if (activeTab === 'photos') {

@@ -30,3 +30,7 @@ services:
         sync: false
       - key: VITE_ACTIVITY_CHECKIN_ENDPOINT
         sync: false
+      - key: VITE_DATING_DISCOVERY_ENDPOINT
+        sync: false
+      - key: VITE_LIVENESS_VERIFY_ENDPOINT
+        sync: false

@@ -1493,6 +1493,51 @@ async function runEmulatorRulesTests(): Promise<void> {
           updatedAt: new Date().toISOString(),
         })
       );
+
+      // FEAT-DAT-MOOD-01: moodTag (allowlist/null) + moodExpiresAt (string 1..64/null) apenas pelo dono
+      const moodExpiresAtIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          moodTag: 'coffee_today',
+          moodExpiresAt: moodExpiresAtIso,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          moodTag: 'unknown_mood',
+          moodExpiresAt: moodExpiresAtIso,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          moodTag: 'walk',
+          moodExpiresAt: null,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbB, 'datingProfiles', uidA), {
+          moodTag: 'walk',
+          moodExpiresAt: moodExpiresAtIso,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbAdmin, 'datingProfiles', uidA), {
+          moodTag: 'walk',
+          moodExpiresAt: moodExpiresAtIso,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          moodTag: null,
+          moodExpiresAt: null,
+          updatedAt: new Date().toISOString(),
+        })
+      );
     });
 
     // -----------------------------------------------------------------------

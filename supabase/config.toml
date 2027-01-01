@@ -10,3 +10,13 @@ verify_jwt = false
 # Desativamos apenas a validação HS256 do gateway Supabase porque esta Edge Function
 # valida criptograficamente os Firebase Auth ID Tokens (RS256) via JWKS oficial da Google.
 verify_jwt = false
+
+[functions.dating-discovery]
+# Desativamos apenas a validação HS256 do gateway Supabase porque esta Edge Function
+# valida criptograficamente os Firebase Auth ID Tokens (RS256) via JWKS oficial da Google.
+verify_jwt = false
+
+[functions.liveness-verify]
+# Desativamos apenas a validação HS256 do gateway Supabase porque esta Edge Function
+# valida criptograficamente os Firebase Auth ID Tokens (RS256) via JWKS oficial da Google.
+verify_jwt = false

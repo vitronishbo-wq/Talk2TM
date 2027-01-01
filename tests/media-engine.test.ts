@@ -1329,6 +1329,144 @@ export async function runMediaEnginePhase1Tests(): Promise<{ passed: number; tot
     coordBroken.stop();
   });
 
+  // 9. FEAT-MED-VOICE-01 — Voice Intro 10s (loadOwnProfileMicroMediaAsset + respondToVoiceRequestWithOwnIntro + guarda 4.25 GB)
+  await checkEngine('9. FEAT-MED-VOICE-01: envio rápido da Voice Intro 10s via P2P-first/Relay e trava de egress 4.25 GB', async () => {
+    clearMediaVaultMemoryForTests();
+
+    const signaling = new InMemorySignalingAdapter();
+    const relay = new MockRelayAdapter();
+    const keyStore = new Map<string, JsonWebKey>();
+    const keyDirectory: MediaKeyDirectoryAdapter = {
+      async publishPublicJwk(uid, jwk) {
+        keyStore.set(uid, jwk);
+      },
+      async fetchPublicJwk(uid) {
+        return keyStore.get(uid) ?? null;
+      },
+    };
+    const noopFeed: MediaTransferFeedAdapter = {
+      watchIncomingDeliveries: () => () => {},
+      watchIncomingRequests: () => () => {},
+    };
+    const offlinePeerFactory: PeerConnectionFactory = {
+      async createOfferSide() {
+        throw new Error('Peer offline fallback to relay');
+      },
+      async createAnswerSide() {
+        throw new Error('Unused');
+      },
+    };
+
+    const vaultAlice = new LocalMediaVault();
+    const vaultBob = new LocalMediaVault();
+    const coordAlice = new MediaExchangeCoordinator({
+      vault: vaultAlice,
+      signaling,
+      relay,
+      peerFactory: offlinePeerFactory,
+      keyDirectory,
+      feed: noopFeed,
+    });
+    const coordBob = new MediaExchangeCoordinator({
+      vault: vaultBob,
+      signaling,
+      relay,
+      peerFactory: offlinePeerFactory,
+      keyDirectory,
+      feed: noopFeed,
+    });
+
+    await coordAlice.start('uid_voice_alice');
+    await coordBob.start('uid_voice_bob');
+
+    // Pedido de áudio criado por Alice para Bob
+    const audioReq = await coordAlice.requestPreMatchMedia({
+      myUid: 'uid_voice_alice',
+      peerUid: 'uid_voice_bob',
+      kind: 'audio',
+      viewOnce: false,
+    });
+
+    // Sem Voice Intro guardada -> retorna false sem tocar no Relay
+    const missingAsset = await coordBob.loadOwnProfileMicroMediaAsset('uid_voice_bob');
+    assert(missingAsset === null, 'loadOwnProfileMicroMediaAsset deve devolver null quando não há intro salva');
+    const skippedMissing = await coordBob.respondToVoiceRequestWithOwnIntro({
+      myUid: 'uid_voice_bob',
+      requestDoc: audioReq,
+    });
+    assert(skippedMissing === false && relay.uploadedIndicesLog.length === 0, 'Sem áudio salvo deve devolver false sem enviar');
+
+    // Pedido que não seja audio deve devolver false mesmo com áudio salvo
+    const voiceAsset = await processMediaForExchange({
+      input: new Blob([new Uint8Array(24 * 1024).fill(3)], { type: 'audio/webm' }),
+      captureSource: 'microphone',
+      context: 'pre_match',
+      durationMs: 7_500,
+    });
+    await coordBob.saveOwnProfileMicroMedia('uid_voice_bob', voiceAsset);
+
+    const loaded = await coordBob.loadOwnProfileMicroMediaAsset('uid_voice_bob');
+    assert(
+      loaded !== null &&
+        loaded.asset.kind === 'audio' &&
+        loaded.asset.byteSize <= PROFILE_MICRO_MEDIA_MAX_BYTES.audio &&
+        loaded.asset.relayEligible === true &&
+        loaded.asset.p2pEligible === true &&
+        loaded.asset.recommendedChunkSize === 65536,
+      'loadOwnProfileMicroMediaAsset deve devolver asset de áudio 10s elegível para P2P e Relay'
+    );
+
+    const skippedPhotoReq = await coordBob.respondToVoiceRequestWithOwnIntro({
+      myUid: 'uid_voice_bob',
+      requestDoc: { ...audioReq, kind: 'photo' },
+    });
+    assert(skippedPhotoReq === false, 'respondToVoiceRequestWithOwnIntro deve ignorar pedidos não-áudio');
+
+    // Com egress abaixo da guarda (4.25 GB) -> envia via Relay cifrado quando P2P falha
+    const sentOk = await coordBob.respondToVoiceRequestWithOwnIntro({
+      myUid: 'uid_voice_bob',
+      requestDoc: audioReq,
+    });
+    assert(sentOk === true && relay.uploadedIndicesLog.length > 0, 'Voice Intro 10s deve ser enviada via Relay cifrado quando P2P falha');
+    const readyDoc = await signaling.getSignal(audioReq.transferId);
+    assert(readyDoc?.status === 'relay_ready', 'Sinal deve transitar para relay_ready após envio da Voice Intro');
+
+    // Com egress na trava mensal (4.25 GB) -> bloqueia com RELAY_EGRESS_GUARD_REACHED
+    const blockedRelay = new MockRelayAdapter();
+    blockedRelay.egressUsedBytes = Math.floor(4.25 * 1024 * 1024 * 1024);
+    const coordBobBlocked = new MediaExchangeCoordinator({
+      vault: vaultBob,
+      signaling,
+      relay: blockedRelay,
+      peerFactory: offlinePeerFactory,
+      keyDirectory,
+      feed: noopFeed,
+    });
+    const audioReq2 = await coordAlice.requestPreMatchMedia({
+      myUid: 'uid_voice_alice',
+      peerUid: 'uid_voice_bob',
+      kind: 'audio',
+      viewOnce: false,
+    });
+    let egressErr: MediaEngineError | null = null;
+    try {
+      await coordBobBlocked.respondToVoiceRequestWithOwnIntro({
+        myUid: 'uid_voice_bob',
+        requestDoc: audioReq2,
+      });
+    } catch (err) {
+      egressErr = err as MediaEngineError;
+    }
+    assert(
+      egressErr?.code === 'RELAY_EGRESS_GUARD_REACHED' && blockedRelay.uploadedIndicesLog.length === 0,
+      'Trava mensal de egress (4.25 GB) deve bloquear fallback Relay da Voice Intro sem subir chunks'
+    );
+
+    coordAlice.stop();
+    coordBob.stop();
+    coordBobBlocked.stop();
+  });
+
   console.log(`\x1b[32m✔ Talk2TM Media Engine Phase 1 & 2: ${passed}/${total} cenários aprovados.\x1b[0m`);
   return { passed, total };
 }

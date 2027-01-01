@@ -439,6 +439,17 @@
             "required": ["questionId", "answer"]
           }
         },
+        "moodTag": {
+          "type": ["string", "null"],
+          "enum": ["coffee_today", "chat_only", "walk", "open_to_meet", null],
+          "description": "Estado efémero de disponibilidade (24h) avaliado no cliente."
+        },
+        "moodExpiresAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Data/hora ISO de expiração do mood dinâmico."
+        },
         "adultConfirmed": { "type": "boolean" },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
         "termsVersion": { "type": "string", "minLength": 1, "maxLength": 20 },

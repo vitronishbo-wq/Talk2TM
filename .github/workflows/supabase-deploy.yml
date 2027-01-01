@@ -28,6 +28,8 @@ on:
           - all
           - activity-checkin
           - dating-photo
+          - dating-discovery
+          - liveness-verify
 
 permissions:
   contents: read
@@ -68,11 +70,15 @@ jobs:
       - name: Run Unit & Crypto Tests
         run: npm test
 
-      - name: Bundle Check (esbuild — activity-checkin & dating-photo)
+      - name: Bundle Check (esbuild — activity-checkin, dating-photo, dating-discovery & liveness-verify)
         run: |
           npx esbuild supabase/functions/activity-checkin/index.ts \
             --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
           npx esbuild supabase/functions/dating-photo/index.ts \
+            --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
+          npx esbuild supabase/functions/dating-discovery/index.ts \
+            --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
+          npx esbuild supabase/functions/liveness-verify/index.ts \
             --format=esm --target=es2022 --bundle --external:'npm:*' --outfile=/dev/null
 
   deploy_supabase:
@@ -154,13 +160,23 @@ jobs:
 
           DEPLOY_TARGET="${TARGET_FUNCTION:-all}"
           if [ "$EVENT_NAME" = "push" ] || [ "$DISPATCH_ACTION" = "deploy_all" ] || [ "$DEPLOY_TARGET" = "all" ]; then
-            echo "Deploying ALL Edge Functions (activity-checkin & dating-photo) to project $PROJECT_REF..."
+            echo "Deploying ALL Edge Functions (activity-checkin, dating-photo, dating-discovery & liveness-verify) to project $PROJECT_REF..."
             supabase functions deploy activity-checkin \
               --project-ref "$PROJECT_REF" \
               --no-verify-jwt \
               --use-api \
               --yes
             supabase functions deploy dating-photo \
+              --project-ref "$PROJECT_REF" \
+              --no-verify-jwt \
+              --use-api \
+              --yes
+            supabase functions deploy dating-discovery \
+              --project-ref "$PROJECT_REF" \
+              --no-verify-jwt \
+              --use-api \
+              --yes
+            supabase functions deploy liveness-verify \
               --project-ref "$PROJECT_REF" \
               --no-verify-jwt \
               --use-api \
@@ -179,8 +195,22 @@ jobs:
               --no-verify-jwt \
               --use-api \
               --yes
+          elif [ "$DEPLOY_TARGET" = "dating-discovery" ]; then
+            echo "Deploying Edge Function dating-discovery to project $PROJECT_REF..."
+            supabase functions deploy dating-discovery \
+              --project-ref "$PROJECT_REF" \
+              --no-verify-jwt \
+              --use-api \
+              --yes
+          elif [ "$DEPLOY_TARGET" = "liveness-verify" ]; then
+            echo "Deploying Edge Function liveness-verify to project $PROJECT_REF..."
+            supabase functions deploy liveness-verify \
+              --project-ref "$PROJECT_REF" \
+              --no-verify-jwt \
+              --use-api \
+              --yes
           else
-            echo "::error::Função alvo inválida: '${DEPLOY_TARGET}'. Use 'all', 'activity-checkin' ou 'dating-photo'."
+            echo "::error::Função alvo inválida: '${DEPLOY_TARGET}'. Use 'all', 'activity-checkin', 'dating-photo', 'dating-discovery' ou 'liveness-verify'."
             exit 1
           fi
 

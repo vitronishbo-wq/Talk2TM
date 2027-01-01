@@ -72,12 +72,14 @@ const SIGNUP_GUARD_KEY = 'talk2tm_signup_guard_v1';
 // Estruturas em memória para proteção imediata no cliente (inclusive durante execução de testes unitários)
 const messageTimestampsByUid = new Map<string, number[]>();
 const lastMessageByUid = new Map<string, { text: string; ts: number }>();
+const recentFingerprintsByUid = new Map<string, Array<{ fingerprint: string; channelId: string; ts: number }>>();
 const safetyMemoryStorageFallback = new Map<string, string>();
 let signupAttemptsMemory: number[] = [];
 
 export function clearSafetyMemoryForTests(): void {
   messageTimestampsByUid.clear();
   lastMessageByUid.clear();
+  recentFingerprintsByUid.clear();
   safetyMemoryStorageFallback.clear();
   signupAttemptsMemory = [];
   try {
@@ -608,6 +610,128 @@ export function checkAndRecordMessageBurst(
   recent.push(nowMs);
   messageTimestampsByUid.set(cleanUid, recent);
   lastMessageByUid.set(cleanUid, { text: normalizedText, ts: nowMs });
+}
+
+export type PreSendNudgeReason = 'mass_copy_paste' | 'suspicious_link' | 'harassment_pattern';
+
+export interface PreSendNudgeEvaluation {
+  flagged: boolean;
+  reasons: PreSendNudgeReason[];
+  fingerprint: string;
+}
+
+const PRE_SEND_NUDGE_CONFIG = {
+  MASS_COPY_MIN_LENGTH: 24,
+  MASS_COPY_DISTINCT_CHANNELS: 2,
+  MASS_COPY_WINDOW_MS: 10 * 60_000,
+  MAX_TRACKED_PER_USER: 40,
+} as const;
+
+const SUSPICIOUS_LINK_PATTERNS: readonly RegExp[] = [
+  /https?:\/\/(?:bit\.ly|tinyurl\.com|cutt\.ly|is\.gd|rebrand\.ly|rb\.gy|ow\.ly|shorturl\.at|tiny\.cc)\/\S+/i,
+  /https?:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/\S*)?/i,
+  /https?:\/\/[^\s/]*@[^\s/]+/i,
+  /https?:\/\/[^\s]+\.(?:zip|mov|xyz|top|click|loan|gq|tk|ml)(?:[/?#]\S*)?(?:\s|$)/i,
+];
+
+const HARASSMENT_NUDGE_PATTERNS: readonly RegExp[] = [
+  /\b(?:vou te matar|te mato|i will kill you|kill yourself|kys|se mata|matate|suicida-?te|je vais te tuer)\b/i,
+  /\b(?:manda nudes|send nudes|envia nudes|envoie des nudes|mandar foto pelad[ao])\b/i,
+  /\b(?:vazar suas fotos|vou vazar|expose your photos|leak your pics|extorsao|extortion)\b/i,
+  /\b(?:seu idiota|sua idiota|otario|burro do caralho|filho da puta|puta que pariu|you are trash|piece of shit)\b/i,
+];
+
+function normalizeForNudgeHeuristic(raw: string): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hashNudgeFingerprint(normalizedText: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < normalizedText.length; i++) {
+    hash ^= normalizedText.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Escudo heurístico pré-envio 100% local (sem persistência nem envio de texto em claro):
+ * deteta copy-paste em massa entre conversas distintas, links suspeitos e padrões de assédio.
+ */
+export function evaluatePreSendSafetyNudge(params: {
+  uid: string;
+  channelId: string;
+  text: string;
+  nowMs?: number;
+}): PreSendNudgeEvaluation {
+  const cleanUid = (params.uid || '').trim() || 'anon';
+  const cleanChannel = (params.channelId || '').trim();
+  const nowMs = params.nowMs ?? Date.now();
+  const normalized = normalizeForNudgeHeuristic(params.text);
+  const fingerprint = hashNudgeFingerprint(normalized);
+
+  if (!normalized) {
+    return { flagged: false, reasons: [], fingerprint };
+  }
+
+  const reasons: PreSendNudgeReason[] = [];
+
+  if (normalized.length >= PRE_SEND_NUDGE_CONFIG.MASS_COPY_MIN_LENGTH && cleanChannel) {
+    const recent = (recentFingerprintsByUid.get(cleanUid) || []).filter(
+      (entry) => nowMs - entry.ts < PRE_SEND_NUDGE_CONFIG.MASS_COPY_WINDOW_MS
+    );
+    const otherChannels = new Set<string>();
+    for (const entry of recent) {
+      if (entry.fingerprint === fingerprint && entry.channelId !== cleanChannel) {
+        otherChannels.add(entry.channelId);
+      }
+    }
+    if (otherChannels.size >= PRE_SEND_NUDGE_CONFIG.MASS_COPY_DISTINCT_CHANNELS) {
+      reasons.push('mass_copy_paste');
+    }
+  }
+
+  if (SUSPICIOUS_LINK_PATTERNS.some((pattern) => pattern.test(params.text || ''))) {
+    reasons.push('suspicious_link');
+  }
+
+  if (HARASSMENT_NUDGE_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    reasons.push('harassment_pattern');
+  }
+
+  return {
+    flagged: reasons.length > 0,
+    reasons,
+    fingerprint,
+  };
+}
+
+export function recordSentMessageForSafetyNudge(params: {
+  uid: string;
+  channelId: string;
+  text: string;
+  nowMs?: number;
+}): void {
+  const cleanUid = (params.uid || '').trim() || 'anon';
+  const cleanChannel = (params.channelId || '').trim();
+  const normalized = normalizeForNudgeHeuristic(params.text);
+  if (!cleanChannel || normalized.length < PRE_SEND_NUDGE_CONFIG.MASS_COPY_MIN_LENGTH) return;
+
+  const nowMs = params.nowMs ?? Date.now();
+  const fingerprint = hashNudgeFingerprint(normalized);
+  const recent = (recentFingerprintsByUid.get(cleanUid) || []).filter(
+    (entry) => nowMs - entry.ts < PRE_SEND_NUDGE_CONFIG.MASS_COPY_WINDOW_MS
+  );
+  recent.push({ fingerprint, channelId: cleanChannel, ts: nowMs });
+  recentFingerprintsByUid.set(
+    cleanUid,
+    recent.slice(-PRE_SEND_NUDGE_CONFIG.MAX_TRACKED_PER_USER)
+  );
 }
 
 function getSignupAttempts(nowMs: number): number[] {

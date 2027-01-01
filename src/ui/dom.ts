@@ -299,6 +299,12 @@ export interface UIEvents {
     onProgress: (ev: TransferProgressEvent) => void;
   }) => Promise<void>;
   onDeclinePreMatchRequest?: (transferId: string) => Promise<void>;
+  onRespondVoiceWithOwnIntro?: (params: {
+    requestDoc: MediaSignalingDocument;
+    viewOnce?: boolean;
+    signal?: AbortSignal;
+    onProgress?: (ev: TransferProgressEvent) => void;
+  }) => Promise<boolean>;
   onSendChatMedia?: (params: {
     conversationId: string;
     peerUid: string;
@@ -403,6 +409,7 @@ export class ChatUI {
 
   private incomingMediaRequests: MediaSignalingDocument[] = [];
   private pendingMediaRequestsSent: Set<string> = new Set();
+  private hasSavedVoiceIntro = false;
   private outgoingTargetNameCache: Map<string, string> = new Map();
   private removeConfirmUid: string | null = null;
   private removeConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -822,6 +829,11 @@ export class ChatUI {
       onEvaluate: this.events.onEvaluateDatingProfile,
       onLike: this.events.onLikeDatingCandidate,
       onOpenMatchChat: this.events.onOpenDatingMatchChat,
+      onPrefillMatchIcebreaker: this.events.onPrefillChatConversation
+        ? async (match, draftText) => {
+            await this.events.onPrefillChatConversation?.(match.conversationId, draftText);
+          }
+        : undefined,
       onUnmatch: this.events.onUnmatchDating,
       onMarkMatchSeen: this.events.onMarkDatingMatchSeen,
       onUploadPhoto: this.events.onUploadDatingPhoto,
@@ -875,6 +887,8 @@ export class ChatUI {
           bio: item.bio,
           interests: item.interests,
           prompts: item.prompts,
+          moodTag: item.moodTag ?? null,
+          moodExpiresAt: item.moodExpiresAt ?? null,
           publicNote: item.publicNote,
           recentActivityLabel: item.recentActivityLabel || null,
           source: item.source,
@@ -919,15 +933,34 @@ export class ChatUI {
           matchId: match.matchId,
         });
       },
+      onRequestVoiceIntroForMatch: async (match) => {
+        if (!this.events.onRequestPreMatchMedia) return;
+        const myUid = this.currentSession?.userId || '';
+        const partner = getDatingMatchPartner(match, myUid);
+        const reqKey = `${partner.uid}:audio`;
+        if (this.pendingMediaRequestsSent.has(reqKey)) {
+          this.showTemporaryNotice(t('media.requestedBadge'));
+          return;
+        }
+        await this.events.onRequestPreMatchMedia({
+          peerUid: partner.uid,
+          kind: 'audio',
+          viewOnce: false,
+        });
+        this.pendingMediaRequestsSent.add(reqKey);
+        this.showTemporaryNotice(t('media.requestSentNotice'));
+      },
       onOpenActivitiesHub: () => {
         this.setHubDestination('matches');
       },
       onLoadOwnProfileIntro: async () => {
         if (!this.events.onLoadOwnProfileIntro) return null;
-        return await Promise.race<VaultManifestRecord | null>([
+        const loaded = await Promise.race<VaultManifestRecord | null>([
           this.events.onLoadOwnProfileIntro().catch(() => null),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
         ]);
+        this.hasSavedVoiceIntro = loaded?.kind === 'audio';
+        return loaded;
       },
       onRecordOwnProfileIntro: (kind) => {
         this.openProfileIntroComposer(kind);
@@ -941,6 +974,8 @@ export class ChatUI {
       },
       onDeleteOwnProfileIntro: async () => {
         await this.events.onDeleteOwnProfileIntro?.();
+        this.hasSavedVoiceIntro = false;
+        this.renderIncomingMediaRequests();
       },
     });
     this.datingPanel.rootEl.style.display = 'flex';
@@ -1406,6 +1441,9 @@ export class ChatUI {
     } catch {
       // mantém texto original
     }
+    if (msg.includes('RELAY_EGRESS_GUARD_REACHED') || msg.includes('EGRESS_QUOTA_EXCEEDED')) {
+      return t('media.voiceIntroEgressBlocked');
+    }
     if (msg.includes('Missing or insufficient permissions')) {
       return t('app.permissionDenied');
     }
@@ -1715,6 +1753,7 @@ export class ChatUI {
     this.mediaLightboxModal?.close();
     this.incomingMediaRequests = [];
     this.pendingMediaRequestsSent.clear();
+    this.hasSavedVoiceIntro = false;
     this.renderedVaultMedia.clear();
     this.chatMediaTransferProgress.clear();
     this.renderIncomingMediaRequests();
@@ -4355,6 +4394,18 @@ export class ChatUI {
     this.incomingMediaRequests = [...requests];
     this.syncConnectSubtabLabels();
     this.renderIncomingMediaRequests();
+    if (requests.some((r) => r.kind === 'audio') && this.events.onLoadOwnProfileIntro) {
+      void this.events
+        .onLoadOwnProfileIntro()
+        .then((manifest) => {
+          const nextHas = manifest?.kind === 'audio';
+          if (nextHas !== this.hasSavedVoiceIntro) {
+            this.hasSavedVoiceIntro = nextHas;
+            this.renderIncomingMediaRequests();
+          }
+        })
+        .catch(() => {});
+    }
     if (this.connectRefs.requestsEmptyCardEl && this.lastHubData) {
       const pendingOut = this.lastHubData.outgoing.filter((i) => i.status === 'pending').length;
       this.connectRefs.requestsEmptyCardEl.style.display =
@@ -4377,6 +4428,19 @@ export class ChatUI {
       resolveRequesterLabel: (toUid) =>
         this.datingPanel?.getDirectoryEntries().find((e) => e.uid === toUid)?.displayName ||
         t('media.requesterFallback'),
+      hasSavedVoiceIntro: this.hasSavedVoiceIntro && Boolean(this.events.onRespondVoiceWithOwnIntro),
+      onQuickSendVoiceIntro: this.events.onRespondVoiceWithOwnIntro
+        ? async (reqDoc) => {
+            const sent = await this.events.onRespondVoiceWithOwnIntro!({ requestDoc: reqDoc });
+            if (sent) {
+              this.showTemporaryNotice(t('media.voiceIntroSentNotice'));
+            } else {
+              this.hasSavedVoiceIntro = false;
+              this.renderIncomingMediaRequests();
+              this.showTemporaryNotice(t('media.voiceIntroNotSavedNotice'));
+            }
+          }
+        : undefined,
       onRespond: (reqDoc, requesterLabel) => this.openMediaResponseComposer(reqDoc, requesterLabel),
       onDecline: this.events.onDeclinePreMatchRequest,
       onError: (err) => this.showTemporaryNotice(this.extractReadableError(err)),
@@ -4398,7 +4462,9 @@ export class ChatUI {
       submitLabel: t('media.saveLocalIntroBtn'),
       onSend: async ({ asset }) => {
         const saved = await this.events.onSaveOwnProfileIntro!(asset);
+        this.hasSavedVoiceIntro = saved.kind === 'audio';
         this.datingPanel?.updateOwnProfileIntro(saved);
+        this.renderIncomingMediaRequests();
         this.showTemporaryNotice(t('media.profileIntroSavedNotice'));
       },
     });
@@ -4452,11 +4518,12 @@ export class ChatUI {
       Boolean(activeMatch) ||
       (target.source === 'chat' && Boolean(target.conversationId));
 
+    const canRequestVoiceInMatch = isConnected && Boolean(activeMatch) && Boolean(this.events.onRequestPreMatchMedia);
     const canShow =
       !isSelf &&
       !isLegacyTarget &&
       Boolean(this.currentSession?.talk2tmId) &&
-      (!isConnected || Boolean(this.events.onLoadPeerPreMatchMedia));
+      (!isConnected || canRequestVoiceInMatch || Boolean(this.events.onLoadPeerPreMatchMedia));
 
     if (!canShow) {
       refs.contextSectionEl.style.display = 'none';
@@ -4468,13 +4535,18 @@ export class ChatUI {
     refs.contextRequestRowEl.innerHTML = '';
     refs.contextVaultListEl.innerHTML = '';
 
-    if (!isConnected && this.events.onRequestPreMatchMedia) {
+    const existingHint = refs.contextSectionEl.querySelector('.ttm-profile-context-egress-hint');
+    if (existingHint) existingHint.remove();
+
+    if ((!isConnected || canRequestVoiceInMatch) && this.events.onRequestPreMatchMedia) {
       refs.contextRequestRowEl.style.display = 'flex';
-      const kinds: Array<{ kind: MediaEngineKind; key: TranslationKey }> = [
-        { kind: 'photo', key: 'media.reqPhotoBtn' },
-        { kind: 'audio', key: 'media.req10sVoiceBtn' },
-        { kind: 'video', key: 'media.req10sClipBtn' },
-      ];
+      const kinds: Array<{ kind: MediaEngineKind; key: TranslationKey }> = !isConnected
+        ? [
+            { kind: 'photo', key: 'media.reqPhotoBtn' },
+            { kind: 'audio', key: 'media.req10sVoiceBtn' },
+            { kind: 'video', key: 'media.req10sClipBtn' },
+          ]
+        : [{ kind: 'audio', key: 'media.req10sVoiceBtn' }];
       kinds.forEach(({ kind, key }) => {
         const reqKey = `${target.uid}:${kind}`;
         const btn = document.createElement('button');
@@ -4489,7 +4561,7 @@ export class ChatUI {
             await this.events.onRequestPreMatchMedia!({
               peerUid: target.uid,
               kind,
-              viewOnce: true,
+              viewOnce: kind !== 'audio' || !isConnected,
             });
             this.pendingMediaRequestsSent.add(reqKey);
             btn.textContent = t('media.requestedBadge');
@@ -4501,6 +4573,10 @@ export class ChatUI {
         });
         refs.contextRequestRowEl.appendChild(btn);
       });
+      const egressHint = document.createElement('div');
+      egressHint.className = 'ttm-field-hint ttm-profile-context-egress-hint';
+      egressHint.textContent = t('media.voiceIntroEgressHint');
+      refs.contextRequestRowEl.after(egressHint);
     } else {
       refs.contextRequestRowEl.style.display = 'none';
     }
@@ -4511,7 +4587,8 @@ export class ChatUI {
       return;
     }
 
-    refs.contextSectionEl.style.display = !isConnected ? 'flex' : 'none';
+    refs.contextSectionEl.style.display =
+      !isConnected || canRequestVoiceInMatch ? 'flex' : 'none';
 
     void Promise.race<VaultManifestRecord[]>([
       this.events.onLoadPeerPreMatchMedia(target.uid).catch(() => []),

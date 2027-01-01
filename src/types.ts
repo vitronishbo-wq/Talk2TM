@@ -95,7 +95,7 @@ export interface UserProfile {
 }
 
 export type AdminStatusFilter = 'all' | 'active' | 'inactive';
-export type AdminOverlayTab = 'users' | 'reports' | 'photos' | 'metrics';
+export type AdminOverlayTab = 'users' | 'reports' | 'photos' | 'liveness' | 'metrics';
 export type AdminReportFilter = 'pending' | 'resolved' | 'dismissed' | 'all';
 export type AdminPhotoFilter = 'pending' | 'reported' | 'rejected' | 'approved';
 
@@ -297,6 +297,16 @@ export interface DatingProfilePrompt {
   answer: string;
 }
 
+export type DatingMoodTag = 'coffee_today' | 'chat_only' | 'walk' | 'open_to_meet';
+
+export type DatingProximityBand =
+  | 'nearby'
+  | 'metro'
+  | 'region'
+  | 'same_city'
+  | 'same_country'
+  | 'global';
+
 export interface DatingProfile {
   uid: string;
   talk2tmId: string;
@@ -311,6 +321,8 @@ export interface DatingProfile {
   intent: DatingIntent;
   interests?: DatingInterestTag[];
   prompts?: DatingProfilePrompt[];
+  moodTag?: DatingMoodTag | null;
+  moodExpiresAt?: string | null;
   adultConfirmed: boolean;
   termsAcceptedAt: string;
   termsVersion: string;
@@ -323,6 +335,8 @@ export interface DatingProfile {
   photoStatus?: DatingPhotoStatus;
   photoUpdatedAt?: string | null;
   photoModerationNote?: string | null;
+  /** Campo transitório preenchido apenas pelo ranking server-side (nunca gravado no Firestore). */
+  proximityBand?: DatingProximityBand;
   createdAt: string;
   updatedAt: string;
 }
@@ -356,6 +370,8 @@ export interface DatingProfileInput {
   intent: DatingIntent;
   interests?: DatingInterestTag[];
   prompts?: DatingProfilePrompt[];
+  moodTag?: DatingMoodTag | null;
+  moodExpiresAt?: string | null;
   adultConfirmed: boolean;
   termsAccepted: boolean;
   discoverable?: boolean;
@@ -623,6 +639,8 @@ export interface ExplorableProfileTarget {
   bio?: string;
   interests?: DatingInterestTag[];
   prompts?: DatingProfilePrompt[];
+  moodTag?: DatingMoodTag | null;
+  moodExpiresAt?: string | null;
   publicNote?: string;
   matchId?: string;
   conversationId?: string;

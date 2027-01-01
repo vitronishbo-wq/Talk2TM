@@ -88,6 +88,7 @@
 │   │   ├── admin.ts
 │   │   ├── diagnostic.ts
 │   │   └── firestore.ts
+│   ├── geo.ts
 │   ├── growth.ts
 │   ├── i18n/
 │   │   ├── index.ts
@@ -98,6 +99,7 @@
 │   │   │   └── pt.ts
 │   │   └── types.ts
 │   ├── identity.ts
+│   ├── liveness.ts
 │   ├── main.ts
 │   ├── media/
 │   │   ├── engine/
@@ -157,12 +159,18 @@
 │   ├── functions/
 │   │   ├── activity-checkin/
 │   │   │   └── index.ts
-│   │   └── dating-photo/
+│   │   ├── dating-discovery/
+│   │   │   └── index.ts
+│   │   ├── dating-photo/
+│   │   │   └── index.ts
+│   │   └── liveness-verify/
 │   │       └── index.ts
 │   └── migrations/
 │       ├── 20261204_photo_storage_quota.sql
 │       ├── 20261211_universal_media_relay.sql
-│       └── 20261230_activity_checkin_ratelimit.sql
+│       ├── 20261230_activity_checkin_ratelimit.sql
+│       ├── 20270101_dating_geo_discovery.sql
+│       └── 20270102_liveness_verification.sql
 ├── tests/
 │   ├── e2e/
 │   │   ├── account-isolation.spec.ts
