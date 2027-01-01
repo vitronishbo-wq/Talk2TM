@@ -571,6 +571,7 @@ export function renderDeviceAccountsCardDom(opts: {
   isEphemeralActive: boolean;
   savedAccounts: LocalIdentity[];
   removeConfirmUid: string | null;
+  getRemoveConfirmUid?: () => string | null;
   resolveAccountPhoto: (uid: string, allowPreview?: boolean) => string | undefined;
   onSwitchDeviceAccount?: (uid: string) => Promise<void>;
   onRequestRemoveConfirm: (uid: string, removeBtn: HTMLButtonElement) => void;
@@ -712,7 +713,10 @@ export function renderDeviceAccountsCardDom(opts: {
         ? t('devices.removeConfirmBtn')
         : t('devices.removeBtn');
       removeBtn.addEventListener('click', async () => {
-        if (opts.removeConfirmUid !== acc.uid) {
+        const currentConfirmUid = opts.getRemoveConfirmUid
+          ? opts.getRemoveConfirmUid()
+          : opts.removeConfirmUid;
+        if (currentConfirmUid !== acc.uid) {
           opts.onRequestRemoveConfirm(acc.uid, removeBtn);
           return;
         }

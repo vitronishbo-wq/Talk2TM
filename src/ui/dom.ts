@@ -1668,10 +1668,19 @@ export class ChatUI {
       isEphemeralActive: this.isEphemeralActive,
       savedAccounts: getAllLocalIdentities(),
       removeConfirmUid: this.removeConfirmUid,
+      getRemoveConfirmUid: () => this.removeConfirmUid,
       resolveAccountPhoto: (uid, allowPreview) => this.resolveAccountAvatarPhoto(uid, allowPreview),
       onSwitchDeviceAccount: this.events.onSwitchDeviceAccount,
       onRequestRemoveConfirm: (uid, removeBtn) => {
         this.resetRemoveDeviceConfirmState();
+        this.connectRefs?.devicesListEl
+          ?.querySelectorAll('.ttm-device-remove-btn.is-confirming')
+          .forEach((btn) => {
+            if (btn !== removeBtn) {
+              btn.classList.remove('is-confirming');
+              btn.textContent = t('devices.removeBtn');
+            }
+          });
         this.removeConfirmUid = uid;
         removeBtn.classList.add('is-confirming');
         removeBtn.textContent = t('devices.removeConfirmBtn');
