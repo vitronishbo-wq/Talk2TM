@@ -55,6 +55,9 @@ jobs:
       - name: Check AEG Governance Invariants (Read-Only)
         run: node scripts/check-governance.mjs --strict-git
 
+      - name: Run Governance Checker Tests
+        run: node --test scripts/check-governance.test.mjs
+
       - name: Lint & Typecheck
         run: npm run lint
 
@@ -66,6 +69,16 @@ jobs:
 
       - name: Test Build (Client Bundle)
         run: npm run build
+
+      - name: Verify Clean Working Tree (No Dirty/Untracked Files)
+        run: |
+          DIRTY="$(git status --porcelain --untracked-files=all)"
+          if [ -n "$DIRTY" ]; then
+            echo "::error::Working tree is dirty or has untracked files:"
+            echo "$DIRTY"
+            exit 1
+          fi
+          echo "Working tree clean (0 dirty/untracked files)."
 
   e2e_isolation:
     name: E2E Multi-Account Isolation (Emulator + Chromium)
