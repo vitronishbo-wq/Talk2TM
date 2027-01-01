@@ -14,3 +14,9 @@
 
 - **Autenticação**: A entrada principal é a tela direta **Talk2TM** com cofre local (PIN do utilizador), login por identificador ou Google Auth. Proibido embutir credenciais, PINs fixos ou rotas ocultas no código cliente.
 - **Desbloqueio Otimista**: Entrada instantânea no chat com tolerância offline e sincronização em segundo plano no Firestore.
+
+## Ritual AEG (1-Commit & Fonte Única)
+
+- **Estado vivo:** apenas em `doc/planning/TASKS.md` (`MASTER-PLAN.md` = visão/fases; `VALIDATION.md` = apenas marcos/auditorias; `DECISIONS.md` = decisões em `doc/governance/DECISIONS.md`).
+- **1-commit & template:** atualize código + `doc/` no mesmo commit (commits só `doc/**` correm apenas governação no CI e saltam Emulator/Playwright/Deploy Firebase) usando o template `ALVO | WL | TESTES | DEPLOY?`.
+- **Manifesto local sem `.git`:** `npm run gov:pre` e `npm run gov:post -- --whitelist <paths>` (consultivo).

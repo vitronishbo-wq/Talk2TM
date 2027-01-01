@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T18:45:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · `GOVERNANCE-L4: PASS` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: UNLOCKED`** · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T19:26:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Escopo (`DEC-013` / `GOV-STREAMLINE`):** registo cronológico **apenas de marcos e auditorias relevantes**; o estado vivo dos gates e tarefas reside exclusivamente em `doc/planning/TASKS.md`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -682,6 +682,18 @@
   3. Validação remota em runner com `.git` ativo aprovada em `CI #141` (`a7d3cb4`, `1m 55s`, `PASS`) e `Deploy #145` (`a7d3cb4`, `1m 33s`, `PASS`).
 - **Decisão de Gate:** **`GOVERNANCE-L4` → `PASS`** · **`Implementação funcional` → `UNLOCKED`**.
 - **Gates finais após `§26`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · **`GOVERNANCE-L4: PASS`** · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: UNLOCKED`** · `L5: BLOQUEADO`.
+
+## 27. Marco `GOV-STREAMLINE` — CI Docs-Only & Fonte Única de Estado (`DEC-013`)
+
+> **Marco:** simplificação do ritual AEG após fecho de `GOVERNANCE-L4: PASS` (`c0b38ae`, `CI #142 PASS`, `Deploy #146 PASS`; `237a9a9`, `CI #143 PASS`, `Deploy #147 PASS`).
+
+- **Fonte única (`DEC-013`):** `doc/planning/TASKS.md` passa a ser o único ficheiro com estado vivo de gates; `doc/planning/MASTER-PLAN.md` retém apenas visão/fases/prioridades; `doc/audits/VALIDATION.md` regista apenas marcos e auditorias relevantes (execuções CI rotineiras ficam no GitHub Actions Summary).
+- **Automação otimizada:**
+  - `package.json`: scripts `gov:pre` e `gov:post` para manifesto SHA-256 consultivo (`/tmp/talk2tm-gov-pre.json`).
+  - `.github/workflows/ci.yml`: deteção fail-safe de commits exclusivamente `doc/**`, preservando `check-governance.mjs --strict-git`, `scripts/check-governance.test.mjs` (`21/21`) e `Verify Clean Working Tree` em todos os pushes, e saltando Java/Emulator/Playwright/build quando só `doc/**` muda.
+  - `.github/workflows/firebase-deploy.yml`: `paths-ignore: ['doc/**']` em `on.push` (mantendo `workflow_dispatch` ativo).
+- **Ritual 1-commit:** `AGENTS.md` e `.github/copilot-instructions.md` atualizados com fluxo 1-commit e template curto `ALVO | WL | TESTES | DEPLOY?`.
+
 
 
 

@@ -23,15 +23,18 @@ Talk2TM é uma PWA local-first de comunicação privada, encontros (`activities`
   4. Edições a `firestore.rules`, `supabase/` ou workflows CI/CD apenas sob mandato explícito.
 
 ## 3. Fases de Entrega & Prioridades (L2)
+
+> **Estado vivo:** consultado exclusivamente em `doc/planning/TASKS.md` (sem duplicação de status neste plano — `DEC-013`).
+
 - **P0 — Crítico / Segurança & Integridade:**
-  - `SEC-001-F06` / `QA-P0-F06a..b`: expurgo legado no cliente, limpeza Auth/Firestore em produção e regras fechadas (**`DONE (PRODUÇÃO)`**).
+  - `SEC-001-F06` / `QA-P0-F06a..b`: expurgo legado no cliente, limpeza Auth/Firestore em produção e regras fechadas.
 - **P1 — Alto / Isolamento, Consistência, Auth & Automação CI/CD:**
-  - `QA-P1-ISO-02` / `QA-P1-ISO-03` / `DAT-001-F03` / `SEC-001-F09`: isolamento multi-conta completo (**`DONE / PASS (CI & PRODUÇÃO)`**).
-  - `DAT-001-F01` / `DAT-001-F06`: reconciliação idempotente de `outbox` e suite Emulator `QA-P1-FS04` (**`DONE / PASS (CI & PRODUÇÃO)`**).
-  - `SEC-001-F01`, `SEC-001-F02`, `SEC-001-F07`: endurecimento `firestore.rules`, `activity-checkin` Edge + RLS e prova live ponta-a-ponta (**`DONE / PASS`**).
-  - `UX-AUTH-01`: onboarding Google OAuth + Email Link passwordless + `PinPad6` (**`DONE / PASS (CI & PRODUÇÃO)`**).
-  - `INF-CI-AUTO`: automação total de migrations SQL (`supabase db push`) e deploy das Edge Functions no `push` em `main` + alinhamento da fronteira humana (`DEC-011`) (**`DONE (LOCAL) · AGUARDANDO PUSH`**).
+  - `QA-P1-ISO-02` / `QA-P1-ISO-03` / `DAT-001-F03` / `SEC-001-F09`: isolamento multi-conta completo.
+  - `DAT-001-F01` / `DAT-001-F06`: reconciliação idempotente de `outbox` e suite Emulator `QA-P1-FS04`.
+  - `SEC-001-F01`, `SEC-001-F02`, `SEC-001-F07`: endurecimento `firestore.rules`, `activity-checkin` Edge + RLS e prova live ponta-a-ponta.
+  - `UX-AUTH-01`: onboarding Google OAuth + Email Link passwordless + `PinPad6`.
+  - `INF-CI-AUTO`: automação total de migrations SQL (`supabase db push`) e deploy das Edge Functions no `push` em `main` (`DEC-011`).
 - **P2 — Médio / Performance, Higiene & Maturidade L4/L5:**
-  - `SEC-001-F04/05/08` (`QA-P2-SUP-01..03`), `INF-CI-PIN`, `INF-CI-LOCK`, `CFG-VITE-REV` (`DEC-010`): **`DONE`**.
-  - `PERF-001-F06/F07` / `ARQ-002-F11`: diferimento de boot/chunks (`warmAdminIsolatedClient()`, `prefetchLocaleChunks()`, modais pós-unlock) e decomposição gradual de `src/app.ts`/`dom.ts`/`dating-panel.ts` (**`PENDENTE`** — `Implementação funcional: LOCKED`).
-  - `GOVERNANCE-L4: PARTIAL` · `L5: BLOQUEADO`: aguarda resolução estrutural de ledger/manifesto e evolução futura autorizada sob mandato explícito.
+  - `SEC-001-F04/05/08` (`QA-P2-SUP-01..03`), `INF-CI-PIN`, `INF-CI-LOCK`, `CFG-VITE-REV` (`DEC-010`), `ARQ-002-F10`: segurança Edge, reprodutibilidade CI e decisão dual lockfile.
+  - `PERF-001-F06/F07` / `ARQ-002-F11` (`DEC-012`): diferimento de boot/chunks (`warmAdminIsolatedClient()`, `prefetchLocaleChunks()`, modais pós-unlock) e decomposição modular de `src/app.ts`/`dom.ts`/`dating-panel.ts`.
+  - `GOVERNANCE-L4` / `GOV-STREAMLINE` (`DEC-013`) e evolução futura para `L5`.

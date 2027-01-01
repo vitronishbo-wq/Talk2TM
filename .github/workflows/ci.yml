@@ -26,31 +26,49 @@ jobs:
       )
     outputs:
       checked_out_sha: ${{ steps.resolve_sha.outputs.sha }}
+      docs_only: ${{ steps.detect_changes.outputs.docs_only }}
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event_name == 'workflow_run' && 'refs/heads/main' || '' }}
+          fetch-depth: 0
 
       - name: Record Checked-Out Commit SHA
         id: resolve_sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Detect Docs-Only Change (Fail-Safe)
+        id: detect_changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          DOCS_ONLY="false"
+          FILES=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
+            FILES="$(git diff --name-only "$PR_BASE" "$PR_HEAD" || true)"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            FILES="$(git diff --name-only "$PUSH_BEFORE" "$HEAD_SHA" || true)"
+          fi
+          if [ -n "$FILES" ]; then
+            NON_DOC="$(printf '%s\n' "$FILES" | grep -v '^doc/' || true)"
+            if [ -z "$NON_DOC" ]; then
+              DOCS_ONLY="true"
+            fi
+          fi
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+          echo "Detected docs_only=$DOCS_ONLY"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: 'npm'
-
-      - name: Setup Java 25 (Firestore Emulator)
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '25'
-
-      - name: Install Dependencies
-        run: npm ci
 
       - name: Check AEG Governance Invariants (Read-Only)
         run: node scripts/check-governance.mjs --strict-git
@@ -58,16 +76,31 @@ jobs:
       - name: Run Governance Checker Tests
         run: node --test scripts/check-governance.test.mjs
 
+      - name: Setup Java 25 (Firestore Emulator)
+        if: steps.detect_changes.outputs.docs_only != 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Install Dependencies
+        if: steps.detect_changes.outputs.docs_only != 'true'
+        run: npm ci
+
       - name: Lint & Typecheck
+        if: steps.detect_changes.outputs.docs_only != 'true'
         run: npm run lint
 
       - name: Run Unit & Crypto Tests
+        if: steps.detect_changes.outputs.docs_only != 'true'
         run: npm test
 
       - name: Run Firestore Security Rules Tests (Emulator)
+        if: steps.detect_changes.outputs.docs_only != 'true'
         run: npx -y firebase-tools@16.0.1 emulators:exec --only firestore "npx tsx tests/firestore.rules.test.ts"
 
       - name: Test Build (Client Bundle)
+        if: steps.detect_changes.outputs.docs_only != 'true'
         run: npm run build
 
       - name: Verify Clean Working Tree (No Dirty/Untracked Files)
@@ -84,6 +117,7 @@ jobs:
     name: E2E Multi-Account Isolation (Emulator + Chromium)
     runs-on: ubuntu-latest
     needs: validate
+    if: needs.validate.outputs.docs_only != 'true'
 
     steps:
       - name: Checkout Code
