@@ -1,6 +1,6 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T17:15:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Data/Hora UTC (validação atual):** `2026-12-31T18:06:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
 > **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
@@ -591,3 +591,23 @@
   - `npm test` (`NODE_ENV=test tsx tests/talk2tm.test.ts`) → **`PASS`** (`74/74` síncronos + `8/8` Media Engine + `77/77` assíncronos).
   - `npm run build` (`vite build`) → **`PASS`** (`454 modules transformed`, chunks lazy de admin separados do bundle inicial).
 - **Gates finais após `§22.2`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
+## 23. Evidência Pós-Push & Fecho — Correção `forgetCurrentAccountViaUi` (`9e71407` / `QA-P1-ISO-03`)
+
+> **Estado:** **`DONE / PASS (CI & PRODUÇÃO)`** *(evidências de CI e deploy reportadas pelo operador humano — registo puramente documental; zero alteração em código, regras ou testes)*.
+> **Nota de escopo:** `§1–§22` preservadas integralmente; zero promoção não autorizada de outros gates (`PERF-001-F06/F07`, `ARQ-002-F11`, `GOVERNANCE-L4`, `L5`); `Implementação funcional: LOCKED` mantido.
+> **Limite local (`.git AUSENTE`):** neste contentor, `.git` está ausente, pelo que `ENV-GIT-CHECK` / whitelist Git não são executados localmente; `npm run check:governance` valida os invariantes estruturais de `doc/`, `TREE.md` e `.gitignore`.
+
+### 23.1 Execuções Verdes Reportadas (`main`, commit `9e71407`)
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #138` | `9e71407` | `1m 55s` | **`PASS`** | Validações completas em ambiente remoto com Java/Emulador/Playwright em exit `0` (incl. correção de `forgetCurrentAccountViaUi` em `src/ui/dom/chat-renderer.ts` e `src/ui/dom.ts`) |
+| `Deploy to Firebase (Hosting, Firestore Rules & Indexes) #142` | `9e71407` | `1m 19s` | **`PASS`** | Hosting, regras `firestore.rules` e índices publicados em produção sem erros |
+
+### 23.2 Resumo da Correção Fechada (`9e71407` — `fix(ui): reset other device removal confirmations on new request`)
+
+- **Causa raiz corrigida:** `renderDeviceAccountsCardDom` (`src/ui/dom/chat-renderer.ts`) lia um snapshot `opts.removeConfirmUid` capturado no render (`null`), fazendo o 2.º clique em `removeBtn` reentrar em confirmação em vez de disparar `onConfirmForgetAccount` e exibir `#ttm-lock-screen`.
+- **Correção aplicada em produção:** leitura dinâmica via `getRemoveConfirmUid()` em `src/ui/dom/chat-renderer.ts` e passagem de `() => this.removeConfirmUid` + reset visual de outros botões `.ttm-device-remove-btn.is-confirming` em `src/ui/dom.ts`.
+- **Gates após `§23`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
