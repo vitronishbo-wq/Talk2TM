@@ -28,23 +28,14 @@ import {
   UserSession,
 } from '../types';
 import {
-  ACTIVITY_CITY_MAX_LENGTH,
   ACTIVITY_DESCRIPTION_MAX_LENGTH,
-  ACTIVITY_SPOT_MAX_LENGTH,
-  countMutualCheckInsForPeer,
-  countOwnMutualCheckIns,
   findActiveActivityForConversation,
   findActiveActivityWithPeer,
-  formatActivityCodeForDisplay,
-  getLocalActivityCheckInCode,
-  hasVerifiedPresenceBadge,
-  isActivityFeedbackPendingForUser,
   toActivityMillis,
 } from '../activities';
 import {
   buildProfileIcebreakerSuggestions,
   mergeExplorableProfileTarget,
-  PUBLIC_NOTE_MAX_LENGTH,
 } from '../privacy';
 import type { StorageAvailabilityResult } from '../media/photo';
 import {
@@ -53,17 +44,14 @@ import {
   getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
   getUnseenDatingMatches,
-  sanitizeVisibleDatingBio,
 } from '../dating';
 import {
   buildWhatsAppReferralShareUrl,
   computeConversionRatePercent,
   getPendingReferralCode,
 } from '../referral';
-import { VALID_REPORT_REASONS } from '../safety';
 import {
   AppSettings,
-  AppThemeMode,
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
   normalizeThemeMode,
@@ -72,9 +60,10 @@ import {
   getWebNotificationPermission,
   requestWebNotificationPermission,
 } from '../notifications';
-import { formatDateSeparatorLabel, formatFullDateTime, formatTime, getLocalDateKey } from '../utils/sanitize';
+import { formatFullDateTime, getLocalDateKey } from '../utils/sanitize';
 import { Talk2TMLockScreen } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
+import { formatDatingActivityStatusLabel, formatDatingActivityTypeLabel } from './dating/renderers';
 import { getPartnerLastRead } from '../firebase/firestore';
 import { getLocalConversationsForUser } from '../storage/indexeddb';
 import { PWAPromptBar } from './pwa-prompt';
@@ -83,17 +72,12 @@ import {
   GoogleOnboardingWizard,
   type GoogleOnboardingWizardCallbacks,
 } from './google-onboarding-wizard';
-import { getCountryByIso, getCountryDisplayName, PhoneCountry, PhoneNormalizationResult } from '../utils/phone';
-import { createPhoneInputField, PhoneInputField } from './phone-input';
-import { clearReloadDraft, getActiveBuildVersion, loadReloadDraft, saveReloadDraft } from '../utils/build-info';
-import { getCurrentLocale, LOCALE_REGISTRY, SUPPORTED_LOCALES, type SupportedLocale, t, TranslationKey } from '../i18n';
+import { getActiveBuildVersion, loadReloadDraft, saveReloadDraft } from '../utils/build-info';
+import { type SupportedLocale, t, TranslationKey } from '../i18n';
 import {
   GooglePopupAuthResult,
   LocalIdentity,
-  buildPickerAccountSummary,
   getAllLocalIdentities,
-  validateAccountEmail,
-  validateLocalPin,
   validateUsername,
 } from '../identity';
 import {
@@ -108,10 +92,70 @@ import {
 import {
   formatBytesCompact,
   formatCaptureSourceLabel,
-  formatDurationClock,
   MediaCaptureComposerModal,
   MediaVaultLightboxModal,
 } from './media-exchange-modal';
+import {
+  AccountPickerModalDomRefs,
+  BlockedDoneModalDomRefs,
+  buildAccountPickerModalDom,
+  buildBlockedDoneModalDom,
+  buildReportModalDom,
+  buildSettingsModalDom,
+  buildShareSheetModalDom,
+  populateAccountPickerListDom,
+  populateReportReasonSelectDom,
+  populateSettingsSelectsDom,
+  ReportModalDomRefs,
+  SettingsModalDomRefs,
+  ShareSheetModalDomRefs,
+  syncNotificationControlsDom,
+} from './dom/modals-core';
+import {
+  buildCompleteRegistrationModalDom,
+  buildEmailActivationGateModalDom,
+  CompleteRegistrationModalDomRefs,
+  EmailActivationGateModalDomRefs,
+  updatePhonePreviewDom,
+} from './dom/modals-onboarding';
+import {
+  buildPublicProfileModalDom,
+  PublicProfileModalDomRefs,
+  renderPublicProfileDrawerHeaderAndBio,
+} from './dom/profile-drawer';
+import {
+  ActivityModalDomRefs,
+  buildActivityProposalModalDom,
+  formatDatetimeLocalValue,
+  renderChatMissionCardDom,
+} from './dom/activity-modal';
+import {
+  buildConnectViewDom,
+  ConnectViewDomRefs,
+  syncPrivacyDisclosurePlacementDom,
+} from './dom/connect-builder';
+import {
+  buildChatViewDom,
+  buildLiveNotificationPillDom,
+  buildMessageRowDom,
+  ChatViewDomRefs,
+  createIncomingInviteCardDom,
+  renderConversationsListDom,
+  renderDeviceAccountsCardDom,
+  renderIncomingMediaRequestsDom,
+  renderVaultMediaRowDom,
+  syncConversationTimeBoundariesDom,
+} from './dom/chat-renderer';
+import {
+  buildOnboardingViewDom,
+  buildPassEntryViewDom,
+  buildRecoveryViewDom,
+  buildReferralLandingViewDom,
+  OnboardingViewDomRefs,
+  PassEntryViewDomRefs,
+  RecoveryViewDomRefs,
+  ReferralLandingViewDomRefs,
+} from './dom/entry-views';
 
 export interface LiveNotificationPillOptions {
   key: string;
@@ -318,286 +362,52 @@ export class ChatUI {
   private roomInfoEl!: HTMLElement;
   private mainEl!: HTMLElement;
   private settingsBtnEl!: HTMLButtonElement;
+  private headerBackBtnEl!: HTMLButtonElement;
+  private lockAppBtnEl!: HTMLButtonElement;
+  private connectionsBtnEl!: HTMLButtonElement;
 
-  // Tela Única de PIN (Acesso manual pelo DEG)
-  private passViewEl!: HTMLElement;
-  private passSubtitleEl!: HTMLElement;
-  private singlePassInput!: HTMLInputElement;
-  private passPinToggleBtnEl!: HTMLButtonElement;
-  private passErrorEl!: HTMLElement;
-  private passEnterBtnEl!: HTMLButtonElement;
-  private passCreateBtnEl!: HTMLButtonElement;
-  private passRecoverBtnEl!: HTMLButtonElement;
-  private passLoginBtnEl!: HTMLButtonElement;
-  private backToLockBtnEl!: HTMLButtonElement;
+  // Vistas base (construídas no arranque)
+  private passRefs!: PassEntryViewDomRefs;
+  private landingRefs!: ReferralLandingViewDomRefs;
+  private onboardingRefs!: OnboardingViewDomRefs;
+  private recoveryRefs!: RecoveryViewDomRefs;
+  private connectRefs!: ConnectViewDomRefs;
+  private chatRefs!: ChatViewDomRefs;
+  private datingPanel!: DatingPanel;
 
-  // Página pública leve de convite (?ref=CODE)
-  private landingViewEl!: HTMLElement;
-  private landingKickerEl!: HTMLElement;
-  private landingTitleEl!: HTMLElement;
-  private landingSubtitleEl!: HTMLElement;
-  private landingBullet1El!: HTMLElement;
-  private landingBullet2El!: HTMLElement;
-  private landingBullet3El!: HTMLElement;
-  private landingCtaBtnEl!: HTMLButtonElement;
-  private landingSecondaryBtnEl!: HTMLButtonElement;
   private activeReferralInvite: {
     code?: string;
     referrerDisplayName?: string;
     targetUsername?: string;
   } | null = null;
-
-  // Tela de Cadastro Único (User + Tel +244 + E-mail + PIN local >= 6 dígitos) + Ativação por Link
-  private onboardingViewEl!: HTMLElement;
-  private onboardingRefBannerEl!: HTMLElement;
-  private onboardingTitleEl!: HTMLElement;
-  private onboardingSubtitleEl!: HTMLElement;
-  private onboardingFormEl!: HTMLFormElement;
-  private onboardingNameInput!: HTMLInputElement;
-  private onboardingUsernameHintEl!: HTMLElement;
-  private onboardingPhoneField!: PhoneInputField;
-  private onboardingPhonePreviewEl!: HTMLElement;
-  private onboardingEmailInput!: HTMLInputElement;
-  private onboardingEmailHintEl!: HTMLElement;
-  private onboardingPinInput!: HTMLInputElement;
-  private onboardingPinToggleBtn1El!: HTMLButtonElement;
-  private onboardingErrorEl!: HTMLElement;
-  private onboardingSubmitBtn!: HTMLButtonElement;
-  private onboardingBackBtnEl!: HTMLButtonElement;
-  private pendingActivationBoxEl!: HTMLElement;
-  private pendingActivationTitleEl!: HTMLElement;
-  private pendingActivationDescEl!: HTMLElement;
-  private pendingActivationFeedbackEl!: HTMLElement;
-  private pendingActivationCheckBtn!: HTMLButtonElement;
-  private pendingActivationResendBtn!: HTMLButtonElement;
-  private pendingActivationBackBtn!: HTMLButtonElement;
-  private pendingActivationEmail: string = '';
-
-  // Tela de Recuperação por E-mail + Conclusão OOB (Novo PIN + Repetir PIN)
-  private recoveryViewEl!: HTMLElement;
-  private recoveryTitleEl!: HTMLElement;
-  private recoverySubtitleEl!: HTMLElement;
-  private recoveryMainFormEl!: HTMLFormElement;
-  private recoveryEmailInput!: HTMLInputElement;
-  private recoveryEmailHintEl!: HTMLElement;
-  private recoveryFeedbackEl!: HTMLElement;
-  private recoverySubmitBtn!: HTMLButtonElement;
-  private recoveryBackBtnEl!: HTMLButtonElement;
-  private recoveryOobBoxEl!: HTMLElement;
-  private recoveryOobTitleEl!: HTMLElement;
-  private recoveryOobEmailLabelEl!: HTMLElement;
-  private recoveryOobPinInput!: HTMLInputElement;
-  private recoveryOobPinToggleBtn1El!: HTMLButtonElement;
-  private recoveryOobPinConfirmInput!: HTMLInputElement;
-  private recoveryOobPinToggleBtn2El!: HTMLButtonElement;
-  private recoveryOobErrorEl!: HTMLElement;
-  private recoveryOobSubmitBtn!: HTMLButtonElement;
-  private recoveryOobCancelBtnEl!: HTMLButtonElement;
+  private pendingActivationEmail = '';
   private activeOobCode: string | null = null;
   private activeOobEmail: string | null = null;
 
-  // Hub de Conexões Bilaterais & Descoberta
-  private headerBackBtnEl!: HTMLButtonElement;
-  private lockAppBtnEl!: HTMLButtonElement;
-  private connectionsBtnEl!: HTMLButtonElement;
   private hubNavHistory: Array<'discover' | 'matches' | 'connections' | 'account'> = [];
-  private connectViewEl!: HTMLElement;
-  private hubNavEl!: HTMLElement;
-  private navDiscoverBtnEl!: HTMLButtonElement;
-  private navDiscoverLabelEl!: HTMLElement;
-  private navMatchesBtnEl!: HTMLButtonElement;
-  private navMatchesLabelEl!: HTMLElement;
-  private navMatchesBadgeEl!: HTMLElement;
-  private navChatsBtnEl!: HTMLButtonElement;
-  private navChatsLabelEl!: HTMLElement;
-  private navChatsBadgeEl!: HTMLElement;
-  private navAccountBtnEl!: HTMLButtonElement;
-  private navAccountLabelEl!: HTMLElement;
-  private hubStoryLine1El!: HTMLElement;
-  private hubStoryLine2El!: HTMLElement;
-  private hubContentEl!: HTMLElement;
-  private conversasSectionEl!: HTMLElement;
   private activeConnectSubtab: 'chats' | 'invites' = 'chats';
-  private connectSubtabsEl!: HTMLElement;
-  private subtabChatsBtnEl!: HTMLButtonElement;
-  private subtabInvitesBtnEl!: HTMLButtonElement;
-  private chatsOnlyWrapEl!: HTMLElement;
-  private chatsIncomingSectionEl!: HTMLElement;
-  private chatsIncomingTitleEl!: HTMLElement;
-  private chatsIncomingListEl!: HTMLElement;
-  private invitesExploreWrapEl!: HTMLElement;
-  private incomingSectionCardEl!: HTMLElement;
-  private outgoingSectionCardEl!: HTMLElement;
-  private requestsEmptyCardEl!: HTMLElement;
-  private chatSearchInputEl!: HTMLInputElement;
-  private chatsInviteShortcutBtnEl!: HTMLButtonElement;
   private chatSearchQuery = '';
   private activeChatConvId: string | null = null;
-  private accountSectionEl!: HTMLElement;
-  private accountBuildVersionEl!: HTMLElement;
-  private selfAvatarSlotEl!: HTMLElement;
-  private accountEditDatingBtnEl!: HTMLButtonElement;
-  private datingPanel!: DatingPanel;
   private activeHubDest: 'discover' | 'matches' | 'connections' | 'account' = 'discover';
   private lastDatingUid: string | null = null;
   private unseenDatingMatchCount = 0;
   private lastDatingMatches: DatingMatch[] = [];
-  private connectSelfTitleEl!: HTMLElement;
-  private connectSelfNameEl!: HTMLElement;
-  private connectSelfPhoneEl!: HTMLElement;
-  private accountIdentityStatusEl!: HTMLElement;
-  private connectChangePinBtnEl!: HTMLButtonElement;
-  private connectPinPanelEl!: HTMLElement;
-  private connectCurPinInput!: HTMLInputElement;
-  private connectNextPinInput!: HTMLInputElement;
-  private connectNextPinConfInput!: HTMLInputElement;
-  private connectSavePinBtnEl!: HTMLButtonElement;
-  private accountPinFeedbackEl!: HTMLElement;
-  private accountDeleteSectionEl!: HTMLElement;
-  private accountDeleteSectionTitleEl!: HTMLElement;
-  private accountDeleteRowLabelEl!: HTMLElement;
-  private accountDeleteEphemeralHintEl!: HTMLElement;
-  private connectDeleteBtnEl!: HTMLButtonElement;
-  private connectDeletePanelEl!: HTMLElement;
-  private connectDeleteWarningEl!: HTMLElement;
-  private connectDeletePinInput!: HTMLInputElement;
-  private connectDeleteCheckbox!: HTMLInputElement;
-  private connectDeleteCheckLabelEl!: HTMLElement;
-  private connectDeleteSubmitBtnEl!: HTMLButtonElement;
-  private accountDeleteFeedbackEl!: HTMLElement;
+
   private isDeleteConfirmPending = false;
   private deleteConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
-  private connectRefTitleEl!: HTMLElement;
-  private connectRefPersonalLabelEl!: HTMLElement;
-  private connectRefDescEl!: HTMLElement;
-  private connectRefUrlEl!: HTMLElement;
-  private connectRefStatsEl!: HTMLElement;
-  private connectRefWhatsappLinkEl!: HTMLAnchorElement;
-  private connectRefCopyBtnEl!: HTMLButtonElement;
-  private directLinkBoxEl!: HTMLElement;
-  private directLinkLabelEl!: HTMLElement;
-  private directLinkHintEl!: HTMLElement;
-  private directLinkUrlEl!: HTMLElement;
-  private directLinkCopyBtnEl!: HTMLButtonElement;
   private directProfileUrl: string | null = null;
   private lastReferralSummary: ReferralMetricsSummary | null = null;
   private publicDirHasMore = false;
   private publicDirNextCursor?: string;
   private publicDirLoading = false;
   private publicDirUnavailable = false;
-  private connectInviteTitleEl!: HTMLElement;
-  private pendingDirectInviteBannerEl!: HTMLElement;
-  private pendingDirectInviteTextEl!: HTMLElement;
-  private pendingDirectInviteBtnEl!: HTMLButtonElement;
-  private pendingDirectInviteDismissBtnEl!: HTMLButtonElement;
   private pendingDirectInviteUsername: string | null = null;
   private inviteMode: 'username' | 'phone' = 'username';
-  private inviteModeUsernameBtnEl!: HTMLButtonElement;
-  private inviteModePhoneBtnEl!: HTMLButtonElement;
-  private connectUsernameWrapEl!: HTMLElement;
-  private connectUsernameInputEl!: HTMLInputElement;
-  private connectUsernameHintEl!: HTMLElement;
-  private connectPhoneWrapEl!: HTMLElement;
-  private connectTargetField!: PhoneInputField;
-  private connectTargetPreviewEl!: HTMLElement;
-  private connectInviteBtn!: HTMLButtonElement;
-  private connectFeedbackEl!: HTMLElement;
-  private privacyCardEl!: HTMLElement;
-  private privacyCardTitleEl!: HTMLElement;
-  private privacyCardDescEl!: HTMLElement;
-  private privacyLegacyHintEl!: HTMLElement;
-  private privacyLevelWrappers: Record<AccountVisibilityLevel, HTMLElement> = {} as Record<
-    AccountVisibilityLevel,
-    HTMLElement
-  >;
-  private privacyVisibilityRadios: Record<AccountVisibilityLevel, HTMLInputElement> = {} as Record<
-    AccountVisibilityLevel,
-    HTMLInputElement
-  >;
-  private privacyOptionTitles: Record<AccountVisibilityLevel, HTMLElement> = {} as Record<
-    AccountVisibilityLevel,
-    HTMLElement
-  >;
-  private privacyOptionDescs: Record<AccountVisibilityLevel, HTMLElement> = {} as Record<
-    AccountVisibilityLevel,
-    HTMLElement
-  >;
-  private privacyDisclosureSubEl!: HTMLElement;
-  private privacyPrivateBlockedHintEl!: HTMLElement;
-  private privacyDisclosureTitleEl!: HTMLElement;
-  private privacyShowUsernameCheckEl!: HTMLInputElement;
-  private privacyShowUsernameTextEl!: HTMLElement;
-  private privacyShowPhotoCheckEl!: HTMLInputElement;
-  private privacyShowPhotoTextEl!: HTMLElement;
-  private privacyNoteLabelEl!: HTMLElement;
-  private privacyNoteInputEl!: HTMLInputElement;
-  private privacySaveBtnEl!: HTMLButtonElement;
-  private privacyFeedbackEl!: HTMLElement;
   private currentPrivacyState: UserPrivacySettings | null = null;
-  private publicProfileModalEl!: HTMLElement;
-  private publicProfileBoxEl!: HTMLElement;
-  private publicProfileScrollEl!: HTMLElement;
-  private publicProfileTopCloseBtnEl!: HTMLButtonElement;
-  private publicProfileHeroWrapEl!: HTMLElement;
-  private publicProfilePhotoEl!: HTMLImageElement;
-  private publicProfilePhotoExpandBtnEl!: HTMLButtonElement;
-  private publicProfileAvatarSlotEl!: HTMLElement;
-  private publicProfileNameEl!: HTMLElement;
-  private publicProfileStatusEl!: HTMLElement;
-  private publicProfileUsernameEl!: HTMLElement;
-  private publicProfileMetaEl!: HTMLElement;
-  private publicProfileLoadingEl!: HTMLElement;
-  private publicProfileBioWrapEl!: HTMLElement;
-  private publicProfileBioLabelEl!: HTMLElement;
-  private publicProfileBioEl!: HTMLElement;
-  private publicProfileNoteWrapEl!: HTMLElement;
-  private publicProfileNoteLabelEl!: HTMLElement;
-  private publicProfileNoteEl!: HTMLElement;
-  private publicProfileIcebreakersWrapEl!: HTMLElement;
-  private publicProfileIcebreakersTitleEl!: HTMLElement;
-  private publicProfileIcebreakersListEl!: HTMLElement;
-  private profileContextSectionEl!: HTMLElement;
-  private profileContextTitleEl!: HTMLElement;
-  private profileContextRequestRowEl!: HTMLElement;
-  private profileContextVaultListEl!: HTMLElement;
-  private profileActivityBoxEl!: HTMLElement;
-  private profileGroupSlotEl!: HTMLElement;
-  private profileContextNonce = 0;
-  private publicProfileHintEl!: HTMLElement;
-  private publicProfilePrimaryBtnEl!: HTMLButtonElement;
-  private publicProfileSecondaryBtnEl!: HTMLButtonElement;
-  private publicProfileInviteBtnEl!: HTMLButtonElement;
-  private publicProfileMoreWrapEl!: HTMLElement;
-  private publicProfileMoreBtnEl!: HTMLButtonElement;
-  private publicProfileMoreMenuEl!: HTMLElement;
-  private publicProfileReportBtnEl!: HTMLButtonElement;
-  private publicProfileBlockBtnEl!: HTMLButtonElement;
-  private publicProfileCloseBtnEl!: HTMLButtonElement;
-  private isPublicProfileMoreOpen = false;
-  private isPublicProfileBlockConfirmPending = false;
-  private publicProfileBlockConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
-  private activeProfileTarget: ExplorableProfileTarget | null = null;
-  private activeProfileFetchNonce = 0;
-  private isProfilePhotoExpanded = false;
-  private connectIncomingTitleEl!: HTMLElement;
-  private incomingInvitesListEl!: HTMLElement;
-  private incomingMediaRequestsSectionEl!: HTMLElement;
-  private incomingMediaRequestsTitleEl!: HTMLElement;
-  private incomingMediaRequestsListEl!: HTMLElement;
+
   private incomingMediaRequests: MediaSignalingDocument[] = [];
   private pendingMediaRequestsSent: Set<string> = new Set();
-  private connectOutgoingTitleEl!: HTMLElement;
-  private outgoingInvitesListEl!: HTMLElement;
-  private connectConvTitleEl!: HTMLElement;
-  private conversationsListEl!: HTMLElement;
   private outgoingTargetNameCache: Map<string, string> = new Map();
-  private accountDevicesSectionTitleEl!: HTMLElement;
-  private devicesCardTitleEl!: HTMLElement;
-  private devicesListEl!: HTMLElement;
-  private devicesAddBtnEl!: HTMLButtonElement;
-  private devicesAddLabelEl!: HTMLSpanElement;
-  private devicesHintEl!: HTMLElement;
-  private devicesFeedbackEl!: HTMLElement;
   private removeConfirmUid: string | null = null;
   private removeConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private lastHubData: {
@@ -608,31 +418,12 @@ export class ChatUI {
 
   private mediaComposerModal!: MediaCaptureComposerModal;
   private mediaLightboxModal!: MediaVaultLightboxModal;
-  private mediaAttachBtnEl!: HTMLButtonElement;
   private renderedVaultMedia: Map<string, VaultManifestRecord> = new Map();
   private chatMediaTransferProgress: Map<string, TransferProgressEvent> = new Map();
 
-  // Tela de Chat
-  private chatViewEl!: HTMLElement;
-  private chatProposeActivityBtnEl!: HTMLButtonElement;
-  private chatMissionCardEl!: HTMLElement;
   private activities: Activity[] = [];
   private pendingCancelActivityId: string | null = null;
   private pendingCancelActivityTimerId: ReturnType<typeof setTimeout> | null = null;
-  private activityModalEl!: HTMLElement;
-  private activityModalTitleEl!: HTMLElement;
-  private activityModalFormEl!: HTMLFormElement;
-  private activityTypeSelectEl!: HTMLSelectElement;
-  private activityDescInputEl!: HTMLInputElement;
-  private activityDescCountEl!: HTMLElement;
-  private activityCityInputEl!: HTMLInputElement;
-  private activitySpotInputEl!: HTMLInputElement;
-  private activityScheduledInputEl!: HTMLInputElement;
-  private activityExpirySelectEl!: HTMLSelectElement;
-  private activityCustomExpiryWrapEl!: HTMLElement;
-  private activityCustomExpiryInputEl!: HTMLInputElement;
-  private activityModalErrorEl!: HTMLElement;
-  private activityModalSubmitBtnEl!: HTMLButtonElement;
   private activityModalState: {
     mode: 'create' | 'edit';
     activity?: Activity;
@@ -641,109 +432,41 @@ export class ChatUI {
     matchId?: string | null;
     defaultCity?: string;
   } | null = null;
+
   private currentChatPartnerUid: string | null = null;
   private currentChatPartnerName = '';
   private isChatBlocked = false;
-  private msgListEl!: HTMLElement;
-  private msgInputEl!: HTMLInputElement;
-  private sendBtnEl!: HTMLButtonElement;
-  private charCountEl!: HTMLElement;
-  private loadOlderBtn!: HTMLButtonElement;
-  private sendFormEl!: HTMLFormElement;
 
-  // Modo de Seleção e Exclusão Local Minimalista (1 a 1 + Selecionar Tudo + Apagar)
-  private isSelectionMode: boolean = false;
+  // Modo de seleção de mensagens
+  private isSelectionMode = false;
   private selectedMessageIds: Set<string> = new Set();
-  private selectionBarEl!: HTMLElement;
-  private selectAllBtnEl!: HTMLButtonElement;
-  private cancelSelectionBtnEl!: HTMLButtonElement;
-  private deleteBtnEl!: HTMLButtonElement;
-  private selectModeBtn!: HTMLButtonElement;
-  private isConfirmPending: boolean = false;
+  private isConfirmPending = false;
   private confirmTimerId: ReturnType<typeof setTimeout> | null = null;
 
-  // Notificação discreta bloqueante sobre o Hub aberto exigindo confirmação do e-mail
-  private emailGateModalEl!: HTMLElement;
-  private emailGateTitleEl!: HTMLElement;
-  private emailGateDescEl!: HTMLElement;
-  private emailGateFeedbackEl!: HTMLElement;
-  private emailGateCheckBtnEl!: HTMLButtonElement;
-  private emailGateResendBtnEl!: HTMLButtonElement;
-  private emailGateSwitchBtnEl!: HTMLButtonElement;
-  private emailGateEmail: string = '';
+  // Modais pós-desbloqueio (PERF-001-F07: construídos sob demanda no primeiro acesso)
+  private settingsModalRefs?: SettingsModalDomRefs;
+  private reportModalRefs?: ReportModalDomRefs;
+  private shareSheetModalRefs?: ShareSheetModalDomRefs;
+  private blockedDoneModalRefs?: BlockedDoneModalDomRefs;
+  private accountPickerModalRefs?: AccountPickerModalDomRefs;
+  private publicProfileModalRefs?: PublicProfileModalDomRefs;
+  private emailGateModalRefs?: EmailActivationGateModalDomRefs;
+  private regModalRefs?: CompleteRegistrationModalDomRefs;
+  private activityModalRefs?: ActivityModalDomRefs;
+
+  private isPublicProfileMoreOpen = false;
+  private isPublicProfileBlockConfirmPending = false;
+  private publicProfileBlockConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
+  private activeProfileTarget: ExplorableProfileTarget | null = null;
+  private activeProfileFetchNonce = 0;
+  private profileContextNonce = 0;
+  private isProfilePhotoExpanded = false;
+
+  private emailGateEmail = '';
   private emailGateFocusHandler: (() => void) | null = null;
   private emailGateCheckInFlight = false;
-
-  // Modal de Definições Mínimas
-  private settingsModalEl!: HTMLElement;
-  private settingsModalTitleEl!: HTMLElement;
-  private settingsSessionLabelEl!: HTMLElement;
-  private settingsInactivityLabelEl!: HTMLElement;
-  private settingsThemeLabelEl!: HTMLElement;
-  private settingsLanguageLabelEl!: HTMLElement;
-  private settingsSaveBtnEl!: HTMLButtonElement;
-  private settingsCancelBtnEl!: HTMLButtonElement;
-  private sessionSelectEl!: HTMLSelectElement;
-  private inactivitySelectEl!: HTMLSelectElement;
-  private themeSelectEl!: HTMLSelectElement;
-  private languageSelectEl!: HTMLSelectElement;
-  private settingsPushLabelEl!: HTMLElement;
-  private pushEnabledCheckboxEl!: HTMLInputElement;
-  private settingsPushEnableTextEl!: HTMLElement;
-  private pushMatchCheckboxEl!: HTMLInputElement;
-  private settingsPushMatchTextEl!: HTMLElement;
-  private pushMessageCheckboxEl!: HTMLInputElement;
-  private settingsPushMessageTextEl!: HTMLElement;
-  private settingsPushHintEl!: HTMLElement;
-  private settingsPushStatusEl!: HTMLElement;
-  private settingsPushPermissionBtnEl!: HTMLButtonElement;
-  private settingsBuildVersionEl!: HTMLElement;
-  private inactivityNoticeEl!: HTMLElement;
-
-  // Notificação não-bloqueante + Modal de Conclusão de Cadastro (Truman & Mãezinha)
-  private regBannerEl!: HTMLElement;
-  private regBannerTitleEl!: HTMLElement;
-  private regBannerDescEl!: HTMLElement;
-  private regBannerActionBtnEl!: HTMLButtonElement;
-  private regBannerDismissBtnEl!: HTMLButtonElement;
-  private regBannerDismissed = false;
-  private regStatusBadgeEl!: HTMLElement;
-  private regAccountCompleteBtnEl!: HTMLButtonElement;
-  private regModalEl!: HTMLElement;
-  private regModalTitleEl!: HTMLElement;
-  private regModalDescEl!: HTMLElement;
-  private regGoogleCardEl!: HTMLElement;
-  private regGoogleLabelEl!: HTMLElement;
-  private regGoogleBtnEl!: HTMLButtonElement;
-  private regGoogleBtnTextEl!: HTMLElement;
-  private regGoogleStatusEl!: HTMLElement;
-  private regFormEl!: HTMLFormElement;
-  private regUsernameInput!: HTMLInputElement;
-  private regUsernameHintEl!: HTMLElement;
-  private regPhoneField!: PhoneInputField;
-  private regPhonePreviewEl!: HTMLElement;
-  private regEmailLabelEl!: HTMLLabelElement;
-  private regEmailInput!: HTMLInputElement;
-  private regEmailHintEl!: HTMLElement;
-  private regPinLabelEl!: HTMLLabelElement;
-  private regPinInput!: HTMLInputElement;
-  private regPinToggleBtnEl!: HTMLButtonElement;
-  private regPinHintEl!: HTMLElement;
-  private regErrorEl!: HTMLElement;
-  private regSubmitBtnEl!: HTMLButtonElement;
-  private regCancelBtnEl!: HTMLButtonElement;
   private regActiveSession: UserSession | null = null;
 
-  // Modal inline de Denúncia (Reports)
-  private reportModalEl!: HTMLElement;
-  private reportModalTitleEl!: HTMLElement;
-  private reportTargetLabelEl!: HTMLElement;
-  private reportReasonLabelEl!: HTMLElement;
-  private reportReasonSelectEl!: HTMLSelectElement;
-  private reportDetailsInputEl!: HTMLTextAreaElement;
-  private reportErrorEl!: HTMLElement;
-  private reportSubmitBtnEl!: HTMLButtonElement;
-  private reportCancelBtnEl!: HTMLButtonElement;
   private activeReportContext: {
     targetUid: string;
     targetTalk2tmId?: string;
@@ -753,27 +476,7 @@ export class ChatUI {
     itemRefId?: string;
     evidenceSnapshot: string;
   } | null = null;
-
-  // Folha de Partilha / Recomendar a um amigo & Confirmação de Bloqueio
-  private shareSheetModalEl!: HTMLElement;
-  private shareSheetTitleEl!: HTMLElement;
-  private shareSheetDescEl!: HTMLElement;
-  private shareSheetWhatsappEl!: HTMLAnchorElement;
-  private shareSheetCopyBtnEl!: HTMLButtonElement;
-  private shareSheetDismissBtnEl!: HTMLButtonElement;
-
-  private blockedDoneModalEl!: HTMLElement;
-  private blockedDoneTitleEl!: HTMLElement;
-  private blockedDoneDescEl!: HTMLElement;
-  private blockedDoneOkBtnEl!: HTMLButtonElement;
   private lastBlockedName = '';
-
-  // Modal discreto de desambiguação de perfil (1 PIN -> N contas)
-  private accountPickerModalEl!: HTMLElement;
-  private accountPickerTitleEl!: HTMLElement;
-  private accountPickerDescEl!: HTMLElement;
-  private accountPickerListEl!: HTMLElement;
-  private accountPickerCancelBtnEl!: HTMLButtonElement;
   private accountPickerOnCancel: (() => void) | null = null;
 
   private renderedMessageIds: Set<string> = new Set();
@@ -802,14 +505,12 @@ export class ChatUI {
     this.appWrapper.id = 'talk2tm-app';
     this.appWrapper.className = 'talk2tm-shell';
 
-    // Notificação Fina de Instalação PWA
     this.pwaPromptBar = new PWAPromptBar(this.appWrapper, {
       onInstalled: () => {
         this.events.onPwaInstalled?.();
       },
     });
 
-    // 1. Tela de entrada direta Talk2TM
     this.lockScreen = new Talk2TMLockScreen(this.appWrapper, {
       onCheckCustomPin: this.events.onCheckCustomPin,
       onLoginWithIdentifier: this.events.onLoginWithIdentifier,
@@ -833,7 +534,193 @@ export class ChatUI {
       extractError: (err) => this.extractReadableError(err),
     });
 
-    // 2. Cabeçalho Minimalista
+    this.buildHeaderDOM();
+
+    this.mainEl = document.createElement('main');
+    this.mainEl.className = 'ttm-main';
+
+    this.passRefs = buildPassEntryViewDom({
+      onUnlockByPin: (pin) => this.events.onUnlockByPin(pin),
+      onShowOnboarding: () => this.showOnboardingView(),
+      onShowRecovery: () => this.showRecoveryView(),
+      onShowLogin: () => this.showLoginView(),
+      onLockToCalculator: () => this.events.onLockToCalculator(),
+    });
+
+    this.landingRefs = buildReferralLandingViewDom({
+      onAcceptCta: () => this.showOnboardingView(),
+      onAlreadyMember: () => this.showLockView(),
+    });
+
+    this.onboardingRefs = buildOnboardingViewDom({
+      getPendingActivationEmail: () => this.pendingActivationEmail,
+      onCreateIdentity: this.events.onCreateIdentity,
+      onCheckEmailActivation: this.events.onCheckEmailActivation,
+      onResendActivationEmail: this.events.onResendActivationEmail,
+      onCancelPendingActivation: this.events.onCancelPendingActivation,
+      onReturnToEntry: () => this.returnToEntryScreen(),
+      extractError: (err) => this.extractReadableError(err),
+    });
+
+    this.recoveryRefs = buildRecoveryViewDom({
+      getActiveOobCode: () => this.activeOobCode,
+      clearActiveOob: () => {
+        this.activeOobCode = null;
+        this.activeOobEmail = null;
+      },
+      onSendPasswordResetEmail: this.events.onSendPasswordResetEmail,
+      onCompleteInAppPasswordReset: this.events.onCompleteInAppPasswordReset,
+      onReturnToEntry: () => this.returnToEntryScreen(),
+      extractError: (err) => this.extractReadableError(err),
+    });
+
+    this.buildDatingPanelInstance();
+
+    this.connectRefs = buildConnectViewDom({
+      datingRootEl: this.datingPanel.rootEl,
+      formatBuildVersionText: () => this.formatBuildVersionText(),
+      onSetDestination: (dest) => this.setHubDestination(dest),
+      onSetConnectSubtab: (tab) => this.setConnectSubtab(tab),
+      onOpenProfileEditor: () => this.datingPanel.openProfileEditor(),
+      onShowCompleteRegistration: () => {
+        if (this.currentSession) {
+          this.showCompleteRegistrationModal(this.currentSession);
+        }
+      },
+      getCurrentSession: () => this.currentSession,
+      getInviteMode: () => this.inviteMode,
+      onSetInviteMode: (mode) => this.setInviteSearchMode(mode),
+      getPendingDirectInviteUsername: () => this.pendingDirectInviteUsername,
+      onClearPendingDirectInvite: () => {
+        this.setPendingDirectInviteUsername(null);
+        this.events.onDismissPendingDirectInvite?.();
+      },
+      onSubmitDirectUsernameInvite: (username) => this.submitDirectUsernameInvite(username),
+      onSendInvite: this.events.onSendInvite,
+      onChangeLocalPin: this.events.onChangeLocalPin,
+      onDeleteOwnAccount: this.events.onDeleteOwnAccount,
+      getIsDeleteConfirmPending: () => this.isDeleteConfirmPending,
+      onRequestDeleteConfirm: () => {
+        this.isDeleteConfirmPending = true;
+        this.connectRefs.connectDeleteSubmitBtnEl.classList.add('is-confirming');
+        this.connectRefs.connectDeleteSubmitBtnEl.textContent = t('safety.deleteAccountConfirmBtn');
+        if (this.deleteConfirmTimerId) clearTimeout(this.deleteConfirmTimerId);
+        this.deleteConfirmTimerId = setTimeout(() => {
+          this.resetDeleteAccountConfirmState();
+        }, 4000);
+      },
+      onClearDeleteConfirm: () => {
+        if (this.deleteConfirmTimerId) {
+          clearTimeout(this.deleteConfirmTimerId);
+          this.deleteConfirmTimerId = null;
+        }
+        this.isDeleteConfirmPending = false;
+      },
+      onResetDeleteAccountConfirm: () => this.resetDeleteAccountConfirmState(),
+      onChatSearchInput: (query) => {
+        this.chatSearchQuery = query;
+        this.renderConversationsList();
+      },
+      getLastReferralSummary: () => this.lastReferralSummary,
+      onTrackReferralShare: this.events.onTrackReferralShare,
+      onUpdateReferralSummary: (next) => this.updateReferralMetrics(next),
+      getDirectProfileUrl: () => this.directProfileUrl,
+      onSaveAccountPrivacy: this.events.onSaveAccountPrivacy,
+      onRequestAddAccount: this.events.onRequestAddAccount,
+      onShowTemporaryNotice: (text) => this.showTemporaryNotice(text),
+      onShowConnectFeedback: (text, isError) => this.showConnectFeedback(text, isError),
+      setInlineFeedback: (el, text, isError) => this.setInlineFeedback(el, text, isError),
+      extractError: (err) => this.extractReadableError(err),
+      onRegBannerDismissed: () => {
+        // Banner dismissal tracked in UI state
+      },
+    });
+
+    this.chatRefs = buildChatViewDom({
+      getIsSelectionMode: () => this.isSelectionMode,
+      getRenderedMessageCount: () => this.renderedMessageIds.size,
+      onLoadOlder: () => this.events.onLoadOlder(),
+      onExitSelectionMode: () => this.exitSelectionMode(),
+      onSelectAllMessages: () => {
+        if (this.renderedMessageIds.size === 0) {
+          this.showTemporaryNotice(t('chat.noMessages'));
+          return;
+        }
+        this.selectAllMessages();
+      },
+      onToggleSelectAll: () => this.toggleSelectAll(),
+      onDeleteSelectedClick: () => this.handleDeleteBtnClick(),
+      onOpenProposeActivity: () => {
+        if (!this.currentSession?.conversationId || !this.currentChatPartnerUid || this.isChatBlocked) return;
+        const myUid = this.currentSession.userId;
+        const existing = findActiveActivityForConversation(
+          this.activities,
+          myUid,
+          this.currentSession.conversationId,
+          this.currentChatPartnerUid
+        );
+        if (existing && (existing.status === 'open' || existing.status === 'modified' || existing.status === 'confirmed')) {
+          this.openActivityProposalModal({ mode: 'edit', activity: existing });
+        } else {
+          const activeMatch = this.findActiveMatchForPeer(this.currentChatPartnerUid);
+          this.openActivityProposalModal({
+            mode: 'create',
+            peerUid: this.currentChatPartnerUid,
+            conversationId: this.currentSession.conversationId,
+            matchId: activeMatch?.matchId || null,
+          });
+        }
+      },
+      onOpenChatMediaComposer: () => {
+        if (
+          this.isChatBlocked ||
+          !this.currentSession?.talk2tmId ||
+          !this.currentSession?.conversationId ||
+          !this.currentChatPartnerUid ||
+          !this.events.onSendChatMedia
+        ) {
+          return;
+        }
+        const convId = this.currentSession.conversationId;
+        const peerUid = this.currentChatPartnerUid;
+        this.mediaComposerModal.open({
+          context: 'chat',
+          targetName: this.currentChatPartnerName || t('connect.defaultContact'),
+          initialMode: 'photo',
+          allowViewOnce: true,
+          onSend: async ({ asset, viewOnce, signal, onProgress }) => {
+            await this.events.onSendChatMedia!({
+              conversationId: convId,
+              peerUid,
+              asset,
+              viewOnce,
+              signal,
+              onProgress,
+            });
+          },
+        });
+      },
+      onPersistDraft: () => this.persistUnsentDraftBeforeReload(),
+      onSendMessage: (text) => this.events.onSendMessage(text),
+    });
+    this.updateInactivityBadge();
+
+    this.mainEl.appendChild(this.passRefs.viewEl);
+    this.mainEl.appendChild(this.landingRefs.viewEl);
+    this.mainEl.appendChild(this.onboardingRefs.viewEl);
+    this.mainEl.appendChild(this.recoveryRefs.viewEl);
+    this.mainEl.appendChild(this.connectRefs.connectViewEl);
+    this.mainEl.appendChild(this.chatRefs.chatViewEl);
+    this.appWrapper.appendChild(this.mainEl);
+
+    this.mediaComposerModal = new MediaCaptureComposerModal(this.appWrapper);
+    this.mediaLightboxModal = new MediaVaultLightboxModal(this.appWrapper);
+
+    this.container.appendChild(this.appWrapper);
+    this.showLockView();
+  }
+
+  private buildHeaderDOM(): void {
     this.headerEl = document.createElement('header');
     this.headerEl.id = 'chat-header';
     this.headerEl.className = 'ttm-header';
@@ -867,7 +754,6 @@ export class ChatUI {
     this.statusEl.setAttribute('aria-label', initialNetTitle);
     this.statusEl.innerHTML = this.getNetworkIconSvg();
 
-    // Ações do cabeçalho sistematizadas
     this.headerBackBtnEl = document.createElement('button');
     this.headerBackBtnEl.type = 'button';
     this.headerBackBtnEl.className = 'ttm-btn ttm-btn-def ttm-btn-icon ttm-btn-back';
@@ -891,16 +777,15 @@ export class ChatUI {
       this.events.onShowConnectHub?.();
     });
 
-    const settingsBtn = document.createElement('button');
-    settingsBtn.type = 'button';
-    settingsBtn.className = 'ttm-btn ttm-btn-def ttm-btn-icon';
-    settingsBtn.innerHTML = this.getSettingsIconSvg();
-    settingsBtn.title = t('chat.settingsTitle');
-    settingsBtn.setAttribute('aria-label', t('chat.settingsBtn'));
-    settingsBtn.addEventListener('click', () => {
+    this.settingsBtnEl = document.createElement('button');
+    this.settingsBtnEl.type = 'button';
+    this.settingsBtnEl.className = 'ttm-btn ttm-btn-def ttm-btn-icon';
+    this.settingsBtnEl.innerHTML = this.getSettingsIconSvg();
+    this.settingsBtnEl.title = t('chat.settingsTitle');
+    this.settingsBtnEl.setAttribute('aria-label', t('chat.settingsBtn'));
+    this.settingsBtnEl.addEventListener('click', () => {
       this.openSettingsModal();
     });
-    this.settingsBtnEl = settingsBtn;
 
     this.lockAppBtnEl = document.createElement('button');
     this.lockAppBtnEl.type = 'button';
@@ -913,7 +798,7 @@ export class ChatUI {
     });
 
     headerActions.appendChild(this.connectionsBtnEl);
-    headerActions.appendChild(settingsBtn);
+    headerActions.appendChild(this.settingsBtnEl);
     headerActions.appendChild(this.lockAppBtnEl);
 
     const headerTopRow = document.createElement('div');
@@ -930,2008 +815,9 @@ export class ChatUI {
     this.headerEl.appendChild(headerTopRow);
     this.headerEl.appendChild(this.roomInfoEl);
     this.appWrapper.appendChild(this.headerEl);
-
-    // 3. Área Principal
-    this.mainEl = document.createElement('main');
-    this.mainEl.className = 'ttm-main';
-
-    this.buildPassEntryView();
-    this.buildReferralLandingView();
-    this.buildOnboardingView();
-    this.buildRecoveryView();
-    this.buildConnectView();
-    this.buildChatView();
-    this.buildSettingsModal();
-    this.buildReportModal();
-    this.buildShareSheetModal();
-    this.buildBlockedDoneModal();
-    this.buildAccountPickerModal();
-    this.buildPublicProfileModal();
-    this.buildEmailActivationGateModal();
-    this.buildCompleteRegistrationModal();
-    this.buildActivityProposalModal();
-
-    this.mainEl.appendChild(this.passViewEl);
-    this.mainEl.appendChild(this.landingViewEl);
-    this.mainEl.appendChild(this.onboardingViewEl);
-    this.mainEl.appendChild(this.recoveryViewEl);
-    this.mainEl.appendChild(this.connectViewEl);
-    this.mainEl.appendChild(this.chatViewEl);
-    this.appWrapper.appendChild(this.mainEl);
-    this.appWrapper.appendChild(this.settingsModalEl);
-    this.appWrapper.appendChild(this.reportModalEl);
-    this.appWrapper.appendChild(this.shareSheetModalEl);
-    this.appWrapper.appendChild(this.blockedDoneModalEl);
-    this.appWrapper.appendChild(this.accountPickerModalEl);
-    this.appWrapper.appendChild(this.publicProfileModalEl);
-    this.appWrapper.appendChild(this.emailGateModalEl);
-    this.appWrapper.appendChild(this.regModalEl);
-    this.appWrapper.appendChild(this.activityModalEl);
-
-    this.mediaComposerModal = new MediaCaptureComposerModal(this.appWrapper);
-    this.mediaLightboxModal = new MediaVaultLightboxModal(this.appWrapper);
-
-    this.container.appendChild(this.appWrapper);
-
-    // Inicia na tela direta Talk2TM
-    this.showLockView();
   }
 
-  private createPinInputWithToggle(
-    id: string,
-    placeholder: string,
-    maxLength: number = 128,
-    autocomplete: AutoFill = 'off'
-  ): { wrapper: HTMLElement; input: HTMLInputElement; toggleBtn: HTMLButtonElement } {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'ttm-input-group';
-
-    const input = document.createElement('input');
-    input.type = 'password';
-    input.id = id;
-    input.className = 'ttm-input ttm-input-with-toggle';
-    input.placeholder = placeholder;
-    input.maxLength = maxLength;
-    input.inputMode = 'numeric';
-    input.setAttribute('pattern', '[0-9]*');
-    input.autocomplete = autocomplete;
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'ttm-toggle-vis-btn';
-    toggleBtn.textContent = t('common.show');
-    toggleBtn.setAttribute('aria-label', t('pass.pinVisToggleAria'));
-    toggleBtn.addEventListener('click', () => {
-      const showing = input.type === 'text';
-      input.type = showing ? 'password' : 'text';
-      toggleBtn.textContent = showing ? t('common.show') : t('common.hide');
-    });
-
-    wrapper.appendChild(input);
-    wrapper.appendChild(toggleBtn);
-    return { wrapper, input, toggleBtn };
-  }
-
-  private updatePhonePreview(
-    raw: string,
-    res: PhoneNormalizationResult,
-    country: PhoneCountry,
-    previewEl: HTMLElement,
-    mode: 'onboarding' | 'recovery' | 'connect' = 'onboarding'
-  ): void {
-    const trimmed = raw.trim();
-    const countryName = getCountryDisplayName(country);
-    if (!trimmed) {
-      if (mode === 'recovery') {
-        previewEl.textContent = t('phone.previewRecovery', {
-          flag: country.flag,
-          country: countryName,
-          dialCode: country.dialCode,
-        });
-      } else if (mode === 'connect') {
-        previewEl.textContent = t('phone.previewConnect', {
-          flag: country.flag,
-          country: countryName,
-          dialCode: country.dialCode,
-        });
-      } else {
-        previewEl.textContent = t('phone.previewOnboarding', {
-          flag: country.flag,
-          country: countryName,
-          dialCode: country.dialCode,
-        });
-      }
-      previewEl.classList.remove('is-valid', 'is-invalid');
-      return;
-    }
-    if (res.valid && res.e164) {
-      previewEl.textContent =
-        mode === 'connect'
-          ? t('phone.previewValidConnect', { e164: res.e164 })
-          : t('phone.previewValidStandard', { e164: res.e164 });
-      previewEl.classList.add('is-valid');
-      previewEl.classList.remove('is-invalid');
-    } else {
-      previewEl.textContent = res.error || t('phone.invalidFormat');
-      previewEl.classList.add('is-invalid');
-      previewEl.classList.remove('is-valid');
-    }
-  }
-
-  /**
-   * Caixa Única de Digitação de PIN (Acesso pelo botão discreto DEG)
-   */
-  private buildPassEntryView(): void {
-    this.passViewEl = document.createElement('div');
-    this.passViewEl.id = 'ttm-pass-view';
-    this.passViewEl.className = 'ttm-pass-box';
-    this.passViewEl.style.display = 'none';
-
-    const titleEl = document.createElement('h1');
-    titleEl.className = 'ttm-title';
-    titleEl.textContent = 'Talk2TM';
-
-    this.passSubtitleEl = document.createElement('p');
-    this.passSubtitleEl.className = 'ttm-subtitle';
-    this.passSubtitleEl.textContent = t('pass.subtitleWithVault');
-
-    const formEl = document.createElement('form');
-    formEl.className = 'ttm-form';
-
-    const pinField = this.createPinInputWithToggle(
-      'ttm-single-pass',
-      t('pass.pinPlaceholder'),
-      128,
-      'off'
-    );
-    this.singlePassInput = pinField.input;
-    this.passPinToggleBtnEl = pinField.toggleBtn;
-    this.singlePassInput.maxLength = 128;
-    this.singlePassInput.inputMode = 'text';
-    this.singlePassInput.removeAttribute('pattern');
-
-    this.passErrorEl = document.createElement('div');
-    this.passErrorEl.className = 'ttm-error';
-    this.passErrorEl.textContent = '';
-
-    const enterBtn = document.createElement('button');
-    enterBtn.type = 'submit';
-    enterBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    enterBtn.textContent = t('pass.signInBtn');
-    this.passEnterBtnEl = enterBtn;
-
-    const createAccountBtn = document.createElement('button');
-    createAccountBtn.type = 'button';
-    createAccountBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    createAccountBtn.textContent = t('pass.createBtn');
-    createAccountBtn.addEventListener('click', () => {
-      this.showOnboardingView();
-    });
-    this.passCreateBtnEl = createAccountBtn;
-
-    const recoverAccountBtn = document.createElement('button');
-    recoverAccountBtn.type = 'button';
-    recoverAccountBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    recoverAccountBtn.textContent = t('pass.recoverBtn');
-    recoverAccountBtn.addEventListener('click', () => {
-      this.showRecoveryView();
-    });
-    this.passRecoverBtnEl = recoverAccountBtn;
-
-    const passLoginBtn = document.createElement('button');
-    passLoginBtn.type = 'button';
-    passLoginBtn.className = 'ttm-link-btn';
-    passLoginBtn.textContent = t('login.useLoginLink');
-    passLoginBtn.addEventListener('click', () => {
-      this.showLoginView();
-    });
-    this.passLoginBtnEl = passLoginBtn;
-
-    const backToCalcBtn = document.createElement('button');
-    backToCalcBtn.type = 'button';
-    backToCalcBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    backToCalcBtn.textContent = t('common.back');
-    backToCalcBtn.addEventListener('click', () => {
-      this.events.onLockToCalculator();
-    });
-    this.backToLockBtnEl = backToCalcBtn;
-
-    formEl.appendChild(pinField.wrapper);
-    formEl.appendChild(this.passErrorEl);
-    formEl.appendChild(enterBtn);
-    formEl.appendChild(createAccountBtn);
-    formEl.appendChild(recoverAccountBtn);
-    formEl.appendChild(backToCalcBtn);
-    formEl.appendChild(passLoginBtn);
-
-    formEl.addEventListener('submit', (e) => {
-      e.preventDefault();
-      this.passErrorEl.textContent = '';
-      const pin = this.singlePassInput.value.trim();
-
-      if (!pin) {
-        this.passErrorEl.textContent = t('lock.enterPinPrompt');
-        return;
-      }
-
-      this.events.onUnlockByPin(pin);
-    });
-
-    this.passViewEl.appendChild(titleEl);
-    this.passViewEl.appendChild(this.passSubtitleEl);
-    this.passViewEl.appendChild(formEl);
-  }
-
-  /**
-   * Cadastro Ultraminimalista (4 campos):
-   * 1. Nome / Utilizador
-   * 2. Número de telefone (declarado, com normalização +244 / internacional)
-   * 3. PIN numérico de 4 a 8 dígitos
-   * 4. Confirmar PIN
-   * + Passo 2: Definição de Chave Pessoal fácil de lembrar (regras claras, zero custos, sem SMS/e-mail).
-   */
-  private buildReferralLandingView(): void {
-    this.landingViewEl = document.createElement('section');
-    this.landingViewEl.id = 'ttm-landing-view';
-    this.landingViewEl.className = 'ttm-landing-box';
-    this.landingViewEl.style.display = 'none';
-
-    const card = document.createElement('div');
-    card.className = 'ttm-landing-card';
-
-    const emblem = document.createElement('div');
-    emblem.className = 'ttm-landing-emblem';
-    emblem.innerHTML = `<svg width="42" height="42" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <rect x="4" y="4" width="56" height="56" rx="16" stroke="currentColor" stroke-width="2.5"/>
-      <path d="M18 22h28v18a4 4 0 0 1-4 4H28l-8 6v-6h-2a4 4 0 0 1-4-4V26a4 4 0 0 1 4-4Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
-      <path d="M26 30h12M26 35h8" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-    </svg>`;
-
-    this.landingKickerEl = document.createElement('div');
-    this.landingKickerEl.className = 'ttm-landing-kicker';
-
-    this.landingTitleEl = document.createElement('h1');
-    this.landingTitleEl.className = 'ttm-landing-title';
-
-    this.landingSubtitleEl = document.createElement('p');
-    this.landingSubtitleEl.className = 'ttm-landing-subtitle';
-
-    const pointsList = document.createElement('ul');
-    pointsList.className = 'ttm-landing-points';
-    this.landingBullet1El = document.createElement('li');
-    this.landingBullet2El = document.createElement('li');
-    this.landingBullet3El = document.createElement('li');
-    pointsList.appendChild(this.landingBullet1El);
-    pointsList.appendChild(this.landingBullet2El);
-    pointsList.appendChild(this.landingBullet3El);
-
-    this.landingCtaBtnEl = document.createElement('button');
-    this.landingCtaBtnEl.type = 'button';
-    this.landingCtaBtnEl.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.landingCtaBtnEl.addEventListener('click', () => {
-      this.showOnboardingView();
-    });
-
-    this.landingSecondaryBtnEl = document.createElement('button');
-    this.landingSecondaryBtnEl.type = 'button';
-    this.landingSecondaryBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    this.landingSecondaryBtnEl.addEventListener('click', () => {
-      this.showLockView();
-    });
-
-    card.appendChild(emblem);
-    card.appendChild(this.landingKickerEl);
-    card.appendChild(this.landingTitleEl);
-    card.appendChild(this.landingSubtitleEl);
-    card.appendChild(pointsList);
-    card.appendChild(this.landingCtaBtnEl);
-    card.appendChild(this.landingSecondaryBtnEl);
-    this.landingViewEl.appendChild(card);
-    this.updateReferralLandingLocale();
-  }
-
-  private buildOnboardingView(): void {
-    this.onboardingViewEl = document.createElement('div');
-    this.onboardingViewEl.id = 'ttm-onboarding-view';
-    this.onboardingViewEl.className = 'ttm-onboarding-box';
-    this.onboardingViewEl.style.display = 'none';
-
-    const cardEl = document.createElement('div');
-    cardEl.className = 'ttm-onboarding-card';
-
-    const titleEl = document.createElement('h1');
-    titleEl.className = 'ttm-title';
-    titleEl.textContent = t('onboarding.title');
-    this.onboardingTitleEl = titleEl;
-
-    const subtitleEl = document.createElement('p');
-    subtitleEl.className = 'ttm-subtitle';
-    subtitleEl.textContent = t('onboarding.subtitle');
-    this.onboardingSubtitleEl = subtitleEl;
-
-    this.onboardingRefBannerEl = document.createElement('div');
-    this.onboardingRefBannerEl.className = 'ttm-onboarding-ref-banner';
-    this.onboardingRefBannerEl.style.display = 'none';
-
-    this.onboardingFormEl = document.createElement('form');
-    this.onboardingFormEl.className = 'ttm-form';
-
-    this.onboardingNameInput = document.createElement('input');
-    this.onboardingNameInput.type = 'text';
-    this.onboardingNameInput.id = 'ttm-onboarding-name';
-    this.onboardingNameInput.className = 'ttm-input ttm-input-left';
-    this.onboardingNameInput.placeholder = t('onboarding.namePlaceholder');
-    this.onboardingNameInput.maxLength = 24;
-    this.onboardingNameInput.autocomplete = 'username';
-    this.onboardingNameInput.autocapitalize = 'none';
-
-    this.onboardingUsernameHintEl = document.createElement('div');
-    this.onboardingUsernameHintEl.className = 'ttm-field-hint';
-    this.onboardingUsernameHintEl.textContent = '';
-    this.onboardingUsernameHintEl.style.display = 'none';
-
-    this.onboardingNameInput.addEventListener('input', () => {
-      const raw = this.onboardingNameInput.value;
-      if (!raw.trim()) {
-        this.onboardingUsernameHintEl.textContent = '';
-        this.onboardingUsernameHintEl.style.display = 'none';
-        this.onboardingUsernameHintEl.classList.remove('is-valid', 'is-invalid');
-        return;
-      }
-      const check = validateUsername(raw);
-      if (check.valid) {
-        this.onboardingUsernameHintEl.textContent = `@${check.username}`;
-        this.onboardingUsernameHintEl.style.display = 'block';
-        this.onboardingUsernameHintEl.classList.add('is-valid');
-        this.onboardingUsernameHintEl.classList.remove('is-invalid');
-      } else {
-        this.onboardingUsernameHintEl.textContent = check.error || t('err.usernameFormat');
-        this.onboardingUsernameHintEl.style.display = 'block';
-        this.onboardingUsernameHintEl.classList.add('is-invalid');
-        this.onboardingUsernameHintEl.classList.remove('is-valid');
-      }
-    });
-
-    this.onboardingPhonePreviewEl = document.createElement('div');
-    this.onboardingPhonePreviewEl.className = 'ttm-field-hint';
-
-    this.onboardingPhoneField = createPhoneInputField({
-      id: 'ttm-onboarding-phone',
-      placeholder: t('onboarding.phonePlaceholder'),
-      autocomplete: 'tel',
-      onChange: (raw, res, country) => {
-        this.updatePhonePreview(raw, res, country, this.onboardingPhonePreviewEl, 'onboarding');
-      },
-    });
-    this.updatePhonePreview(
-      '',
-      { valid: false },
-      this.onboardingPhoneField.getCountry(),
-      this.onboardingPhonePreviewEl,
-      'onboarding'
-    );
-
-    this.onboardingEmailInput = document.createElement('input');
-    this.onboardingEmailInput.type = 'email';
-    this.onboardingEmailInput.id = 'ttm-onboarding-email';
-    this.onboardingEmailInput.name = 'email';
-    this.onboardingEmailInput.className = 'ttm-input ttm-input-left';
-    this.onboardingEmailInput.placeholder = t('onboarding.emailPlaceholder');
-    this.onboardingEmailInput.maxLength = 120;
-    this.onboardingEmailInput.autocomplete = 'email';
-    this.onboardingEmailInput.inputMode = 'email';
-
-    this.onboardingEmailHintEl = document.createElement('div');
-    this.onboardingEmailHintEl.className = 'ttm-field-hint';
-    this.onboardingEmailHintEl.textContent = '';
-    this.onboardingEmailHintEl.style.display = 'none';
-
-    this.onboardingEmailInput.addEventListener('input', () => {
-      const raw = this.onboardingEmailInput.value.trim();
-      if (!raw) {
-        this.onboardingEmailHintEl.textContent = '';
-        this.onboardingEmailHintEl.style.display = 'none';
-        this.onboardingEmailHintEl.classList.remove('is-valid', 'is-invalid');
-        return;
-      }
-      const check = validateAccountEmail(raw);
-      if (check.valid && check.email) {
-        this.onboardingEmailHintEl.textContent = '';
-        this.onboardingEmailHintEl.style.display = 'none';
-        this.onboardingEmailHintEl.classList.add('is-valid');
-        this.onboardingEmailHintEl.classList.remove('is-invalid');
-      } else {
-        this.onboardingEmailHintEl.textContent = check.error || t('onboarding.emailInvalid');
-        this.onboardingEmailHintEl.style.display = 'block';
-        this.onboardingEmailHintEl.classList.add('is-invalid');
-        this.onboardingEmailHintEl.classList.remove('is-valid');
-      }
-    });
-
-    const pin1 = this.createPinInputWithToggle(
-      'ttm-onboarding-pin',
-      t('onboarding.pinPlaceholder'),
-      128,
-      'off'
-    );
-    this.onboardingPinInput = pin1.input;
-    this.onboardingPinToggleBtn1El = pin1.toggleBtn;
-
-    this.onboardingErrorEl = document.createElement('div');
-    this.onboardingErrorEl.className = 'ttm-error';
-    this.onboardingErrorEl.textContent = '';
-
-    this.onboardingSubmitBtn = document.createElement('button');
-    this.onboardingSubmitBtn.type = 'submit';
-    this.onboardingSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
-
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    backBtn.textContent = t('common.back');
-    backBtn.addEventListener('click', () => {
-      this.returnToEntryScreen();
-    });
-    this.onboardingBackBtnEl = backBtn;
-
-    this.onboardingFormEl.appendChild(this.onboardingNameInput);
-    this.onboardingFormEl.appendChild(this.onboardingUsernameHintEl);
-    this.onboardingFormEl.appendChild(this.onboardingPhoneField.wrapper);
-    this.onboardingFormEl.appendChild(this.onboardingPhonePreviewEl);
-    this.onboardingFormEl.appendChild(this.onboardingEmailInput);
-    this.onboardingFormEl.appendChild(this.onboardingEmailHintEl);
-    this.onboardingFormEl.appendChild(pin1.wrapper);
-    this.onboardingFormEl.appendChild(this.onboardingErrorEl);
-    this.onboardingFormEl.appendChild(this.onboardingSubmitBtn);
-    this.onboardingFormEl.appendChild(backBtn);
-
-    // Painel de Ativação Pendente por E-mail (bloqueia entrada até clicar no link de ativação)
-    this.pendingActivationBoxEl = document.createElement('div');
-    this.pendingActivationBoxEl.className = 'ttm-recovery-confirm-box';
-    this.pendingActivationBoxEl.style.display = 'none';
-
-    this.pendingActivationTitleEl = document.createElement('div');
-    this.pendingActivationTitleEl.className = 'ttm-recovery-title';
-    this.pendingActivationTitleEl.textContent = t('activation.title');
-
-    this.pendingActivationDescEl = document.createElement('p');
-    this.pendingActivationDescEl.className = 'ttm-onboarding-tip';
-    this.pendingActivationDescEl.textContent = '';
-
-    this.pendingActivationFeedbackEl = document.createElement('div');
-    this.pendingActivationFeedbackEl.className = 'ttm-field-hint';
-    this.pendingActivationFeedbackEl.textContent = '';
-
-    this.pendingActivationCheckBtn = document.createElement('button');
-    this.pendingActivationCheckBtn.type = 'button';
-    this.pendingActivationCheckBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.pendingActivationCheckBtn.textContent = t('activation.checkBtn');
-    this.pendingActivationCheckBtn.addEventListener('click', async () => {
-      if (!this.events.onCheckEmailActivation) return;
-      this.pendingActivationFeedbackEl.textContent = '';
-      this.pendingActivationFeedbackEl.classList.remove('is-valid', 'is-invalid');
-      this.pendingActivationCheckBtn.disabled = true;
-      this.pendingActivationCheckBtn.textContent = t('activation.checkingBtn');
-      try {
-        const res = await this.events.onCheckEmailActivation();
-        if (!res.verified) {
-          this.pendingActivationFeedbackEl.textContent = t('activation.notYetConfirmed');
-          this.pendingActivationFeedbackEl.classList.add('is-invalid');
-        }
-      } catch (err: any) {
-        this.pendingActivationFeedbackEl.textContent = this.extractReadableError(err);
-        this.pendingActivationFeedbackEl.classList.add('is-invalid');
-      } finally {
-        this.pendingActivationCheckBtn.disabled = false;
-        this.pendingActivationCheckBtn.textContent = t('activation.checkBtn');
-      }
-    });
-
-    this.pendingActivationResendBtn = document.createElement('button');
-    this.pendingActivationResendBtn.type = 'button';
-    this.pendingActivationResendBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    this.pendingActivationResendBtn.textContent = t('activation.resendBtn');
-    this.pendingActivationResendBtn.addEventListener('click', async () => {
-      if (!this.events.onResendActivationEmail) return;
-      this.pendingActivationFeedbackEl.textContent = '';
-      this.pendingActivationFeedbackEl.classList.remove('is-valid', 'is-invalid');
-      this.pendingActivationResendBtn.disabled = true;
-      this.pendingActivationResendBtn.textContent = t('activation.resendingBtn');
-      try {
-        const res = await this.events.onResendActivationEmail();
-        if (!res.alreadyVerified) {
-          this.pendingActivationFeedbackEl.textContent = t('activation.resentNotice', {
-            email: res.email || this.pendingActivationEmail,
-          });
-          this.pendingActivationFeedbackEl.classList.add('is-valid');
-        }
-      } catch (err: any) {
-        this.pendingActivationFeedbackEl.textContent = this.extractReadableError(err);
-        this.pendingActivationFeedbackEl.classList.add('is-invalid');
-      } finally {
-        this.pendingActivationResendBtn.disabled = false;
-        this.pendingActivationResendBtn.textContent = t('activation.resendBtn');
-      }
-    });
-
-    this.pendingActivationBackBtn = document.createElement('button');
-    this.pendingActivationBackBtn.type = 'button';
-    this.pendingActivationBackBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    this.pendingActivationBackBtn.textContent = t('common.back');
-    this.pendingActivationBackBtn.addEventListener('click', () => {
-      void this.events.onCancelPendingActivation?.();
-    });
-
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationTitleEl);
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationDescEl);
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationFeedbackEl);
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationCheckBtn);
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationResendBtn);
-    this.pendingActivationBoxEl.appendChild(this.pendingActivationBackBtn);
-
-    this.onboardingFormEl.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.onboardingErrorEl.textContent = '';
-
-      const userCheck = validateUsername(this.onboardingNameInput.value);
-      if (!userCheck.valid) {
-        this.onboardingErrorEl.textContent = userCheck.error || t('onboarding.errNameRequired');
-        return;
-      }
-
-      const phoneCheck = this.onboardingPhoneField.validate();
-      if (!phoneCheck.valid || !phoneCheck.e164) {
-        this.onboardingErrorEl.textContent = phoneCheck.error || t('onboarding.errPhoneInvalid');
-        return;
-      }
-
-      const emailCheck = validateAccountEmail(this.onboardingEmailInput.value);
-      if (!emailCheck.valid || !emailCheck.email) {
-        this.onboardingErrorEl.textContent = emailCheck.error || t('onboarding.errEmailInvalid');
-        return;
-      }
-
-      const pin = this.onboardingPinInput.value.trim();
-
-      if (!/^\d{6,}$/.test(pin)) {
-        this.onboardingErrorEl.textContent = t('onboarding.errPinFormat');
-        return;
-      }
-      const pinValid = await validateLocalPin(pin, true);
-      if (!pinValid.valid) {
-        this.onboardingErrorEl.textContent = pinValid.error || t('onboarding.errPinInvalid');
-        return;
-      }
-
-      if (!this.events.onCreateIdentity) return;
-      this.onboardingSubmitBtn.disabled = true;
-      this.onboardingSubmitBtn.textContent = t('onboarding.creatingBtn');
-      try {
-        await this.events.onCreateIdentity({
-          username: userCheck.username,
-          phone: phoneCheck.e164,
-          email: emailCheck.email,
-          pin,
-        });
-      } catch (err: any) {
-        this.onboardingErrorEl.textContent = this.extractReadableError(err);
-      } finally {
-        this.onboardingSubmitBtn.disabled = false;
-        this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
-      }
-    });
-
-    cardEl.appendChild(titleEl);
-    cardEl.appendChild(subtitleEl);
-    cardEl.appendChild(this.onboardingRefBannerEl);
-    cardEl.appendChild(this.onboardingFormEl);
-    cardEl.appendChild(this.pendingActivationBoxEl);
-    this.onboardingViewEl.appendChild(cardEl);
-  }
-
-  /**
-   * Recuperação de Acesso (exclusivamente via link de e-mail):
-   * 1. Formulário principal com um único campo: E-mail associado à conta
-   * 2. Conclusão in-app ao abrir ?mode=resetPassword&oobCode=... com apenas Novo PIN + Repetir PIN
-   */
-  private buildRecoveryView(): void {
-    this.recoveryViewEl = document.createElement('div');
-    this.recoveryViewEl.id = 'ttm-recovery-view';
-    this.recoveryViewEl.className = 'ttm-onboarding-box';
-    this.recoveryViewEl.style.display = 'none';
-
-    const cardEl = document.createElement('div');
-    cardEl.className = 'ttm-onboarding-card';
-
-    const titleEl = document.createElement('h1');
-    titleEl.className = 'ttm-title';
-    titleEl.textContent = t('recovery.title');
-    this.recoveryTitleEl = titleEl;
-
-    const subtitleEl = document.createElement('p');
-    subtitleEl.className = 'ttm-subtitle';
-    subtitleEl.textContent = t('recovery.subtitle');
-    this.recoverySubtitleEl = subtitleEl;
-
-    this.recoveryMainFormEl = document.createElement('form');
-    this.recoveryMainFormEl.className = 'ttm-form';
-
-    this.recoveryEmailInput = document.createElement('input');
-    this.recoveryEmailInput.type = 'email';
-    this.recoveryEmailInput.id = 'ttm-recovery-email';
-    this.recoveryEmailInput.name = 'email';
-    this.recoveryEmailInput.className = 'ttm-input ttm-input-left';
-    this.recoveryEmailInput.placeholder = t('recovery.emailPlaceholder');
-    this.recoveryEmailInput.maxLength = 120;
-    this.recoveryEmailInput.autocomplete = 'email';
-    this.recoveryEmailInput.inputMode = 'email';
-
-    const recoveryEmailHint = document.createElement('div');
-    recoveryEmailHint.className = 'ttm-field-hint';
-    recoveryEmailHint.textContent = t('recovery.emailHint');
-    this.recoveryEmailHintEl = recoveryEmailHint;
-
-    this.recoveryFeedbackEl = document.createElement('div');
-    this.recoveryFeedbackEl.className = 'ttm-field-hint';
-    this.recoveryFeedbackEl.textContent = '';
-
-    this.recoverySubmitBtn = document.createElement('button');
-    this.recoverySubmitBtn.type = 'submit';
-    this.recoverySubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.recoverySubmitBtn.textContent = t('recovery.resetSendBtn');
-
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    backBtn.textContent = t('common.back');
-    backBtn.addEventListener('click', () => {
-      this.returnToEntryScreen();
-    });
-    this.recoveryBackBtnEl = backBtn;
-
-    this.recoveryMainFormEl.appendChild(this.recoveryEmailInput);
-    this.recoveryMainFormEl.appendChild(recoveryEmailHint);
-    this.recoveryMainFormEl.appendChild(this.recoveryFeedbackEl);
-    this.recoveryMainFormEl.appendChild(this.recoverySubmitBtn);
-    this.recoveryMainFormEl.appendChild(backBtn);
-
-    this.recoveryMainFormEl.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.recoveryFeedbackEl.textContent = '';
-      this.recoveryFeedbackEl.classList.remove('is-valid', 'is-invalid');
-
-      const rawEmail = this.recoveryEmailInput.value.trim();
-      const emailCheck = validateAccountEmail(rawEmail);
-      if (!emailCheck.valid || !emailCheck.email) {
-        this.recoveryFeedbackEl.textContent = emailCheck.error || t('recovery.resetValidEmail');
-        this.recoveryFeedbackEl.classList.add('is-invalid');
-        return;
-      }
-
-      if (!this.events.onSendPasswordResetEmail) return;
-      this.recoverySubmitBtn.disabled = true;
-      this.recoverySubmitBtn.textContent = t('recovery.resetSendingBtn');
-      try {
-        const res = await this.events.onSendPasswordResetEmail(emailCheck.email);
-        this.recoveryFeedbackEl.textContent = t('recovery.resetSent', { email: res.email });
-        this.recoveryFeedbackEl.classList.add('is-valid');
-      } catch (err: any) {
-        this.recoveryFeedbackEl.textContent = this.extractReadableError(err);
-        this.recoveryFeedbackEl.classList.add('is-invalid');
-      } finally {
-        this.recoverySubmitBtn.disabled = false;
-        this.recoverySubmitBtn.textContent = t('recovery.resetSendBtn');
-      }
-    });
-
-    // Painel 2: Conclusão direta quando aberto via link ?mode=resetPassword&oobCode=...
-    // Exibe exclusivamente "Novo PIN" e "Repetir PIN"
-    this.recoveryOobBoxEl = document.createElement('div');
-    this.recoveryOobBoxEl.className = 'ttm-recovery-confirm-box';
-    this.recoveryOobBoxEl.style.display = 'none';
-
-    const oobTitle = document.createElement('div');
-    oobTitle.className = 'ttm-recovery-title';
-    oobTitle.textContent = t('recovery.oobTitle');
-    this.recoveryOobTitleEl = oobTitle;
-
-    this.recoveryOobEmailLabelEl = document.createElement('p');
-    this.recoveryOobEmailLabelEl.className = 'ttm-onboarding-tip';
-    this.recoveryOobEmailLabelEl.textContent = t('recovery.oobDefaultDesc');
-
-    const oobForm = document.createElement('form');
-    oobForm.className = 'ttm-form';
-
-    const oobPin1 = this.createPinInputWithToggle(
-      'ttm-oob-pin',
-      t('recovery.pinPlaceholder'),
-      128,
-      'off'
-    );
-    this.recoveryOobPinInput = oobPin1.input;
-    this.recoveryOobPinToggleBtn1El = oobPin1.toggleBtn;
-
-    const oobPin2 = this.createPinInputWithToggle(
-      'ttm-oob-pin-confirm',
-      t('recovery.pinConfirmPlaceholder'),
-      128,
-      'off'
-    );
-    this.recoveryOobPinConfirmInput = oobPin2.input;
-    this.recoveryOobPinToggleBtn2El = oobPin2.toggleBtn;
-
-    this.recoveryOobErrorEl = document.createElement('div');
-    this.recoveryOobErrorEl.className = 'ttm-error';
-    this.recoveryOobErrorEl.textContent = '';
-
-    this.recoveryOobSubmitBtn = document.createElement('button');
-    this.recoveryOobSubmitBtn.type = 'submit';
-    this.recoveryOobSubmitBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-large';
-    this.recoveryOobSubmitBtn.textContent = t('recovery.oobSaveBtn');
-
-    const oobCancelBtn = document.createElement('button');
-    oobCancelBtn.type = 'button';
-    oobCancelBtn.className = 'ttm-btn ttm-btn-secondary ttm-btn-large';
-    oobCancelBtn.textContent = t('common.cancel');
-    oobCancelBtn.addEventListener('click', () => {
-      this.activeOobCode = null;
-      this.activeOobEmail = null;
-      this.returnToEntryScreen();
-    });
-    this.recoveryOobCancelBtnEl = oobCancelBtn;
-
-    oobForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.recoveryOobErrorEl.textContent = '';
-      if (!this.activeOobCode) return;
-
-      const newPin = this.recoveryOobPinInput.value.trim();
-      const confirmPin = this.recoveryOobPinConfirmInput.value.trim();
-
-      if (!/^\d{6,}$/.test(newPin)) {
-        this.recoveryOobErrorEl.textContent = t('onboarding.errPinFormat');
-        return;
-      }
-      if (newPin !== confirmPin) {
-        this.recoveryOobErrorEl.textContent = t('onboarding.errPinMismatch');
-        return;
-      }
-      const pinCheck = await validateLocalPin(newPin, false);
-      if (!pinCheck.valid) {
-        this.recoveryOobErrorEl.textContent = pinCheck.error || t('onboarding.errPinInvalid');
-        return;
-      }
-
-      if (!this.events.onCompleteInAppPasswordReset) return;
-      this.recoveryOobSubmitBtn.disabled = true;
-      this.recoveryOobSubmitBtn.textContent = t('recovery.oobSavingBtn');
-      try {
-        await this.events.onCompleteInAppPasswordReset({
-          oobCode: this.activeOobCode,
-          newPin,
-        });
-        this.activeOobCode = null;
-        this.activeOobEmail = null;
-      } catch (err: any) {
-        this.recoveryOobErrorEl.textContent = this.extractReadableError(err);
-      } finally {
-        this.recoveryOobSubmitBtn.disabled = false;
-        this.recoveryOobSubmitBtn.textContent = t('recovery.oobSaveBtn');
-      }
-    });
-
-    oobForm.appendChild(oobPin1.wrapper);
-    oobForm.appendChild(oobPin2.wrapper);
-    oobForm.appendChild(this.recoveryOobErrorEl);
-    oobForm.appendChild(this.recoveryOobSubmitBtn);
-    oobForm.appendChild(oobCancelBtn);
-    this.recoveryOobBoxEl.appendChild(oobTitle);
-    this.recoveryOobBoxEl.appendChild(this.recoveryOobEmailLabelEl);
-    this.recoveryOobBoxEl.appendChild(oobForm);
-
-    cardEl.appendChild(titleEl);
-    cardEl.appendChild(subtitleEl);
-    cardEl.appendChild(this.recoveryMainFormEl);
-    cardEl.appendChild(this.recoveryOobBoxEl);
-    this.recoveryViewEl.appendChild(cardEl);
-  }
-
-  /**
-   * Hub de Conexões Bilaterais:
-   * Descoberta exata pelo número de telefone declarado (sem expor código TM interno).
-   */
-  private createHubNavButton(
-    svgPathMarkup: string,
-    labelText: string,
-    onClick: () => void,
-    withBadge: boolean = false
-  ): {
-    btn: HTMLButtonElement;
-    labelEl: HTMLElement;
-    badgeEl?: HTMLElement;
-  } {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ttm-hub-nav-item';
-
-    const iconWrap = document.createElement('span');
-    iconWrap.className = 'ttm-nav-icon';
-    iconWrap.innerHTML = svgPathMarkup;
-
-    const labelEl = document.createElement('span');
-    labelEl.className = 'ttm-nav-label';
-    labelEl.textContent = labelText;
-
-    btn.appendChild(iconWrap);
-    btn.appendChild(labelEl);
-
-    let badgeEl: HTMLElement | undefined;
-    if (withBadge) {
-      badgeEl = document.createElement('span');
-      badgeEl.className = 'ttm-nav-badge';
-      badgeEl.style.display = 'none';
-      btn.appendChild(badgeEl);
-    }
-
-    btn.addEventListener('click', onClick);
-    return { btn, labelEl, badgeEl };
-  }
-
-  private buildConnectView(): void {
-    this.connectViewEl = document.createElement('div');
-    this.connectViewEl.id = 'ttm-connect-view';
-    this.connectViewEl.className = 'ttm-connect-box';
-    this.connectViewEl.style.display = 'none';
-
-    const ambientWrap = document.createElement('div');
-    ambientWrap.className = 'ttm-hub-ambient';
-    ambientWrap.setAttribute('aria-hidden', 'true');
-    ambientWrap.innerHTML =
-      '<svg class="ttm-hub-ambient-svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none">' +
-      '<defs>' +
-      '<linearGradient id="ttmSilkRibbonA" x1="80" y1="740" x2="1410" y2="290" gradientUnits="userSpaceOnUse">' +
-      '<stop offset="0%" stop-color="#f43f5e" stop-opacity="0"/>' +
-      '<stop offset="28%" stop-color="#fb7185" stop-opacity="0.72"/>' +
-      '<stop offset="68%" stop-color="#ec4899" stop-opacity="0.58"/>' +
-      '<stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>' +
-      '</linearGradient>' +
-      '<linearGradient id="ttmSilkRibbonB" x1="120" y1="840" x2="1440" y2="500" gradientUnits="userSpaceOnUse">' +
-      '<stop offset="0%" stop-color="#e11d48" stop-opacity="0"/>' +
-      '<stop offset="35%" stop-color="#f43f5e" stop-opacity="0.45"/>' +
-      '<stop offset="78%" stop-color="#d946ef" stop-opacity="0.5"/>' +
-      '<stop offset="100%" stop-color="#7e22ce" stop-opacity="0"/>' +
-      '</linearGradient>' +
-      '</defs>' +
-      '<path class="ttm-hub-ribbon-halo" d="M-80 860 C 170 810, 290 610, 470 595 C 660 578, 860 660, 1110 535 C 1270 455, 1365 360, 1520 315" stroke="url(#ttmSilkRibbonA)" stroke-width="8" stroke-linecap="round"/>' +
-      '<path class="ttm-hub-ribbon-core" d="M-80 860 C 170 810, 290 610, 470 595 C 660 578, 860 660, 1110 535 C 1270 455, 1365 360, 1520 315" stroke="url(#ttmSilkRibbonA)" stroke-width="1.6" stroke-linecap="round"/>' +
-      '<path class="ttm-hub-ribbon-halo" d="M-40 910 C 310 835, 590 795, 895 725 C 1140 668, 1315 585, 1510 515" stroke="url(#ttmSilkRibbonB)" stroke-width="6" stroke-linecap="round"/>' +
-      '<path class="ttm-hub-ribbon-core" d="M-40 910 C 310 835, 590 795, 895 725 C 1140 668, 1315 585, 1510 515" stroke="url(#ttmSilkRibbonB)" stroke-width="1.25" stroke-linecap="round"/>' +
-      '</svg>';
-    this.connectViewEl.appendChild(ambientWrap);
-
-    this.hubNavEl = document.createElement('nav');
-    this.hubNavEl.className = 'ttm-hub-nav';
-    this.hubNavEl.setAttribute('aria-label', 'Talk2TM');
-
-    const navDiscover = this.createHubNavButton(
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
-      t('nav.discover'),
-      () => this.setHubDestination('discover')
-    );
-    this.navDiscoverBtnEl = navDiscover.btn;
-    this.navDiscoverLabelEl = navDiscover.labelEl;
-    this.navDiscoverBtnEl.classList.add('is-active');
-
-    const navMatches = this.createHubNavButton(
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>',
-      t('nav.matches'),
-      () => this.setHubDestination('matches'),
-      true
-    );
-    this.navMatchesBtnEl = navMatches.btn;
-    this.navMatchesLabelEl = navMatches.labelEl;
-    this.navMatchesBadgeEl = navMatches.badgeEl!;
-
-    const navChats = this.createHubNavButton(
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-      t('nav.chats'),
-      () => this.setHubDestination('connections'),
-      true
-    );
-    this.navChatsBtnEl = navChats.btn;
-    this.navChatsLabelEl = navChats.labelEl;
-    this.navChatsBadgeEl = navChats.badgeEl!;
-
-    const navAccount = this.createHubNavButton(
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
-      t('nav.account'),
-      () => this.setHubDestination('account')
-    );
-    this.navAccountBtnEl = navAccount.btn;
-    this.navAccountLabelEl = navAccount.labelEl;
-
-    this.hubNavEl.appendChild(this.navDiscoverBtnEl);
-    this.hubNavEl.appendChild(this.navMatchesBtnEl);
-    this.hubNavEl.appendChild(this.navChatsBtnEl);
-    this.hubNavEl.appendChild(this.navAccountBtnEl);
-
-    const storyFooter = document.createElement('div');
-    storyFooter.className = 'ttm-hub-story-footer';
-    const storyDivider = document.createElement('div');
-    storyDivider.className = 'ttm-hub-story-divider';
-    storyDivider.innerHTML =
-      '<span class="ttm-hub-story-line"></span>' +
-      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>' +
-      '<span class="ttm-hub-story-line"></span>';
-    this.hubStoryLine1El = document.createElement('span');
-    this.hubStoryLine1El.className = 'ttm-hub-story-primary';
-    this.hubStoryLine1El.textContent = t('hub.storyLine1');
-    this.hubStoryLine2El = document.createElement('span');
-    this.hubStoryLine2El.className = 'ttm-hub-story-accent';
-    this.hubStoryLine2El.textContent = t('hub.storyLine2');
-    storyFooter.appendChild(storyDivider);
-    storyFooter.appendChild(this.hubStoryLine1El);
-    storyFooter.appendChild(this.hubStoryLine2El);
-    this.hubNavEl.appendChild(storyFooter);
-
-    this.hubContentEl = document.createElement('div');
-    this.hubContentEl.className = 'ttm-hub-content';
-
-    this.conversasSectionEl = document.createElement('div');
-    this.conversasSectionEl.className = 'ttm-connect-cards-wrap ttm-conversas-wrap';
-    this.conversasSectionEl.style.display = 'none';
-
-    this.accountSectionEl = document.createElement('div');
-    this.accountSectionEl.className = 'ttm-connect-cards-wrap ttm-account-grid';
-    this.accountSectionEl.style.display = 'none';
-
-    // Secção 1 (Coluna Esquerda): My Identity
-    const selfCard = document.createElement('div');
-    selfCard.className = 'ttm-section ttm-self-section';
-
-    const selfTitle = document.createElement('div');
-    selfTitle.className = 'ttm-section-head';
-    selfTitle.textContent = t('account.sectionIdentity');
-    this.connectSelfTitleEl = selfTitle;
-
-    const selfRow = document.createElement('div');
-    selfRow.className = 'ttm-identity-header';
-
-    this.selfAvatarSlotEl = document.createElement('div');
-    this.selfAvatarSlotEl.className = 'ttm-self-avatar-slot';
-
-    const selfMeta = document.createElement('div');
-    selfMeta.className = 'ttm-connect-item-meta';
-
-    const selfNameLine = document.createElement('div');
-    selfNameLine.className = 'ttm-identity-name-line';
-
-    this.connectSelfNameEl = document.createElement('div');
-    this.connectSelfNameEl.className = 'ttm-connect-self-name';
-    this.connectSelfNameEl.textContent = '';
-
-    this.accountIdentityStatusEl = document.createElement('span');
-    this.accountIdentityStatusEl.className = 'ttm-identity-status is-active';
-
-    this.regStatusBadgeEl = document.createElement('span');
-    this.regStatusBadgeEl.className = 'ttm-reg-status-badge';
-    this.regStatusBadgeEl.textContent = t('reg.statusBadgeIncomplete');
-    this.regStatusBadgeEl.style.display = 'none';
-
-    selfNameLine.appendChild(this.connectSelfNameEl);
-    selfNameLine.appendChild(this.accountIdentityStatusEl);
-    selfNameLine.appendChild(this.regStatusBadgeEl);
-
-    this.connectSelfPhoneEl = document.createElement('div');
-    this.connectSelfPhoneEl.className = 'ttm-identity-meta-sub';
-    this.connectSelfPhoneEl.textContent = '';
-
-    selfMeta.appendChild(selfNameLine);
-    selfMeta.appendChild(this.connectSelfPhoneEl);
-
-    const selfActions = document.createElement('div');
-    selfActions.className = 'ttm-identity-actions';
-
-    this.regAccountCompleteBtnEl = document.createElement('button');
-    this.regAccountCompleteBtnEl.type = 'button';
-    this.regAccountCompleteBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    this.regAccountCompleteBtnEl.textContent = t('reg.accountCompleteBtn');
-    this.regAccountCompleteBtnEl.style.display = 'none';
-    this.regAccountCompleteBtnEl.addEventListener('click', () => {
-      if (this.currentSession) {
-        this.showCompleteRegistrationModal(this.currentSession);
-      }
-    });
-
-    const editDatingBtn = document.createElement('button');
-    editDatingBtn.type = 'button';
-    editDatingBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    editDatingBtn.textContent = t('account.myProfileBtn');
-    editDatingBtn.addEventListener('click', () => {
-      this.setHubDestination('discover');
-      this.datingPanel.openProfileEditor();
-    });
-    this.accountEditDatingBtnEl = editDatingBtn;
-
-    const changePinBtn = document.createElement('button');
-    changePinBtn.type = 'button';
-    changePinBtn.className = 'ttm-btn-mini';
-    changePinBtn.textContent = t('connect.changePinBtn');
-    this.connectChangePinBtnEl = changePinBtn;
-
-    selfActions.appendChild(this.regAccountCompleteBtnEl);
-    selfActions.appendChild(editDatingBtn);
-    selfActions.appendChild(changePinBtn);
-    selfRow.appendChild(this.selfAvatarSlotEl);
-    selfRow.appendChild(selfMeta);
-    selfRow.appendChild(selfActions);
-
-    // Painel inline: Alterar PIN local
-    this.connectPinPanelEl = document.createElement('div');
-    this.connectPinPanelEl.className = 'ttm-inline-security-panel';
-    this.connectPinPanelEl.style.display = 'none';
-
-    const pinForm = document.createElement('form');
-    pinForm.className = 'ttm-form';
-    const curPinInp = document.createElement('input');
-    curPinInp.type = 'password';
-    curPinInp.inputMode = 'numeric';
-    curPinInp.maxLength = 128;
-    curPinInp.autocomplete = 'off';
-    curPinInp.placeholder = t('connect.currentPinPlaceholder');
-    curPinInp.className = 'ttm-connect-input ttm-connect-input-phone';
-    this.connectCurPinInput = curPinInp;
-
-    const nextPinInp = document.createElement('input');
-    nextPinInp.type = 'password';
-    nextPinInp.inputMode = 'numeric';
-    nextPinInp.maxLength = 128;
-    nextPinInp.autocomplete = 'off';
-    nextPinInp.placeholder = t('connect.newPinPlaceholder');
-    nextPinInp.className = 'ttm-connect-input ttm-connect-input-phone';
-    this.connectNextPinInput = nextPinInp;
-
-    const nextPinConfInp = document.createElement('input');
-    nextPinConfInp.type = 'password';
-    nextPinConfInp.inputMode = 'numeric';
-    nextPinConfInp.maxLength = 128;
-    nextPinConfInp.autocomplete = 'off';
-    nextPinConfInp.placeholder = t('connect.confirmNewPinPlaceholder');
-    nextPinConfInp.className = 'ttm-connect-input ttm-connect-input-phone';
-    this.connectNextPinConfInput = nextPinConfInp;
-
-    const savePinBtn = document.createElement('button');
-    savePinBtn.type = 'submit';
-    savePinBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    savePinBtn.textContent = t('connect.savePinBtn');
-    this.connectSavePinBtnEl = savePinBtn;
-
-    this.accountPinFeedbackEl = document.createElement('div');
-    this.accountPinFeedbackEl.className = 'ttm-connect-feedback';
-
-    pinForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.setInlineFeedback(this.accountPinFeedbackEl, '');
-      const cur = curPinInp.value.trim();
-      const next = nextPinInp.value.trim();
-      const conf = nextPinConfInp.value.trim();
-      if (!/^\d{6,}$/.test(cur) || !/^\d{6,}$/.test(next)) {
-        const msg = t('onboarding.errPinFormat');
-        this.setInlineFeedback(this.accountPinFeedbackEl, msg, true);
-        this.showConnectFeedback(msg, true);
-        return;
-      }
-      if (next !== conf) {
-        const msg = t('connect.errPinMismatch');
-        this.setInlineFeedback(this.accountPinFeedbackEl, msg, true);
-        this.showConnectFeedback(msg, true);
-        return;
-      }
-      if (!this.events.onChangeLocalPin) return;
-      savePinBtn.disabled = true;
-      try {
-        await this.events.onChangeLocalPin(cur, next);
-        curPinInp.value = '';
-        nextPinInp.value = '';
-        nextPinConfInp.value = '';
-        this.connectPinPanelEl.style.display = 'none';
-        const okMsg = t('connect.pinChanged');
-        this.showTemporaryNotice(okMsg);
-        this.showConnectFeedback(okMsg);
-      } catch (err) {
-        const errMsg = this.extractReadableError(err);
-        this.setInlineFeedback(this.accountPinFeedbackEl, errMsg, true);
-        this.showConnectFeedback(errMsg, true);
-      } finally {
-        savePinBtn.disabled = false;
-      }
-    });
-
-    pinForm.appendChild(curPinInp);
-    pinForm.appendChild(nextPinInp);
-    pinForm.appendChild(nextPinConfInp);
-    pinForm.appendChild(savePinBtn);
-    pinForm.appendChild(this.accountPinFeedbackEl);
-    this.connectPinPanelEl.appendChild(pinForm);
-
-    changePinBtn.addEventListener('click', () => {
-      const visible = this.connectPinPanelEl.style.display === 'flex';
-      this.connectPinPanelEl.style.display = visible ? 'none' : 'flex';
-      this.setInlineFeedback(this.accountPinFeedbackEl, '');
-      this.connectDeletePanelEl.style.display = 'none';
-      this.resetDeleteAccountConfirmState();
-    });
-
-    selfCard.appendChild(selfTitle);
-    selfCard.appendChild(selfRow);
-    selfCard.appendChild(this.connectPinPanelEl);
-
-    // Secção 5 (Coluna Direita — fundo isolado): Account Management (Delete Account)
-    const dangerCard = document.createElement('div');
-    dangerCard.className = 'ttm-section ttm-account-danger-section';
-    this.accountDeleteSectionEl = dangerCard;
-
-    this.accountDeleteSectionTitleEl = document.createElement('div');
-    this.accountDeleteSectionTitleEl.className = 'ttm-section-head';
-    this.accountDeleteSectionTitleEl.textContent = t('account.sectionManagement');
-
-    const dangerActionRow = document.createElement('div');
-    dangerActionRow.className = 'ttm-danger-action-row';
-
-    this.accountDeleteRowLabelEl = document.createElement('div');
-    this.accountDeleteRowLabelEl.className = 'ttm-field-hint ttm-danger-row-desc';
-    this.accountDeleteRowLabelEl.textContent = t('safety.deleteAccountTitle');
-
-    const deleteAccountBtn = document.createElement('button');
-    deleteAccountBtn.type = 'button';
-    deleteAccountBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
-    deleteAccountBtn.textContent = t('safety.deleteAccountBtn');
-    deleteAccountBtn.title = t('safety.deleteAccountTitle');
-    this.connectDeleteBtnEl = deleteAccountBtn;
-
-    dangerActionRow.appendChild(this.accountDeleteRowLabelEl);
-    dangerActionRow.appendChild(deleteAccountBtn);
-
-    this.accountDeleteEphemeralHintEl = document.createElement('div');
-    this.accountDeleteEphemeralHintEl.className = 'ttm-field-hint';
-    this.accountDeleteEphemeralHintEl.textContent = t('account.ephemeralManagementHint');
-    this.accountDeleteEphemeralHintEl.style.display = 'none';
-
-    // Painel inline: Eliminação Real da Conta (Hard Delete)
-    this.connectDeletePanelEl = document.createElement('div');
-    this.connectDeletePanelEl.className = 'ttm-inline-security-panel ttm-danger-panel';
-    this.connectDeletePanelEl.style.display = 'none';
-
-    const deleteWarnEl = document.createElement('div');
-    deleteWarnEl.className = 'ttm-field-hint ttm-danger-hint';
-    deleteWarnEl.textContent = t('safety.deleteAccountWarning');
-    this.connectDeleteWarningEl = deleteWarnEl;
-
-    const deleteForm = document.createElement('form');
-    deleteForm.className = 'ttm-form';
-
-    const deletePinInput = document.createElement('input');
-    deletePinInput.type = 'password';
-    deletePinInput.inputMode = 'numeric';
-    deletePinInput.maxLength = 128;
-    deletePinInput.autocomplete = 'off';
-    deletePinInput.placeholder = t('safety.deleteAccountPinPlaceholder');
-    deletePinInput.className = 'ttm-connect-input ttm-connect-input-phone';
-    this.connectDeletePinInput = deletePinInput;
-
-    const deleteCheckRow = document.createElement('label');
-    deleteCheckRow.className = 'ttm-privacy-check-row';
-    const deleteCheck = document.createElement('input');
-    deleteCheck.type = 'checkbox';
-    this.connectDeleteCheckbox = deleteCheck;
-    const deleteCheckLabel = document.createElement('span');
-    deleteCheckLabel.textContent = t('safety.deleteAccountCheckLabel');
-    this.connectDeleteCheckLabelEl = deleteCheckLabel;
-    deleteCheckRow.appendChild(deleteCheck);
-    deleteCheckRow.appendChild(deleteCheckLabel);
-
-    const deleteSubmitBtn = document.createElement('button');
-    deleteSubmitBtn.type = 'submit';
-    deleteSubmitBtn.className = 'ttm-btn-mini ttm-btn-mini-danger';
-    deleteSubmitBtn.textContent = t('safety.deleteAccountSubmitBtn');
-    this.connectDeleteSubmitBtnEl = deleteSubmitBtn;
-
-    this.accountDeleteFeedbackEl = document.createElement('div');
-    this.accountDeleteFeedbackEl.className = 'ttm-connect-feedback';
-
-    deleteForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.setInlineFeedback(this.accountDeleteFeedbackEl, '');
-      const pin = deletePinInput.value.trim();
-      if (!/^\d{6,}$/.test(pin)) {
-        const msg = t('connect.enterCurrentPin');
-        this.setInlineFeedback(this.accountDeleteFeedbackEl, msg, true);
-        this.showConnectFeedback(msg, true);
-        return;
-      }
-      if (!deleteCheck.checked) {
-        const msg = t('safety.deleteAccountCheckRequired');
-        this.setInlineFeedback(this.accountDeleteFeedbackEl, msg, true);
-        this.showConnectFeedback(msg, true);
-        return;
-      }
-      if (!this.isDeleteConfirmPending) {
-        this.isDeleteConfirmPending = true;
-        deleteSubmitBtn.classList.add('is-confirming');
-        deleteSubmitBtn.textContent = t('safety.deleteAccountConfirmBtn');
-        if (this.deleteConfirmTimerId) clearTimeout(this.deleteConfirmTimerId);
-        this.deleteConfirmTimerId = setTimeout(() => {
-          this.resetDeleteAccountConfirmState();
-        }, 4000);
-        return;
-      }
-      if (this.deleteConfirmTimerId) {
-        clearTimeout(this.deleteConfirmTimerId);
-        this.deleteConfirmTimerId = null;
-      }
-      this.isDeleteConfirmPending = false;
-      deleteSubmitBtn.classList.remove('is-confirming');
-      if (!this.events.onDeleteOwnAccount) return;
-      deleteSubmitBtn.disabled = true;
-      deleteSubmitBtn.textContent = t('safety.deleteAccountSubmittingBtn');
-      try {
-        await this.events.onDeleteOwnAccount(pin);
-        deletePinInput.value = '';
-        deleteCheck.checked = false;
-      } catch (err) {
-        const errMsg = this.extractReadableError(err);
-        this.setInlineFeedback(this.accountDeleteFeedbackEl, errMsg, true);
-        this.showConnectFeedback(errMsg, true);
-      } finally {
-        deleteSubmitBtn.disabled = false;
-        deleteSubmitBtn.textContent = t('safety.deleteAccountSubmitBtn');
-      }
-    });
-
-    deleteForm.appendChild(deletePinInput);
-    deleteForm.appendChild(deleteCheckRow);
-    deleteForm.appendChild(deleteSubmitBtn);
-    deleteForm.appendChild(this.accountDeleteFeedbackEl);
-    this.connectDeletePanelEl.appendChild(deleteWarnEl);
-    this.connectDeletePanelEl.appendChild(deleteForm);
-
-    deleteAccountBtn.addEventListener('click', () => {
-      const visible = this.connectDeletePanelEl.style.display === 'flex';
-      this.connectDeletePanelEl.style.display = visible ? 'none' : 'flex';
-      this.setInlineFeedback(this.accountDeleteFeedbackEl, '');
-      this.connectPinPanelEl.style.display = 'none';
-      if (visible) {
-        this.resetDeleteAccountConfirmState();
-      }
-    });
-
-    dangerCard.appendChild(this.accountDeleteSectionTitleEl);
-    dangerCard.appendChild(dangerActionRow);
-    dangerCard.appendChild(this.accountDeleteEphemeralHintEl);
-    dangerCard.appendChild(this.connectDeletePanelEl);
-
-    // Painel focal: Procurar e convidar contacto (@utilizador ou telefone exato)
-    const inviteCard = document.createElement('div');
-    inviteCard.className = 'ttm-panel-card ttm-invite-card';
-
-    const inviteTitle = document.createElement('div');
-    inviteTitle.className = 'ttm-section-head';
-    inviteTitle.textContent = t('connect.inviteTitle');
-    this.connectInviteTitleEl = inviteTitle;
-
-    // Faixa opcional para convite direto vindo de ?u=@username
-    this.pendingDirectInviteBannerEl = document.createElement('div');
-    this.pendingDirectInviteBannerEl.className = 'ttm-pending-direct-banner';
-    this.pendingDirectInviteBannerEl.style.display = 'none';
-
-    this.pendingDirectInviteTextEl = document.createElement('span');
-    this.pendingDirectInviteTextEl.className = 'ttm-pending-direct-text';
-
-    const pendingDirectActions = document.createElement('div');
-    pendingDirectActions.className = 'ttm-pending-direct-actions';
-
-    this.pendingDirectInviteBtnEl = document.createElement('button');
-    this.pendingDirectInviteBtnEl.type = 'button';
-    this.pendingDirectInviteBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
-    this.pendingDirectInviteBtnEl.addEventListener('click', () => {
-      if (!this.pendingDirectInviteUsername) return;
-      void this.submitDirectUsernameInvite(this.pendingDirectInviteUsername);
-    });
-
-    this.pendingDirectInviteDismissBtnEl = document.createElement('button');
-    this.pendingDirectInviteDismissBtnEl.type = 'button';
-    this.pendingDirectInviteDismissBtnEl.className = 'ttm-btn-mini';
-    this.pendingDirectInviteDismissBtnEl.textContent = '×';
-    this.pendingDirectInviteDismissBtnEl.setAttribute('aria-label', t('common.close'));
-    this.pendingDirectInviteDismissBtnEl.addEventListener('click', () => {
-      this.setPendingDirectInviteUsername(null);
-      this.events.onDismissPendingDirectInvite?.();
-    });
-
-    pendingDirectActions.appendChild(this.pendingDirectInviteBtnEl);
-    pendingDirectActions.appendChild(this.pendingDirectInviteDismissBtnEl);
-    this.pendingDirectInviteBannerEl.appendChild(this.pendingDirectInviteTextEl);
-    this.pendingDirectInviteBannerEl.appendChild(pendingDirectActions);
-
-    const inviteModeTabs = document.createElement('div');
-    inviteModeTabs.className = 'ttm-segmented-tabs';
-
-    this.inviteModeUsernameBtnEl = document.createElement('button');
-    this.inviteModeUsernameBtnEl.type = 'button';
-    this.inviteModeUsernameBtnEl.className = 'ttm-segmented-btn is-active';
-    this.inviteModeUsernameBtnEl.textContent = t('connect.inviteModeUsername');
-    this.inviteModeUsernameBtnEl.addEventListener('click', () => {
-      this.setInviteSearchMode('username');
-    });
-
-    this.inviteModePhoneBtnEl = document.createElement('button');
-    this.inviteModePhoneBtnEl.type = 'button';
-    this.inviteModePhoneBtnEl.className = 'ttm-segmented-btn';
-    this.inviteModePhoneBtnEl.textContent = t('connect.inviteModePhone');
-    this.inviteModePhoneBtnEl.addEventListener('click', () => {
-      this.setInviteSearchMode('phone');
-    });
-
-    inviteModeTabs.appendChild(this.inviteModeUsernameBtnEl);
-    inviteModeTabs.appendChild(this.inviteModePhoneBtnEl);
-
-    const inviteForm = document.createElement('form');
-    inviteForm.className = 'ttm-connect-form';
-
-    this.connectUsernameWrapEl = document.createElement('div');
-    this.connectUsernameWrapEl.className = 'ttm-connect-mode-wrap';
-
-    this.connectUsernameInputEl = document.createElement('input');
-    this.connectUsernameInputEl.type = 'text';
-    this.connectUsernameInputEl.className = 'ttm-connect-input ttm-connect-input-username';
-    this.connectUsernameInputEl.placeholder = t('connect.inviteUsernamePlaceholder');
-    this.connectUsernameInputEl.maxLength = 26;
-    this.connectUsernameInputEl.autocapitalize = 'none';
-    this.connectUsernameInputEl.autocomplete = 'off';
-    this.connectUsernameWrapEl.appendChild(this.connectUsernameInputEl);
-
-    this.connectUsernameHintEl = document.createElement('div');
-    this.connectUsernameHintEl.className = 'ttm-field-hint';
-    this.connectUsernameHintEl.textContent = t('connect.inviteUsernameHint');
-
-    this.connectPhoneWrapEl = document.createElement('div');
-    this.connectPhoneWrapEl.className = 'ttm-connect-mode-wrap';
-    this.connectPhoneWrapEl.style.display = 'none';
-
-    this.connectTargetPreviewEl = document.createElement('div');
-    this.connectTargetPreviewEl.className = 'ttm-field-hint';
-    this.connectTargetPreviewEl.style.display = 'none';
-
-    this.connectTargetField = createPhoneInputField({
-      variant: 'compact',
-      placeholder: t('connect.inviteTargetPlaceholder'),
-      autocomplete: 'tel',
-      onChange: (raw, res, country) => {
-        this.updatePhonePreview(raw, res, country, this.connectTargetPreviewEl, 'connect');
-      },
-    });
-    this.updatePhonePreview(
-      '',
-      { valid: false },
-      this.connectTargetField.getCountry(),
-      this.connectTargetPreviewEl,
-      'connect'
-    );
-    this.connectPhoneWrapEl.appendChild(this.connectTargetField.wrapper);
-
-    this.connectInviteBtn = document.createElement('button');
-    this.connectInviteBtn.type = 'submit';
-    this.connectInviteBtn.className = 'ttm-btn ttm-btn-primary';
-    this.connectInviteBtn.textContent = t('connect.inviteBtn');
-
-    this.connectFeedbackEl = document.createElement('div');
-    this.connectFeedbackEl.className = 'ttm-connect-feedback';
-
-    inviteForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!this.events.onSendInvite) return;
-      if (this.inviteMode === 'username') {
-        const rawUser = this.connectUsernameInputEl.value.trim();
-        if (!rawUser || rawUser === '@') {
-          this.showConnectFeedback(t('connect.inviteEnterUsername'), true);
-          return;
-        }
-        this.connectInviteBtn.disabled = true;
-        this.connectInviteBtn.textContent = t('connect.invitingBtn');
-        this.showConnectFeedback('');
-        try {
-          await this.events.onSendInvite({ mode: 'username', value: rawUser });
-          this.connectUsernameInputEl.value = '';
-        } catch (err: any) {
-          this.showConnectFeedback(this.extractReadableError(err), true);
-        } finally {
-          this.connectInviteBtn.disabled = false;
-          this.connectInviteBtn.textContent = t('connect.inviteBtn');
-        }
-        return;
-      }
-
-      const rawPhone = this.connectTargetField.getValue();
-      if (!rawPhone) {
-        this.showConnectFeedback(t('connect.inviteEnterPhone'), true);
-        return;
-      }
-      const phoneCheck = this.connectTargetField.validate();
-      if (!phoneCheck.valid || !phoneCheck.e164) {
-        this.showConnectFeedback(phoneCheck.error || t('onboarding.errPhoneInvalid'), true);
-        return;
-      }
-      this.connectInviteBtn.disabled = true;
-      this.connectInviteBtn.textContent = t('connect.invitingBtn');
-      this.showConnectFeedback('');
-      try {
-        await this.events.onSendInvite({ mode: 'phone', value: phoneCheck.e164 });
-        this.connectTargetField.reset();
-      } catch (err: any) {
-        this.showConnectFeedback(this.extractReadableError(err), true);
-      } finally {
-        this.connectInviteBtn.disabled = false;
-        this.connectInviteBtn.textContent = t('connect.inviteBtn');
-      }
-    });
-
-    inviteForm.appendChild(this.connectUsernameWrapEl);
-    inviteForm.appendChild(this.connectPhoneWrapEl);
-    inviteForm.appendChild(this.connectInviteBtn);
-    inviteCard.appendChild(inviteTitle);
-    inviteCard.appendChild(this.pendingDirectInviteBannerEl);
-    inviteCard.appendChild(inviteModeTabs);
-    inviteCard.appendChild(inviteForm);
-    inviteCard.appendChild(this.connectUsernameHintEl);
-    inviteCard.appendChild(this.connectTargetPreviewEl);
-    inviteCard.appendChild(this.connectFeedbackEl);
-
-    // Secção 3: Convites Recebidos
-    const incomingCard = document.createElement('div');
-    incomingCard.className = 'ttm-section ttm-requests-section';
-    this.incomingSectionCardEl = incomingCard;
-    const incomingTitle = document.createElement('div');
-    incomingTitle.className = 'ttm-section-head';
-    incomingTitle.textContent = t('connect.incomingTitle');
-    this.connectIncomingTitleEl = incomingTitle;
-    this.incomingInvitesListEl = document.createElement('div');
-    this.incomingInvitesListEl.className = 'ttm-connect-list';
-    incomingCard.appendChild(incomingTitle);
-    incomingCard.appendChild(this.incomingInvitesListEl);
-
-    // Secção 4: Convites Enviados
-    const outgoingCard = document.createElement('div');
-    outgoingCard.className = 'ttm-section ttm-requests-section';
-    this.outgoingSectionCardEl = outgoingCard;
-    const outgoingTitle = document.createElement('div');
-    outgoingTitle.className = 'ttm-section-head';
-    outgoingTitle.textContent = t('connect.outgoingTitle');
-    this.connectOutgoingTitleEl = outgoingTitle;
-    this.outgoingInvitesListEl = document.createElement('div');
-    this.outgoingInvitesListEl.className = 'ttm-connect-list';
-    outgoingCard.appendChild(outgoingTitle);
-    outgoingCard.appendChild(this.outgoingInvitesListEl);
-
-    // Secção 5: Conversas Bilaterais Ativas (lista limpa e pesquisável)
-    const convCard = document.createElement('div');
-    convCard.className = 'ttm-section ttm-chats-section';
-
-    const convHeadRow = document.createElement('div');
-    convHeadRow.className = 'ttm-chats-head-row';
-    const convTitle = document.createElement('div');
-    convTitle.className = 'ttm-section-head';
-    convTitle.textContent = t('connect.conversationsTitle');
-    this.connectConvTitleEl = convTitle;
-
-    this.chatsInviteShortcutBtnEl = document.createElement('button');
-    this.chatsInviteShortcutBtnEl.type = 'button';
-    this.chatsInviteShortcutBtnEl.className = 'ttm-btn-mini ttm-chats-invite-shortcut';
-    this.chatsInviteShortcutBtnEl.textContent = t('connect.newInviteBtn');
-    this.chatsInviteShortcutBtnEl.addEventListener('click', () => {
-      this.setConnectSubtab('invites');
-      setTimeout(() => this.connectUsernameInputEl?.focus(), 60);
-    });
-
-    convHeadRow.appendChild(convTitle);
-    convHeadRow.appendChild(this.chatsInviteShortcutBtnEl);
-
-    const searchWrap = document.createElement('div');
-    searchWrap.className = 'ttm-chats-search-wrap';
-    this.chatSearchInputEl = document.createElement('input');
-    this.chatSearchInputEl.type = 'search';
-    this.chatSearchInputEl.className = 'ttm-connect-input ttm-chats-search-input';
-    this.chatSearchInputEl.placeholder = t('connect.searchChatsPlaceholder');
-    this.chatSearchInputEl.autocomplete = 'off';
-    this.chatSearchInputEl.addEventListener('input', () => {
-      this.chatSearchQuery = this.chatSearchInputEl.value;
-      this.renderConversationsList();
-    });
-    searchWrap.appendChild(this.chatSearchInputEl);
-
-    this.conversationsListEl = document.createElement('div');
-    this.conversationsListEl.className = 'ttm-connect-list ttm-chats-list';
-    convCard.appendChild(convHeadRow);
-    convCard.appendChild(searchWrap);
-    convCard.appendChild(this.conversationsListEl);
-
-    // Secção 3 (Coluna Direita): Invite & Referrals (Personal Referral Link vs Direct @username Link)
-    const refCard = document.createElement('div');
-    refCard.className = 'ttm-section ttm-referral-card';
-
-    this.connectRefTitleEl = document.createElement('div');
-    this.connectRefTitleEl.className = 'ttm-section-head';
-    this.connectRefTitleEl.textContent = t('account.sectionInviteReferrals');
-
-    // Sub-bloco A: Personal Referral Link
-    const personalSubblock = document.createElement('div');
-    personalSubblock.className = 'ttm-invite-subblock';
-
-    const personalHeadRow = document.createElement('div');
-    personalHeadRow.className = 'ttm-invite-subhead';
-
-    this.connectRefPersonalLabelEl = document.createElement('div');
-    this.connectRefPersonalLabelEl.className = 'ttm-invite-sublabel';
-    this.connectRefPersonalLabelEl.textContent = t('account.personalReferralLabel');
-
-    this.connectRefStatsEl = document.createElement('div');
-    this.connectRefStatsEl.className = 'ttm-referral-stats';
-    this.connectRefStatsEl.textContent = t('referral.statsLine', {
-      shared: 0,
-      converted: 0,
-      rate: 0,
-    });
-
-    personalHeadRow.appendChild(this.connectRefPersonalLabelEl);
-    personalHeadRow.appendChild(this.connectRefStatsEl);
-
-    this.connectRefDescEl = document.createElement('div');
-    this.connectRefDescEl.className = 'ttm-field-hint';
-    this.connectRefDescEl.textContent = t('referral.cardDesc');
-
-    const personalCopyRow = document.createElement('div');
-    personalCopyRow.className = 'ttm-link-copy-row';
-
-    this.connectRefUrlEl = document.createElement('div');
-    this.connectRefUrlEl.className = 'ttm-referral-url';
-    this.connectRefUrlEl.textContent = '—';
-
-    this.connectRefCopyBtnEl = document.createElement('button');
-    this.connectRefCopyBtnEl.type = 'button';
-    this.connectRefCopyBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-link-copy-btn';
-    this.connectRefCopyBtnEl.textContent = t('referral.copyLinkBtn');
-    this.connectRefCopyBtnEl.addEventListener('click', async () => {
-      const url = this.lastReferralSummary?.inviteUrl;
-      if (!url) return;
-      await navigator.clipboard?.writeText(url).catch(() => {});
-      this.showTemporaryNotice(t('referral.linkCopied'));
-      this.showConnectFeedback(t('referral.linkCopied'));
-      const code = this.lastReferralSummary?.referralCode;
-      if (code && this.events.onTrackReferralShare) {
-        void this.events.onTrackReferralShare(code).then((nextShared) => {
-          if (this.lastReferralSummary) {
-            this.updateReferralMetrics({
-              ...this.lastReferralSummary,
-              invitesSharedCount: nextShared,
-            });
-          }
-        }).catch(() => {});
-      }
-    });
-
-    personalCopyRow.appendChild(this.connectRefUrlEl);
-    personalCopyRow.appendChild(this.connectRefCopyBtnEl);
-
-    const refActionsRow = document.createElement('div');
-    refActionsRow.className = 'ttm-referral-actions';
-
-    this.connectRefWhatsappLinkEl = document.createElement('a');
-    this.connectRefWhatsappLinkEl.className = 'ttm-btn ttm-btn-whatsapp';
-    this.connectRefWhatsappLinkEl.target = '_blank';
-    this.connectRefWhatsappLinkEl.rel = 'noopener noreferrer';
-    this.connectRefWhatsappLinkEl.href = 'https://wa.me/';
-    this.connectRefWhatsappLinkEl.textContent = t('referral.whatsappBtn');
-    this.connectRefWhatsappLinkEl.addEventListener('click', () => {
-      const code = this.lastReferralSummary?.referralCode;
-      if (code && this.events.onTrackReferralShare) {
-        void this.events.onTrackReferralShare(code).then((nextShared) => {
-          if (this.lastReferralSummary) {
-            this.updateReferralMetrics({
-              ...this.lastReferralSummary,
-              invitesSharedCount: nextShared,
-            });
-          }
-        }).catch(() => {});
-      }
-    });
-
-    refActionsRow.appendChild(this.connectRefWhatsappLinkEl);
-
-    personalSubblock.appendChild(personalHeadRow);
-    personalSubblock.appendChild(this.connectRefDescEl);
-    personalSubblock.appendChild(personalCopyRow);
-    personalSubblock.appendChild(refActionsRow);
-
-    // Sub-bloco B: Direct @username Link
-    this.directLinkBoxEl = document.createElement('div');
-    this.directLinkBoxEl.className = 'ttm-invite-subblock ttm-direct-link-box';
-    this.directLinkBoxEl.style.display = 'none';
-
-    this.directLinkLabelEl = document.createElement('div');
-    this.directLinkLabelEl.className = 'ttm-invite-sublabel';
-    this.directLinkLabelEl.textContent = t('privacy.directLinkLabel');
-
-    this.directLinkHintEl = document.createElement('div');
-    this.directLinkHintEl.className = 'ttm-field-hint';
-    this.directLinkHintEl.textContent = t('account.directLinkHint');
-
-    const directCopyRow = document.createElement('div');
-    directCopyRow.className = 'ttm-link-copy-row';
-
-    this.directLinkUrlEl = document.createElement('div');
-    this.directLinkUrlEl.className = 'ttm-referral-url';
-    this.directLinkUrlEl.textContent = '—';
-
-    this.directLinkCopyBtnEl = document.createElement('button');
-    this.directLinkCopyBtnEl.type = 'button';
-    this.directLinkCopyBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-link-copy-btn';
-    this.directLinkCopyBtnEl.textContent = t('privacy.copyDirectLinkBtn');
-    this.directLinkCopyBtnEl.addEventListener('click', async () => {
-      if (!this.directProfileUrl) return;
-      await navigator.clipboard?.writeText(this.directProfileUrl).catch(() => {});
-      this.showTemporaryNotice(t('privacy.directLinkCopied'));
-    });
-
-    directCopyRow.appendChild(this.directLinkUrlEl);
-    directCopyRow.appendChild(this.directLinkCopyBtnEl);
-
-    this.directLinkBoxEl.appendChild(this.directLinkLabelEl);
-    this.directLinkBoxEl.appendChild(this.directLinkHintEl);
-    this.directLinkBoxEl.appendChild(directCopyRow);
-
-    refCard.appendChild(this.connectRefTitleEl);
-    refCard.appendChild(personalSubblock);
-    refCard.appendChild(this.directLinkBoxEl);
-
-    // Secção 2 (Coluna Esquerda): Privacy & Discovery (3 níveis + exposição subordinada)
-    this.privacyCardEl = document.createElement('div');
-    this.privacyCardEl.className = 'ttm-section ttm-privacy-card';
-
-    this.privacyCardTitleEl = document.createElement('div');
-    this.privacyCardTitleEl.className = 'ttm-section-head';
-    this.privacyCardTitleEl.textContent = t('account.sectionPrivacy');
-
-    this.privacyCardDescEl = document.createElement('div');
-    this.privacyCardDescEl.className = 'ttm-field-hint';
-    this.privacyCardDescEl.textContent = t('privacy.cardDesc');
-
-    this.privacyLegacyHintEl = document.createElement('div');
-    this.privacyLegacyHintEl.className = 'ttm-field-hint ttm-privacy-legacy-hint';
-    this.privacyLegacyHintEl.textContent = t('privacy.legacyLockedHint');
-    this.privacyLegacyHintEl.style.display = 'none';
-
-    const privacyForm = document.createElement('form');
-    privacyForm.className = 'ttm-privacy-form';
-
-    const optionsWrap = document.createElement('div');
-    optionsWrap.className = 'ttm-privacy-options';
-
-    const levels = [
-      { level: 'public' as AccountVisibilityLevel, titleKey: 'privacy.levelPublicTitle', descKey: 'privacy.levelPublicDesc' },
-      {
-        level: 'username' as AccountVisibilityLevel,
-        titleKey: 'privacy.levelUsernameTitle',
-        descKey: 'privacy.levelUsernameDesc',
-      },
-      {
-        level: 'private' as AccountVisibilityLevel,
-        titleKey: 'privacy.levelPrivateTitle',
-        descKey: 'privacy.levelPrivateDesc',
-      },
-    ] as const;
-
-    for (const item of levels) {
-      const levelWrap = document.createElement('div');
-      levelWrap.className = 'ttm-privacy-level-item';
-      this.privacyLevelWrappers[item.level] = levelWrap;
-
-      const optLabel = document.createElement('label');
-      optLabel.className = 'ttm-privacy-option';
-
-      const radio = document.createElement('input');
-      radio.type = 'radio';
-      radio.name = 'ttm-account-visibility';
-      radio.value = item.level;
-      radio.checked = item.level === 'public';
-      radio.addEventListener('change', () => {
-        this.syncPrivacyDisclosurePlacement();
-      });
-      this.privacyVisibilityRadios[item.level] = radio;
-
-      const body = document.createElement('div');
-      body.className = 'ttm-privacy-option-body';
-
-      const optTitle = document.createElement('div');
-      optTitle.className = 'ttm-privacy-option-title';
-      optTitle.textContent = t(item.titleKey);
-      this.privacyOptionTitles[item.level] = optTitle;
-
-      const optDesc = document.createElement('div');
-      optDesc.className = 'ttm-privacy-option-desc';
-      optDesc.textContent = t(item.descKey);
-      this.privacyOptionDescs[item.level] = optDesc;
-
-      body.appendChild(optTitle);
-      body.appendChild(optDesc);
-      optLabel.appendChild(radio);
-      optLabel.appendChild(body);
-      levelWrap.appendChild(optLabel);
-      optionsWrap.appendChild(levelWrap);
-    }
-
-    // Subordinação visual das opções de exposição dentro do nível ativo
-    this.privacyDisclosureSubEl = document.createElement('div');
-    this.privacyDisclosureSubEl.className = 'ttm-privacy-disclosure-sub';
-
-    this.privacyDisclosureTitleEl = document.createElement('div');
-    this.privacyDisclosureTitleEl.className = 'ttm-privacy-subhead';
-    this.privacyDisclosureTitleEl.textContent = t('privacy.disclosureTitle');
-
-    this.privacyPrivateBlockedHintEl = document.createElement('div');
-    this.privacyPrivateBlockedHintEl.className = 'ttm-field-hint ttm-privacy-blocked-hint';
-    this.privacyPrivateBlockedHintEl.textContent = t('account.privateBlockedDisclosure');
-    this.privacyPrivateBlockedHintEl.style.display = 'none';
-
-    const disclosureChecks = document.createElement('div');
-    disclosureChecks.className = 'ttm-privacy-checks';
-
-    const showUserRow = document.createElement('label');
-    showUserRow.className = 'ttm-privacy-check-row';
-    this.privacyShowUsernameCheckEl = document.createElement('input');
-    this.privacyShowUsernameCheckEl.type = 'checkbox';
-    this.privacyShowUsernameCheckEl.checked = true;
-    this.privacyShowUsernameTextEl = document.createElement('span');
-    this.privacyShowUsernameTextEl.textContent = t('privacy.showUsernameLabel');
-    showUserRow.appendChild(this.privacyShowUsernameCheckEl);
-    showUserRow.appendChild(this.privacyShowUsernameTextEl);
-
-    const showPhotoRow = document.createElement('label');
-    showPhotoRow.className = 'ttm-privacy-check-row';
-    this.privacyShowPhotoCheckEl = document.createElement('input');
-    this.privacyShowPhotoCheckEl.type = 'checkbox';
-    this.privacyShowPhotoCheckEl.checked = false;
-    this.privacyShowPhotoTextEl = document.createElement('span');
-    this.privacyShowPhotoTextEl.textContent = t('privacy.showPhotoLabel');
-    showPhotoRow.appendChild(this.privacyShowPhotoCheckEl);
-    showPhotoRow.appendChild(this.privacyShowPhotoTextEl);
-
-    disclosureChecks.appendChild(showUserRow);
-    disclosureChecks.appendChild(showPhotoRow);
-
-    const noteGroup = document.createElement('div');
-    noteGroup.className = 'ttm-dating-field';
-
-    this.privacyNoteLabelEl = document.createElement('label');
-    this.privacyNoteLabelEl.className = 'ttm-field-hint';
-    this.privacyNoteLabelEl.textContent = t('privacy.publicNoteLabel');
-
-    this.privacyNoteInputEl = document.createElement('input');
-    this.privacyNoteInputEl.type = 'text';
-    this.privacyNoteInputEl.className = 'ttm-connect-input ttm-privacy-note-input';
-    this.privacyNoteInputEl.maxLength = PUBLIC_NOTE_MAX_LENGTH;
-    this.privacyNoteInputEl.placeholder = t('privacy.publicNotePlaceholder');
-
-    noteGroup.appendChild(this.privacyNoteLabelEl);
-    noteGroup.appendChild(this.privacyNoteInputEl);
-
-    this.privacyDisclosureSubEl.appendChild(this.privacyDisclosureTitleEl);
-    this.privacyDisclosureSubEl.appendChild(this.privacyPrivateBlockedHintEl);
-    this.privacyDisclosureSubEl.appendChild(disclosureChecks);
-    this.privacyDisclosureSubEl.appendChild(noteGroup);
-
-    this.syncPrivacyDisclosurePlacement();
-
-    this.privacySaveBtnEl = document.createElement('button');
-    this.privacySaveBtnEl.type = 'submit';
-    this.privacySaveBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
-
-    this.privacyFeedbackEl = document.createElement('div');
-    this.privacyFeedbackEl.className = 'ttm-connect-feedback';
-
-    privacyForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!this.events.onSaveAccountPrivacy) return;
-      const selectedVis: AccountVisibilityLevel = this.privacyVisibilityRadios.private.checked
-        ? 'private'
-        : this.privacyVisibilityRadios.username.checked
-          ? 'username'
-          : 'public';
-      this.privacyFeedbackEl.textContent = '';
-      this.privacyFeedbackEl.classList.remove('is-error');
-      this.privacySaveBtnEl.disabled = true;
-      this.privacySaveBtnEl.textContent = t('privacy.savingBtn');
-      try {
-        await this.events.onSaveAccountPrivacy({
-          visibility: selectedVis,
-          showUsername: this.privacyShowUsernameCheckEl.checked,
-          showPhoto: this.privacyShowPhotoCheckEl.checked,
-          publicNote: this.privacyNoteInputEl.value,
-        });
-        this.privacySaveBtnEl.classList.remove('is-dirty');
-        this.privacyFeedbackEl.textContent = t('privacy.savedNotice');
-        this.showTemporaryNotice(t('privacy.savedNotice'));
-      } catch (err: any) {
-        this.privacyFeedbackEl.textContent = this.extractReadableError(err);
-        this.privacyFeedbackEl.classList.add('is-error');
-      } finally {
-        this.privacySaveBtnEl.disabled = false;
-        this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
-      }
-    });
-
-    privacyForm.addEventListener('input', () => {
-      this.privacySaveBtnEl.classList.add('is-dirty');
-    });
-    privacyForm.addEventListener('change', () => {
-      this.privacySaveBtnEl.classList.add('is-dirty');
-    });
-
-    privacyForm.appendChild(optionsWrap);
-    privacyForm.appendChild(this.privacySaveBtnEl);
-    privacyForm.appendChild(this.privacyFeedbackEl);
-
-    this.privacyCardEl.appendChild(this.privacyCardTitleEl);
-    this.privacyCardEl.appendChild(this.privacyCardDescEl);
-    this.privacyCardEl.appendChild(this.privacyLegacyHintEl);
-    this.privacyCardEl.appendChild(privacyForm);
-
-    // Secção 4 (Coluna Direita): My Devices (Accounts on this device)
-    const devicesCard = document.createElement('div');
-    devicesCard.className = 'ttm-section ttm-devices-card';
-
-    this.accountDevicesSectionTitleEl = document.createElement('div');
-    this.accountDevicesSectionTitleEl.className = 'ttm-section-head';
-    this.accountDevicesSectionTitleEl.textContent = t('account.sectionDevices');
-
-    this.devicesCardTitleEl = document.createElement('div');
-    this.devicesCardTitleEl.className = 'ttm-devices-sublabel';
-    this.devicesCardTitleEl.textContent = t('devices.title');
-
-    this.devicesListEl = document.createElement('div');
-    this.devicesListEl.className = 'ttm-devices-list';
-
-    this.devicesAddBtnEl = document.createElement('button');
-    this.devicesAddBtnEl.type = 'button';
-    this.devicesAddBtnEl.className = 'ttm-devices-add-btn';
-    const addIconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    addIconSvg.setAttribute('viewBox', '0 0 24 24');
-    addIconSvg.setAttribute('width', '16');
-    addIconSvg.setAttribute('height', '16');
-    addIconSvg.setAttribute('fill', 'none');
-    addIconSvg.setAttribute('stroke', 'currentColor');
-    addIconSvg.setAttribute('stroke-width', '2');
-    addIconSvg.setAttribute('stroke-linecap', 'round');
-    addIconSvg.setAttribute('stroke-linejoin', 'round');
-    addIconSvg.setAttribute('aria-hidden', 'true');
-    addIconSvg.innerHTML =
-      '<circle cx="12" cy="12" r="9"></circle><path d="M12 8v8"></path><path d="M8 12h8"></path>';
-    this.devicesAddLabelEl = document.createElement('span');
-    this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
-    this.devicesAddBtnEl.appendChild(addIconSvg);
-    this.devicesAddBtnEl.appendChild(this.devicesAddLabelEl);
-    this.devicesAddBtnEl.addEventListener('click', () => {
-      this.events.onRequestAddAccount?.();
-    });
-
-    this.devicesHintEl = document.createElement('div');
-    this.devicesHintEl.className = 'ttm-field-hint ttm-devices-hint';
-    this.devicesHintEl.textContent = t('devices.cloudSafeHint');
-
-    this.devicesFeedbackEl = document.createElement('div');
-    this.devicesFeedbackEl.className = 'ttm-connect-feedback';
-
-    devicesCard.appendChild(this.accountDevicesSectionTitleEl);
-    devicesCard.appendChild(this.devicesCardTitleEl);
-    devicesCard.appendChild(this.devicesListEl);
-    devicesCard.appendChild(this.devicesAddBtnEl);
-    devicesCard.appendChild(this.devicesHintEl);
-    devicesCard.appendChild(this.devicesFeedbackEl);
-
-    this.accountBuildVersionEl = document.createElement('div');
-    this.accountBuildVersionEl.id = 'ttm-account-build-version';
-    this.accountBuildVersionEl.className = 'ttm-build-version-footer';
-    this.accountBuildVersionEl.textContent = this.formatBuildVersionText();
-
-    // Desktop 2 colunas equilibradas:
-    // Esquerda: My Identity + Privacy & Discovery
-    // Direita: Invite & Referrals + My Devices + Account Management + Versão
-    const accountColLeft = document.createElement('div');
-    accountColLeft.className = 'ttm-account-col';
-    accountColLeft.appendChild(selfCard);
-    accountColLeft.appendChild(this.privacyCardEl);
-
-    const accountColRight = document.createElement('div');
-    accountColRight.className = 'ttm-account-col';
-    accountColRight.appendChild(refCard);
-    accountColRight.appendChild(devicesCard);
-    accountColRight.appendChild(this.accountDeleteSectionEl);
-    accountColRight.appendChild(this.accountBuildVersionEl);
-
-    this.accountSectionEl.appendChild(accountColLeft);
-    this.accountSectionEl.appendChild(accountColRight);
-
-    // Separação explícita de UI: Conversas 1:1 (Chats) vs Pedidos (Recebidos / Enviados / Novo Convite)
-    this.connectSubtabsEl = document.createElement('div');
-    this.connectSubtabsEl.className = 'ttm-segmented-tabs ttm-connect-subtabs';
-
-    this.subtabChatsBtnEl = document.createElement('button');
-    this.subtabChatsBtnEl.type = 'button';
-    this.subtabChatsBtnEl.id = 'ttm-subtab-chats';
-    this.subtabChatsBtnEl.className = 'ttm-segmented-btn is-active';
-    this.subtabChatsBtnEl.textContent = t('connect.subtabChats');
-    this.subtabChatsBtnEl.addEventListener('click', () => {
-      this.setConnectSubtab('chats');
-    });
-
-    this.subtabInvitesBtnEl = document.createElement('button');
-    this.subtabInvitesBtnEl.type = 'button';
-    this.subtabInvitesBtnEl.id = 'ttm-subtab-invites';
-    this.subtabInvitesBtnEl.className = 'ttm-segmented-btn';
-    this.subtabInvitesBtnEl.textContent = t('connect.subtabInvites');
-    this.subtabInvitesBtnEl.addEventListener('click', () => {
-      this.setConnectSubtab('invites');
-    });
-
-    this.connectSubtabsEl.appendChild(this.subtabChatsBtnEl);
-    this.connectSubtabsEl.appendChild(this.subtabInvitesBtnEl);
-
-    this.chatsIncomingSectionEl = document.createElement('div');
-    this.chatsIncomingSectionEl.className = 'ttm-section ttm-chats-incoming-section';
-    this.chatsIncomingSectionEl.style.display = 'none';
-    this.chatsIncomingTitleEl = document.createElement('div');
-    this.chatsIncomingTitleEl.className = 'ttm-section-head';
-    this.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
-    this.chatsIncomingListEl = document.createElement('div');
-    this.chatsIncomingListEl.className = 'ttm-connect-list';
-    this.chatsIncomingSectionEl.appendChild(this.chatsIncomingTitleEl);
-    this.chatsIncomingSectionEl.appendChild(this.chatsIncomingListEl);
-
-    this.chatsOnlyWrapEl = document.createElement('div');
-    this.chatsOnlyWrapEl.className = 'ttm-connect-subpane';
-    this.chatsOnlyWrapEl.style.display = 'flex';
-    this.chatsOnlyWrapEl.appendChild(this.chatsIncomingSectionEl);
-    this.chatsOnlyWrapEl.appendChild(convCard);
-
-    this.incomingMediaRequestsSectionEl = document.createElement('div');
-    this.incomingMediaRequestsSectionEl.className = 'ttm-section ttm-media-requests-section';
-    this.incomingMediaRequestsSectionEl.style.display = 'none';
-    this.incomingMediaRequestsTitleEl = document.createElement('div');
-    this.incomingMediaRequestsTitleEl.className = 'ttm-section-head';
-    this.incomingMediaRequestsTitleEl.textContent = t('media.incomingRequestsTitle');
-    this.incomingMediaRequestsListEl = document.createElement('div');
-    this.incomingMediaRequestsListEl.className = 'ttm-connect-list';
-    this.incomingMediaRequestsSectionEl.appendChild(this.incomingMediaRequestsTitleEl);
-    this.incomingMediaRequestsSectionEl.appendChild(this.incomingMediaRequestsListEl);
-
-    this.requestsEmptyCardEl = document.createElement('div');
-    this.requestsEmptyCardEl.className = 'ttm-connect-empty ttm-requests-empty';
-    this.requestsEmptyCardEl.textContent = t('connect.requestsEmptyHint');
-
-    this.invitesExploreWrapEl = document.createElement('div');
-    this.invitesExploreWrapEl.className = 'ttm-connect-subpane';
-    this.invitesExploreWrapEl.style.display = 'none';
-    this.invitesExploreWrapEl.appendChild(this.incomingMediaRequestsSectionEl);
-    this.invitesExploreWrapEl.appendChild(incomingCard);
-    this.invitesExploreWrapEl.appendChild(inviteCard);
-    this.invitesExploreWrapEl.appendChild(outgoingCard);
-    this.invitesExploreWrapEl.appendChild(this.requestsEmptyCardEl);
-
-    this.conversasSectionEl.appendChild(this.connectSubtabsEl);
-    this.conversasSectionEl.appendChild(this.chatsOnlyWrapEl);
-    this.conversasSectionEl.appendChild(this.invitesExploreWrapEl);
-
+  private buildDatingPanelInstance(): void {
     this.datingPanel = new DatingPanel({
       onLoadWorkspace: this.events.onLoadDatingWorkspace,
       onSaveProfile: this.events.onSaveDatingProfile,
@@ -3060,72 +946,283 @@ export class ChatUI {
       },
     });
     this.datingPanel.rootEl.style.display = 'flex';
-
-    // Banner não-bloqueante para completar cadastro de contas migradas (Truman & Mãezinha)
-    this.regBannerEl = document.createElement('div');
-    this.regBannerEl.id = 'ttm-reg-banner';
-    this.regBannerEl.className = 'ttm-reg-banner';
-    this.regBannerEl.style.display = 'none';
-
-    const regBannerBody = document.createElement('div');
-    regBannerBody.className = 'ttm-reg-banner-body';
-
-    this.regBannerTitleEl = document.createElement('div');
-    this.regBannerTitleEl.className = 'ttm-reg-banner-title';
-    this.regBannerDescEl = document.createElement('div');
-    this.regBannerDescEl.className = 'ttm-reg-banner-desc';
-
-    regBannerBody.appendChild(this.regBannerTitleEl);
-    regBannerBody.appendChild(this.regBannerDescEl);
-
-    const regBannerActions = document.createElement('div');
-    regBannerActions.className = 'ttm-reg-banner-actions';
-
-    this.regBannerActionBtnEl = document.createElement('button');
-    this.regBannerActionBtnEl.type = 'button';
-    this.regBannerActionBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    this.regBannerActionBtnEl.textContent = t('reg.bannerActionBtn');
-    this.regBannerActionBtnEl.addEventListener('click', () => {
-      if (this.currentSession) {
-        this.showCompleteRegistrationModal(this.currentSession);
-      }
-    });
-
-    this.regBannerDismissBtnEl = document.createElement('button');
-    this.regBannerDismissBtnEl.type = 'button';
-    this.regBannerDismissBtnEl.className = 'ttm-btn-mini';
-    this.regBannerDismissBtnEl.textContent = t('reg.bannerLaterBtn');
-    this.regBannerDismissBtnEl.addEventListener('click', () => {
-      this.regBannerDismissed = true;
-      this.regBannerEl.style.display = 'none';
-    });
-
-    regBannerActions.appendChild(this.regBannerActionBtnEl);
-    regBannerActions.appendChild(this.regBannerDismissBtnEl);
-
-    this.regBannerEl.appendChild(regBannerBody);
-    this.regBannerEl.appendChild(regBannerActions);
-
-    this.hubContentEl.appendChild(this.regBannerEl);
-    this.hubContentEl.appendChild(this.datingPanel.rootEl);
-    this.hubContentEl.appendChild(this.conversasSectionEl);
-    this.hubContentEl.appendChild(this.accountSectionEl);
-
-    this.connectViewEl.appendChild(this.hubNavEl);
-    this.connectViewEl.appendChild(this.hubContentEl);
   }
+
+  // ====================================================================
+  // LAZY MODAL INSTANTIATION (PERF-001-F07)
+  // ====================================================================
+
+  private ensureSettingsModal(): SettingsModalDomRefs {
+    if (this.settingsModalRefs) return this.settingsModalRefs;
+    this.settingsModalRefs = buildSettingsModalDom({
+      getSettings: () => this.settings,
+      formatBuildVersionText: () => this.formatBuildVersionText(),
+      onRequestPushPermission: () => this.handleRequestPushPermissionClick(),
+      onSyncNotificationControls: () => this.syncNotificationControlsUI(),
+      onSave: (nextSettings) => {
+        this.settings = nextSettings;
+        this.events.onUpdateSettings(this.settings);
+        this.updateInactivityBadge();
+        this.closeSettingsModal();
+        this.showTemporaryNotice(t('settings.updated'));
+      },
+      onClose: () => this.closeSettingsModal(),
+    });
+    this.appWrapper.appendChild(this.settingsModalRefs.modalEl);
+    return this.settingsModalRefs;
+  }
+
+  private ensureReportModal(): ReportModalDomRefs {
+    if (this.reportModalRefs) return this.reportModalRefs;
+    this.reportModalRefs = buildReportModalDom({
+      onSubmit: async (reason, details) => {
+        const ctx = this.activeReportContext;
+        const refs = this.reportModalRefs;
+        if (!ctx || !this.events.onReportTarget || !refs) return;
+        refs.errorEl.textContent = '';
+        refs.submitBtnEl.disabled = true;
+        refs.submitBtnEl.textContent = t('safety.reportSubmittingBtn');
+        try {
+          await this.events.onReportTarget({
+            ...ctx,
+            reason,
+            details,
+          });
+          this.closeReportModal();
+          this.showTemporaryNotice(t('safety.reportSentNotice'));
+        } catch (err) {
+          refs.errorEl.textContent = this.extractReadableError(err);
+        } finally {
+          refs.submitBtnEl.disabled = false;
+          refs.submitBtnEl.textContent = t('safety.reportSubmitBtn');
+        }
+      },
+      onClose: () => this.closeReportModal(),
+    });
+    this.appWrapper.appendChild(this.reportModalRefs.modalEl);
+    return this.reportModalRefs;
+  }
+
+  private ensureShareSheetModal(): ShareSheetModalDomRefs {
+    if (this.shareSheetModalRefs) return this.shareSheetModalRefs;
+    this.shareSheetModalRefs = buildShareSheetModalDom({
+      getInviteUrl: () => this.lastReferralSummary?.inviteUrl,
+      onTrackShare: () => this.trackShareAction(),
+      onShowCopiedNotice: () => this.showTemporaryNotice(t('referral.linkCopied')),
+    });
+    this.appWrapper.appendChild(this.shareSheetModalRefs.modalEl);
+    return this.shareSheetModalRefs;
+  }
+
+  private ensureBlockedDoneModal(): BlockedDoneModalDomRefs {
+    if (this.blockedDoneModalRefs) return this.blockedDoneModalRefs;
+    this.blockedDoneModalRefs = buildBlockedDoneModalDom();
+    this.appWrapper.appendChild(this.blockedDoneModalRefs.modalEl);
+    return this.blockedDoneModalRefs;
+  }
+
+  private ensureAccountPickerModal(): AccountPickerModalDomRefs {
+    if (this.accountPickerModalRefs) return this.accountPickerModalRefs;
+    this.accountPickerModalRefs = buildAccountPickerModalDom({
+      onCancel: () => {
+        const onCancel = this.accountPickerOnCancel;
+        this.closeAccountPickerModal();
+        onCancel?.();
+      },
+    });
+    this.appWrapper.appendChild(this.accountPickerModalRefs.modalEl);
+    return this.accountPickerModalRefs;
+  }
+
+  private ensureEmailActivationGateModal(): EmailActivationGateModalDomRefs {
+    if (this.emailGateModalRefs) return this.emailGateModalRefs;
+    this.emailGateModalRefs = buildEmailActivationGateModalDom({
+      onCheckActivation: async () => {
+        const refs = this.emailGateModalRefs;
+        if (!refs || !this.events.onCheckEmailActivation || this.emailGateCheckInFlight) return;
+        this.emailGateCheckInFlight = true;
+        refs.feedbackEl.textContent = '';
+        refs.feedbackEl.classList.remove('is-valid', 'is-invalid');
+        refs.checkBtnEl.disabled = true;
+        refs.checkBtnEl.textContent = t('activation.checkingBtn');
+        try {
+          const res = await this.events.onCheckEmailActivation({ silent: false });
+          if (!res.verified) {
+            refs.feedbackEl.textContent = t('activation.notYetConfirmed');
+            refs.feedbackEl.classList.add('is-invalid');
+          }
+        } catch (err) {
+          refs.feedbackEl.textContent = this.extractReadableError(err);
+          refs.feedbackEl.classList.add('is-invalid');
+        } finally {
+          this.emailGateCheckInFlight = false;
+          refs.checkBtnEl.disabled = false;
+          refs.checkBtnEl.textContent = t('activation.checkBtn');
+        }
+      },
+      onResendActivation: async () => {
+        const refs = this.emailGateModalRefs;
+        if (!refs || !this.events.onResendActivationEmail) return;
+        refs.feedbackEl.textContent = '';
+        refs.feedbackEl.classList.remove('is-valid', 'is-invalid');
+        refs.resendBtnEl.disabled = true;
+        refs.resendBtnEl.textContent = t('activation.resendingBtn');
+        try {
+          const res = await this.events.onResendActivationEmail();
+          if (!res.alreadyVerified) {
+            refs.feedbackEl.textContent = t('activation.resentNotice', {
+              email: res.email || this.emailGateEmail,
+            });
+            refs.feedbackEl.classList.add('is-valid');
+          }
+        } catch (err) {
+          refs.feedbackEl.textContent = this.extractReadableError(err);
+          refs.feedbackEl.classList.add('is-invalid');
+        } finally {
+          refs.resendBtnEl.disabled = false;
+          refs.resendBtnEl.textContent = t('activation.resendBtn');
+        }
+      },
+      onCancelPendingActivation: () => this.events.onCancelPendingActivation?.(),
+    });
+    this.appWrapper.appendChild(this.emailGateModalRefs.modalEl);
+    return this.emailGateModalRefs;
+  }
+
+  private ensureCompleteRegistrationModal(): CompleteRegistrationModalDomRefs {
+    if (this.regModalRefs) return this.regModalRefs;
+    this.regModalRefs = buildCompleteRegistrationModalDom({
+      onLinkGoogleAccount: async () => {
+        const refs = this.regModalRefs;
+        if (!refs || !this.events.onLinkGoogleAccount) return;
+        refs.errorEl.textContent = '';
+        refs.googleBtnEl.disabled = true;
+        refs.googleBtnTextEl.textContent = t('reg.googleLinkingBtn');
+        try {
+          const res = await this.events.onLinkGoogleAccount();
+          const activeSess = this.regActiveSession || this.currentSession;
+          if (activeSess) {
+            activeSess.googleLinked = true;
+            activeSess.googleEmail = res.googleEmail;
+          }
+          refs.googleStatusEl.textContent = t('reg.googleLinkedStatus', {
+            email: res.googleEmail || 'Google',
+          });
+          refs.googleStatusEl.style.display = 'block';
+          refs.googleBtnEl.style.display = 'none';
+          if (!refs.emailInput.value.trim() && res.googleEmail) {
+            refs.emailInput.value = res.googleEmail;
+          }
+          this.showTemporaryNotice(
+            t('reg.googleLinkedNotice', { email: res.googleEmail || 'Google' })
+          );
+        } catch (err) {
+          refs.errorEl.textContent = this.extractReadableError(err);
+          refs.googleBtnEl.disabled = false;
+          refs.googleBtnTextEl.textContent = t('reg.googleLinkBtn');
+        }
+      },
+      onClose: () => this.closeCompleteRegistrationModal(),
+    });
+    this.appWrapper.appendChild(this.regModalRefs.modalEl);
+    return this.regModalRefs;
+  }
+
+  private ensurePublicProfileModal(): PublicProfileModalDomRefs {
+    if (this.publicProfileModalRefs) return this.publicProfileModalRefs;
+    this.publicProfileModalRefs = buildPublicProfileModalDom({
+      getIsMoreOpen: () => this.isPublicProfileMoreOpen,
+      setIsMoreOpen: (val) => {
+        this.isPublicProfileMoreOpen = val;
+      },
+      getIsPhotoExpanded: () => this.isProfilePhotoExpanded,
+      setIsPhotoExpanded: (val) => {
+        this.isProfilePhotoExpanded = val;
+      },
+      getActiveTarget: () => this.activeProfileTarget,
+      onClose: () => this.closePublicProfileModal(),
+      onResetBlockConfirmState: () => this.resetPublicProfileBlockConfirmState(),
+      onSyncMoreMenuUI: () => this.syncPublicProfileMoreMenuUI(),
+      onReportTarget: () => {
+        const target = this.activeProfileTarget;
+        if (!target) return;
+        this.closePublicProfileModal();
+        this.openReportModal({
+          targetUid: target.uid,
+          targetTalk2tmId: target.talk2tmId,
+          targetDisplayName: target.displayName,
+          sourceType:
+            target.source === 'dating'
+              ? 'dating_profile'
+              : target.source === 'match'
+                ? 'dating_match'
+                : 'connection',
+          channelId: target.conversationId,
+          itemRefId: target.matchId || target.uid,
+          evidenceSnapshot: `${target.displayName}${target.username ? ` (@${target.username})` : ''}${target.bio ? `: ${target.bio}` : target.publicNote ? `: ${target.publicNote}` : ''}`,
+        });
+      },
+      onBlockTarget: async () => {
+        const target = this.activeProfileTarget;
+        const refs = this.publicProfileModalRefs;
+        if (!target || !this.events.onBlockUser || !refs) return;
+        if (!this.isPublicProfileBlockConfirmPending) {
+          this.isPublicProfileBlockConfirmPending = true;
+          refs.blockBtnEl.classList.add('is-confirming');
+          refs.blockBtnEl.textContent = t('dating.blockConfirmBtn');
+          if (this.publicProfileBlockConfirmTimerId) {
+            clearTimeout(this.publicProfileBlockConfirmTimerId);
+          }
+          this.publicProfileBlockConfirmTimerId = setTimeout(() => {
+            this.resetPublicProfileBlockConfirmState();
+          }, 4000);
+          return;
+        }
+        this.resetPublicProfileBlockConfirmState();
+        refs.blockBtnEl.disabled = true;
+        try {
+          await this.events.onBlockUser(target.uid, target.displayName);
+          this.closePublicProfileModal();
+          this.openBlockedDoneModal(target.displayName);
+        } catch (err) {
+          this.showTemporaryNotice(this.extractReadableError(err));
+        } finally {
+          refs.blockBtnEl.disabled = false;
+        }
+      },
+    });
+    this.appWrapper.appendChild(this.publicProfileModalRefs.modalEl);
+    return this.publicProfileModalRefs;
+  }
+
+  private ensureActivityProposalModal(): ActivityModalDomRefs {
+    if (this.activityModalRefs) return this.activityModalRefs;
+    this.activityModalRefs = buildActivityProposalModalDom({
+      onClose: () => this.closeActivityProposalModal(),
+      onSubmit: () => this.handleActivityModalSubmit(),
+    });
+    this.appWrapper.appendChild(this.activityModalRefs.modalEl);
+    return this.activityModalRefs;
+  }
+
+  // ====================================================================
+  // HUB, PARTILHA, DEFINIÇÕES & NOTIFICAÇÕES
+  // ====================================================================
 
   private trackShareAction(): void {
     const code = this.lastReferralSummary?.referralCode;
     if (code && this.events.onTrackReferralShare) {
-      void this.events.onTrackReferralShare(code).then((nextShared) => {
-        if (this.lastReferralSummary) {
-          this.updateReferralMetrics({
-            ...this.lastReferralSummary,
-            invitesSharedCount: nextShared,
-          });
-        }
-      }).catch(() => {});
+      void this.events
+        .onTrackReferralShare(code)
+        .then((nextShared) => {
+          if (this.lastReferralSummary) {
+            this.updateReferralMetrics({
+              ...this.lastReferralSummary,
+              invitesSharedCount: nextShared,
+            });
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -3135,22 +1232,28 @@ export class ChatUI {
       this.setHubDestination('account');
       return;
     }
-    this.shareSheetWhatsappEl.href = buildWhatsAppReferralShareUrl(
+    const refs = this.ensureShareSheetModal();
+    refs.titleEl.textContent = t('referral.sheetTitle');
+    refs.descEl.textContent = t('referral.sheetDesc');
+    refs.whatsappEl.textContent = t('referral.whatsappBtn');
+    refs.copyBtnEl.textContent = t('referral.copyLinkBtn');
+    refs.dismissBtnEl.textContent = t('referral.notNowBtn');
+    refs.whatsappEl.href = buildWhatsAppReferralShareUrl(
       t('referral.whatsappShareText', { url })
     );
-    this.shareSheetModalEl.style.display = 'flex';
+    refs.modalEl.style.display = 'flex';
   }
 
   private syncDatingTabLabel(): void {
-    if (!this.navMatchesBadgeEl || !this.navMatchesBtnEl) return;
+    if (!this.connectRefs?.navMatchesBadgeEl || !this.connectRefs?.navMatchesBtnEl) return;
     if (this.unseenDatingMatchCount > 0) {
-      this.navMatchesBadgeEl.textContent = String(this.unseenDatingMatchCount);
-      this.navMatchesBadgeEl.style.display = 'inline-flex';
+      this.connectRefs.navMatchesBadgeEl.textContent = String(this.unseenDatingMatchCount);
+      this.connectRefs.navMatchesBadgeEl.style.display = 'inline-flex';
     } else {
-      this.navMatchesBadgeEl.textContent = '';
-      this.navMatchesBadgeEl.style.display = 'none';
+      this.connectRefs.navMatchesBadgeEl.textContent = '';
+      this.connectRefs.navMatchesBadgeEl.style.display = 'none';
     }
-    this.navMatchesBtnEl.classList.toggle('has-badge', this.unseenDatingMatchCount > 0);
+    this.connectRefs.navMatchesBtnEl.classList.toggle('has-badge', this.unseenDatingMatchCount > 0);
   }
 
   public getActiveConnectTab(): 'connections' | 'dating' {
@@ -3166,16 +1269,16 @@ export class ChatUI {
   public setConnectSubtab(tab: 'chats' | 'invites'): void {
     this.activeConnectSubtab = tab;
     const isChats = tab === 'chats';
-    this.subtabChatsBtnEl?.classList.toggle('is-active', isChats);
-    this.subtabInvitesBtnEl?.classList.toggle('is-active', !isChats);
-    if (this.chatsOnlyWrapEl) {
-      this.chatsOnlyWrapEl.style.display = isChats ? 'flex' : 'none';
+    this.connectRefs.subtabChatsBtnEl?.classList.toggle('is-active', isChats);
+    this.connectRefs.subtabInvitesBtnEl?.classList.toggle('is-active', !isChats);
+    if (this.connectRefs.chatsOnlyWrapEl) {
+      this.connectRefs.chatsOnlyWrapEl.style.display = isChats ? 'flex' : 'none';
     }
-    if (this.invitesExploreWrapEl) {
-      this.invitesExploreWrapEl.style.display = isChats ? 'none' : 'flex';
+    if (this.connectRefs.invitesExploreWrapEl) {
+      this.connectRefs.invitesExploreWrapEl.style.display = isChats ? 'none' : 'flex';
     }
-    if (this.hubContentEl) {
-      this.hubContentEl.scrollTop = 0;
+    if (this.connectRefs.hubContentEl) {
+      this.connectRefs.hubContentEl.scrollTop = 0;
     }
   }
 
@@ -3186,24 +1289,24 @@ export class ChatUI {
   private syncConnectSubtabLabels(): void {
     const incomingCount =
       (this.lastHubData?.incoming?.length || 0) + this.incomingMediaRequests.length;
-    if (this.subtabChatsBtnEl) {
-      this.subtabChatsBtnEl.textContent = t('connect.subtabChats');
+    if (this.connectRefs.subtabChatsBtnEl) {
+      this.connectRefs.subtabChatsBtnEl.textContent = t('connect.subtabChats');
     }
-    if (this.subtabInvitesBtnEl) {
-      this.subtabInvitesBtnEl.textContent =
+    if (this.connectRefs.subtabInvitesBtnEl) {
+      this.connectRefs.subtabInvitesBtnEl.textContent =
         incomingCount > 0
           ? t('connect.subtabInvitesCount', { count: incomingCount })
           : t('connect.subtabInvites');
     }
-    if (this.navChatsBadgeEl && this.navChatsBtnEl) {
+    if (this.connectRefs.navChatsBadgeEl && this.connectRefs.navChatsBtnEl) {
       if (incomingCount > 0) {
-        this.navChatsBadgeEl.textContent = String(incomingCount);
-        this.navChatsBadgeEl.style.display = 'inline-flex';
+        this.connectRefs.navChatsBadgeEl.textContent = String(incomingCount);
+        this.connectRefs.navChatsBadgeEl.style.display = 'inline-flex';
       } else {
-        this.navChatsBadgeEl.textContent = '';
-        this.navChatsBadgeEl.style.display = 'none';
+        this.connectRefs.navChatsBadgeEl.textContent = '';
+        this.connectRefs.navChatsBadgeEl.style.display = 'none';
       }
-      this.navChatsBtnEl.classList.toggle('has-badge', incomingCount > 0);
+      this.connectRefs.navChatsBtnEl.classList.toggle('has-badge', incomingCount > 0);
     }
   }
 
@@ -3222,14 +1325,14 @@ export class ChatUI {
     this.activeHubDest = dest;
     const isDatingDest = dest === 'discover' || dest === 'matches';
 
-    this.navDiscoverBtnEl.classList.toggle('is-active', dest === 'discover');
-    this.navMatchesBtnEl.classList.toggle('is-active', dest === 'matches');
-    this.navChatsBtnEl.classList.toggle('is-active', dest === 'connections');
-    this.navAccountBtnEl.classList.toggle('is-active', dest === 'account');
+    this.connectRefs.navDiscoverBtnEl.classList.toggle('is-active', dest === 'discover');
+    this.connectRefs.navMatchesBtnEl.classList.toggle('is-active', dest === 'matches');
+    this.connectRefs.navChatsBtnEl.classList.toggle('is-active', dest === 'connections');
+    this.connectRefs.navAccountBtnEl.classList.toggle('is-active', dest === 'account');
 
     this.datingPanel.rootEl.style.display = isDatingDest ? 'flex' : 'none';
-    this.conversasSectionEl.style.display = dest === 'connections' ? 'flex' : 'none';
-    this.accountSectionEl.style.display = dest === 'account' ? 'flex' : 'none';
+    this.connectRefs.conversasSectionEl.style.display = dest === 'connections' ? 'flex' : 'none';
+    this.connectRefs.accountSectionEl.style.display = dest === 'account' ? 'flex' : 'none';
   }
 
   private setHubDestination(
@@ -3261,8 +1364,8 @@ export class ChatUI {
     this.applyHubDestinationDom(dest);
     const isDatingDest = dest === 'discover' || dest === 'matches';
 
-    if (this.hubContentEl) {
-      this.hubContentEl.scrollTop = 0;
+    if (this.connectRefs.hubContentEl) {
+      this.connectRefs.hubContentEl.scrollTop = 0;
     }
 
     if (isDatingDest) {
@@ -3273,17 +1376,24 @@ export class ChatUI {
       if (this.currentSession?.talk2tmId) {
         void this.datingPanel.loadForSession(this.currentSession);
       }
-      if (dest === 'discover' && !this.publicDirLoading && (this.datingPanel?.getDirectoryEntries().length ?? 0) === 0) {
+      if (
+        dest === 'discover' &&
+        !this.publicDirLoading &&
+        (this.datingPanel?.getDirectoryEntries().length ?? 0) === 0
+      ) {
         void this.refreshPublicDirectory();
       }
     } else if (dest === 'account') {
       const uid = this.currentSession?.userId || '';
       if (uid && this.events.onLoadAccountPrivacy) {
-        void this.events.onLoadAccountPrivacy().then((loaded) => {
-          if (this.currentSession?.userId === uid) {
-            this.updateAccountPrivacyState(loaded);
-          }
-        }).catch(() => {});
+        void this.events
+          .onLoadAccountPrivacy()
+          .then((loaded) => {
+            if (this.currentSession?.userId === uid) {
+              this.updateAccountPrivacyState(loaded);
+            }
+          })
+          .catch(() => {});
       }
     }
   }
@@ -3304,950 +1414,92 @@ export class ChatUI {
     return msg;
   }
 
-  /**
-   * Tela de Chat Linear Móvel
-   */
-  private buildChatView(): void {
-    this.chatViewEl = document.createElement('div');
-    this.chatViewEl.id = 'ttm-chat';
-    this.chatViewEl.className = 'ttm-chat-box';
-    this.chatViewEl.style.display = 'none';
-
-    // Faixa utilitária compacta do chat
-    const topBar = document.createElement('div');
-    topBar.className = 'ttm-topbar';
-
-    const topBarActions = document.createElement('div');
-    topBarActions.className = 'ttm-topbar-actions';
-
-    this.loadOlderBtn = document.createElement('button');
-    this.loadOlderBtn.type = 'button';
-    this.loadOlderBtn.className = 'ttm-topbar-link';
-    this.loadOlderBtn.textContent = t('chat.loadOlder');
-    this.loadOlderBtn.style.display = 'none';
-    this.loadOlderBtn.addEventListener('click', () => {
-      this.events.onLoadOlder();
-    });
-
-    this.selectModeBtn = document.createElement('button');
-    this.selectModeBtn.type = 'button';
-    this.selectModeBtn.className = 'ttm-topbar-link ttm-btn-sel-top';
-    this.selectModeBtn.textContent = t('chat.selectAll');
-    this.selectModeBtn.title = t('chat.selectAllTitle');
-    this.selectModeBtn.addEventListener('click', () => {
-      if (this.renderedMessageIds.size === 0) {
-        this.showTemporaryNotice(t('chat.noMessages'));
-        return;
-      }
-      if (this.isSelectionMode) {
-        this.exitSelectionMode();
-      } else {
-        this.selectAllMessages();
-      }
-    });
-
-    this.chatProposeActivityBtnEl = document.createElement('button');
-    this.chatProposeActivityBtnEl.type = 'button';
-    this.chatProposeActivityBtnEl.className = 'ttm-topbar-link ttm-topbar-activity-btn';
-    this.chatProposeActivityBtnEl.textContent = t('activities.proposeShortBtn');
-    this.chatProposeActivityBtnEl.title = t('activities.proposeTitle');
-    this.chatProposeActivityBtnEl.style.display = 'none';
-    this.chatProposeActivityBtnEl.addEventListener('click', () => {
-      if (!this.currentSession?.conversationId || !this.currentChatPartnerUid || this.isChatBlocked) return;
-      const myUid = this.currentSession.userId;
-      const existing = findActiveActivityForConversation(
-        this.activities,
-        myUid,
-        this.currentSession.conversationId,
-        this.currentChatPartnerUid
-      );
-      if (existing && (existing.status === 'open' || existing.status === 'modified' || existing.status === 'confirmed')) {
-        this.openActivityProposalModal({ mode: 'edit', activity: existing });
-      } else {
-        const activeMatch = this.findActiveMatchForPeer(this.currentChatPartnerUid);
-        this.openActivityProposalModal({
-          mode: 'create',
-          peerUid: this.currentChatPartnerUid,
-          conversationId: this.currentSession.conversationId,
-          matchId: activeMatch?.matchId || null,
-        });
-      }
-    });
-
-    topBarActions.appendChild(this.loadOlderBtn);
-    topBarActions.appendChild(this.selectModeBtn);
-    topBarActions.appendChild(this.chatProposeActivityBtnEl);
-
-    this.inactivityNoticeEl = document.createElement('span');
-    this.inactivityNoticeEl.className = 'ttm-lock-badge';
-    this.updateInactivityBadge();
-
-    topBar.appendChild(topBarActions);
-    topBar.appendChild(this.inactivityNoticeEl);
-    this.chatViewEl.appendChild(topBar);
-
-    // Cartão de Missão inline (Camada 1 — Encontros & Prática)
-    this.chatMissionCardEl = document.createElement('div');
-    this.chatMissionCardEl.className = 'ttm-mission-card';
-    this.chatMissionCardEl.style.display = 'none';
-    this.chatViewEl.appendChild(this.chatMissionCardEl);
-
-    // Mensagens
-    this.msgListEl = document.createElement('div');
-    this.msgListEl.id = 'ttm-msg-list';
-    this.msgListEl.className = 'ttm-msg-list';
-    this.chatViewEl.appendChild(this.msgListEl);
-
-    // Cancelamento ultra-minimalista: clicar fora das mensagens encerra o modo de seleção
-    this.msgListEl.addEventListener('click', (e) => {
-      if (!this.isSelectionMode) return;
-      // Se clicou na área vazia da lista (não numa linha de mensagem)
-      const target = e.target as HTMLElement | null;
-      if (target && !target.closest('.ttm-msg-row')) {
-        this.exitSelectionMode();
-      }
-    });
-
-    // Tecla ESC para cancelar seleção
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.isSelectionMode) {
-        this.exitSelectionMode();
-      }
-    });
-
-    // Formulário de envio
-    this.sendFormEl = document.createElement('form');
-    this.sendFormEl.className = 'ttm-send-form';
-
-    this.msgInputEl = document.createElement('input');
-    this.msgInputEl.type = 'text';
-    this.msgInputEl.id = 'ttm-input-msg';
-    this.msgInputEl.className = 'ttm-input ttm-input-msg';
-    this.msgInputEl.maxLength = 2000;
-    this.msgInputEl.placeholder = t('chat.msgPlaceholder');
-    this.msgInputEl.autocomplete = 'off';
-    this.msgInputEl.autocapitalize = 'sentences';
-
-    this.charCountEl = document.createElement('span');
-    this.charCountEl.className = 'ttm-char-count';
-    this.charCountEl.textContent = '0/2000';
-
-    this.msgInputEl.addEventListener('input', () => {
-      this.charCountEl.textContent = `${this.msgInputEl.value.length}/2000`;
-      this.persistUnsentDraftBeforeReload();
-    });
-
-    const sendBtn = document.createElement('button');
-    sendBtn.type = 'submit';
-    sendBtn.className = 'ttm-btn ttm-btn-primary ttm-btn-send';
-    sendBtn.textContent = t('chat.sendBtn');
-    this.sendBtnEl = sendBtn;
-
-    this.mediaAttachBtnEl = document.createElement('button');
-    this.mediaAttachBtnEl.id = 'ttm-btn-attach-media';
-    this.mediaAttachBtnEl.type = 'button';
-    this.mediaAttachBtnEl.className = 'ttm-btn-attach-media';
-    this.mediaAttachBtnEl.title = t('media.attachBtnTitle');
-    this.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
-    this.mediaAttachBtnEl.style.display = 'none';
-    this.mediaAttachBtnEl.innerHTML =
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
-    this.mediaAttachBtnEl.addEventListener('click', () => {
-      if (
-        this.isChatBlocked ||
-        !this.currentSession?.talk2tmId ||
-        !this.currentSession?.conversationId ||
-        !this.currentChatPartnerUid ||
-        !this.events.onSendChatMedia
-      ) {
-        return;
-      }
-      const convId = this.currentSession.conversationId;
-      const peerUid = this.currentChatPartnerUid;
-      this.mediaComposerModal.open({
-        context: 'chat',
-        targetName: this.currentChatPartnerName || t('connect.defaultContact'),
-        initialMode: 'photo',
-        allowViewOnce: true,
-        onSend: async ({ asset, viewOnce, signal, onProgress }) => {
-          await this.events.onSendChatMedia!({
-            conversationId: convId,
-            peerUid,
-            asset,
-            viewOnce,
-            signal,
-            onProgress,
-          });
-        },
-      });
-    });
-
-    const inputShell = document.createElement('div');
-    inputShell.className = 'ttm-input-shell';
-    inputShell.appendChild(this.msgInputEl);
-    inputShell.appendChild(this.charCountEl);
-
-    const inputRow = document.createElement('div');
-    inputRow.className = 'ttm-input-row';
-    inputRow.appendChild(this.mediaAttachBtnEl);
-    inputRow.appendChild(inputShell);
-    inputRow.appendChild(sendBtn);
-
-    this.sendFormEl.appendChild(inputRow);
-
-    this.sendFormEl.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const text = this.msgInputEl.value;
-      if (!text.trim()) return;
-      this.events.onSendMessage(text);
-      this.msgInputEl.value = '';
-      this.charCountEl.textContent = '0/2000';
-      clearReloadDraft();
-      this.msgInputEl.focus();
-    });
-
-    // Barra de Seleção e Exclusão (Selecionar Tudo + Cancelar + Apagar)
-    this.selectionBarEl = document.createElement('div');
-    this.selectionBarEl.className = 'ttm-selection-bar';
-    this.selectionBarEl.style.display = 'none';
-
-    const selectionLeft = document.createElement('div');
-    selectionLeft.className = 'ttm-selection-left';
-
-    this.selectAllBtnEl = document.createElement('button');
-    this.selectAllBtnEl.type = 'button';
-    this.selectAllBtnEl.className = 'ttm-btn ttm-btn-sel-all';
-    this.selectAllBtnEl.textContent = t('chat.selectAll');
-    this.selectAllBtnEl.title = t('chat.toggleSelectAllTitle');
-    this.selectAllBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggleSelectAll();
-    });
-
-    this.cancelSelectionBtnEl = document.createElement('button');
-    this.cancelSelectionBtnEl.type = 'button';
-    this.cancelSelectionBtnEl.className = 'ttm-btn ttm-btn-sel-cancel';
-    this.cancelSelectionBtnEl.textContent = t('common.cancel');
-    this.cancelSelectionBtnEl.title = t('chat.cancelSelectionTitle');
-    this.cancelSelectionBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.exitSelectionMode();
-    });
-
-    selectionLeft.appendChild(this.selectAllBtnEl);
-    selectionLeft.appendChild(this.cancelSelectionBtnEl);
-
-    this.deleteBtnEl = document.createElement('button');
-    this.deleteBtnEl.type = 'button';
-    this.deleteBtnEl.className = 'ttm-btn ttm-btn-compact-del';
-    this.deleteBtnEl.textContent = t('chat.delete');
-    this.deleteBtnEl.title = t('chat.deleteTitle');
-    this.deleteBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.handleDeleteBtnClick();
-    });
-
-    this.selectionBarEl.appendChild(selectionLeft);
-    this.selectionBarEl.appendChild(this.deleteBtnEl);
-
-    this.chatViewEl.appendChild(this.sendFormEl);
-    this.chatViewEl.appendChild(this.selectionBarEl);
-  }
-
-  /**
-   * Modal de Definições Mínimas
-   * Permite configurar:
-   * 1. Tempo de sessão (após o qual desconecta automaticamente)
-   * 2. Bloqueio se ficar 5 segundos sem teclar (ou outro intervalo)
-   */
-  private buildSettingsModal(): void {
-    this.settingsModalEl = document.createElement('div');
-    this.settingsModalEl.id = 'ttm-settings-modal';
-    this.settingsModalEl.className = 'ttm-modal-backdrop';
-    this.settingsModalEl.style.display = 'none';
-
-    const modalBox = document.createElement('div');
-    modalBox.className = 'ttm-modal-box';
-
-    const modalTitle = document.createElement('h2');
-    modalTitle.className = 'ttm-modal-title';
-    modalTitle.textContent = t('settings.title');
-    this.settingsModalTitleEl = modalTitle;
-
-    // Configuração 1: Tempo de Sessão
-    const sessionGroup = document.createElement('div');
-    sessionGroup.className = 'ttm-setting-group';
-
-    const sessionLabel = document.createElement('label');
-    sessionLabel.className = 'ttm-setting-label';
-    sessionLabel.textContent = t('settings.sessionLabel');
-    this.settingsSessionLabelEl = sessionLabel;
-
-    this.sessionSelectEl = document.createElement('select');
-    this.sessionSelectEl.className = 'ttm-select';
-
-    sessionGroup.appendChild(sessionLabel);
-    sessionGroup.appendChild(this.sessionSelectEl);
-
-    // Configuração 2: Bloqueio por Inatividade (5 minutos sem teclar padrão)
-    const inactivityGroup = document.createElement('div');
-    inactivityGroup.className = 'ttm-setting-group';
-
-    const inactivityLabel = document.createElement('label');
-    inactivityLabel.className = 'ttm-setting-label';
-    inactivityLabel.textContent = t('settings.inactivityLabel');
-    this.settingsInactivityLabelEl = inactivityLabel;
-
-    this.inactivitySelectEl = document.createElement('select');
-    this.inactivitySelectEl.className = 'ttm-select';
-
-    inactivityGroup.appendChild(inactivityLabel);
-    inactivityGroup.appendChild(this.inactivitySelectEl);
-
-    // Configuração 3: Tema visual (Obsidian Escuro vs Alabaster Claro)
-    const themeGroup = document.createElement('div');
-    themeGroup.className = 'ttm-setting-group';
-
-    const themeLabel = document.createElement('label');
-    themeLabel.className = 'ttm-setting-label';
-    themeLabel.textContent = t('settings.themeLabel');
-    this.settingsThemeLabelEl = themeLabel;
-
-    this.themeSelectEl = document.createElement('select');
-    this.themeSelectEl.className = 'ttm-select';
-
-    themeGroup.appendChild(themeLabel);
-    themeGroup.appendChild(this.themeSelectEl);
-
-    // Configuração 4: Idioma local neste dispositivo (Automático / pt / en / fr / es)
-    const languageGroup = document.createElement('div');
-    languageGroup.className = 'ttm-setting-group';
-
-    const languageLabel = document.createElement('label');
-    languageLabel.className = 'ttm-setting-label';
-    languageLabel.textContent = t('settings.languageLabel');
-    this.settingsLanguageLabelEl = languageLabel;
-
-    this.languageSelectEl = document.createElement('select');
-    this.languageSelectEl.className = 'ttm-select';
-
-    languageGroup.appendChild(languageLabel);
-    languageGroup.appendChild(this.languageSelectEl);
-
-    // Configuração 5: Notificações Web Push Discretas (sem dados sensíveis no ecrã bloqueado)
-    const pushGroup = document.createElement('div');
-    pushGroup.className = 'ttm-setting-group';
-
-    const pushLabel = document.createElement('label');
-    pushLabel.className = 'ttm-setting-label';
-    pushLabel.textContent = t('settings.pushLabel');
-    this.settingsPushLabelEl = pushLabel;
-
-    const pushMasterRow = document.createElement('label');
-    pushMasterRow.className = 'ttm-setting-check-row';
-    this.pushEnabledCheckboxEl = document.createElement('input');
-    this.pushEnabledCheckboxEl.type = 'checkbox';
-    this.settingsPushEnableTextEl = document.createElement('span');
-    this.settingsPushEnableTextEl.textContent = t('settings.pushMasterToggle');
-    pushMasterRow.appendChild(this.pushEnabledCheckboxEl);
-    pushMasterRow.appendChild(this.settingsPushEnableTextEl);
-
-    const pushSubRow = document.createElement('div');
-    pushSubRow.className = 'ttm-setting-subchecks';
-
-    const pushMatchLabel = document.createElement('label');
-    pushMatchLabel.className = 'ttm-setting-check-row';
-    this.pushMatchCheckboxEl = document.createElement('input');
-    this.pushMatchCheckboxEl.type = 'checkbox';
-    this.settingsPushMatchTextEl = document.createElement('span');
-    this.settingsPushMatchTextEl.textContent = t('settings.pushMatchToggle');
-    pushMatchLabel.appendChild(this.pushMatchCheckboxEl);
-    pushMatchLabel.appendChild(this.settingsPushMatchTextEl);
-
-    const pushMsgLabel = document.createElement('label');
-    pushMsgLabel.className = 'ttm-setting-check-row';
-    this.pushMessageCheckboxEl = document.createElement('input');
-    this.pushMessageCheckboxEl.type = 'checkbox';
-    this.settingsPushMessageTextEl = document.createElement('span');
-    this.settingsPushMessageTextEl.textContent = t('settings.pushMessageToggle');
-    pushMsgLabel.appendChild(this.pushMessageCheckboxEl);
-    pushMsgLabel.appendChild(this.settingsPushMessageTextEl);
-
-    pushSubRow.appendChild(pushMatchLabel);
-    pushSubRow.appendChild(pushMsgLabel);
-
-    const permRow = document.createElement('div');
-    permRow.className = 'ttm-notif-permission-row';
-
-    this.settingsPushStatusEl = document.createElement('span');
-    this.settingsPushStatusEl.className = 'ttm-field-hint';
-
-    this.settingsPushPermissionBtnEl = document.createElement('button');
-    this.settingsPushPermissionBtnEl.type = 'button';
-    this.settingsPushPermissionBtnEl.className = 'ttm-btn-mini ttm-btn-mini-primary';
-    this.settingsPushPermissionBtnEl.textContent = t('settings.pushAllowBtn');
-    this.settingsPushPermissionBtnEl.addEventListener('click', () => {
-      void this.handleRequestPushPermissionClick();
-    });
-
-    permRow.appendChild(this.settingsPushStatusEl);
-    permRow.appendChild(this.settingsPushPermissionBtnEl);
-
-    this.settingsPushHintEl = document.createElement('div');
-    this.settingsPushHintEl.className = 'ttm-field-hint';
-    this.settingsPushHintEl.textContent = t('settings.pushHint');
-
-    this.pushEnabledCheckboxEl.addEventListener('change', () => {
-      if (this.pushEnabledCheckboxEl.checked && getWebNotificationPermission() === 'default') {
-        void this.handleRequestPushPermissionClick();
-      } else {
-        this.syncNotificationControlsUI();
-      }
-    });
-
-    pushGroup.appendChild(pushLabel);
-    pushGroup.appendChild(pushMasterRow);
-    pushGroup.appendChild(pushSubRow);
-    pushGroup.appendChild(permRow);
-    pushGroup.appendChild(this.settingsPushHintEl);
-
-    this.populateSettingsSelects();
-
-    // Botões de Ação do Modal
-    const modalActions = document.createElement('div');
-    modalActions.className = 'ttm-modal-actions';
-
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'ttm-btn ttm-btn-primary';
-    saveBtn.textContent = t('settings.saveBtn');
-    saveBtn.addEventListener('click', () => {
-      this.settings = {
-        sessionTimeoutMinutes: Number(this.sessionSelectEl.value),
-        inactivityLockSeconds: Number(this.inactivitySelectEl.value),
-        appearance: 'talk2tm',
-        theme: normalizeThemeMode(this.themeSelectEl.value),
-        language: normalizeSettingsLanguage(this.languageSelectEl.value),
-        pushEnabled: this.pushEnabledCheckboxEl.checked,
-        pushMatchEnabled: this.pushMatchCheckboxEl.checked,
-        pushMessageEnabled: this.pushMessageCheckboxEl.checked,
-        version: 2,
-      };
-      this.events.onUpdateSettings(this.settings);
-      this.updateInactivityBadge();
-      this.closeSettingsModal();
-    });
-    this.settingsSaveBtnEl = saveBtn;
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'ttm-btn ttm-btn-secondary';
-    cancelBtn.textContent = t('common.close');
-    cancelBtn.addEventListener('click', () => {
-      this.closeSettingsModal();
-    });
-    this.settingsCancelBtnEl = cancelBtn;
-
-    modalActions.appendChild(saveBtn);
-    modalActions.appendChild(cancelBtn);
-
-    this.settingsBuildVersionEl = document.createElement('div');
-    this.settingsBuildVersionEl.id = 'ttm-settings-build-version';
-    this.settingsBuildVersionEl.className = 'ttm-build-version-footer';
-    this.settingsBuildVersionEl.textContent = this.formatBuildVersionText();
-
-    modalBox.appendChild(modalTitle);
-    modalBox.appendChild(sessionGroup);
-    modalBox.appendChild(inactivityGroup);
-    modalBox.appendChild(themeGroup);
-    modalBox.appendChild(languageGroup);
-    modalBox.appendChild(pushGroup);
-    modalBox.appendChild(modalActions);
-    modalBox.appendChild(this.settingsBuildVersionEl);
-    this.settingsModalEl.appendChild(modalBox);
-  }
-
   private async handleRequestPushPermissionClick(): Promise<void> {
-    this.settingsPushPermissionBtnEl.disabled = true;
+    const refs = this.settingsModalRefs;
+    if (!refs) return;
+    refs.pushPermissionBtnEl.disabled = true;
     const perm = await requestWebNotificationPermission();
     if (perm === 'granted') {
-      this.pushEnabledCheckboxEl.checked = true;
-      this.showTemporaryNotice(t('settings.pushPermissionGrantedNotice'));
+      refs.pushEnabledCheckboxEl.checked = true;
     } else if (perm === 'denied') {
-      this.pushEnabledCheckboxEl.checked = false;
-      this.showTemporaryNotice(t('settings.pushPermissionDeniedNotice'));
+      refs.pushEnabledCheckboxEl.checked = false;
     }
     this.syncNotificationControlsUI();
   }
 
   private syncNotificationControlsUI(): void {
-    const perm = getWebNotificationPermission();
-    const masterOn = this.pushEnabledCheckboxEl.checked;
-    this.pushMatchCheckboxEl.disabled = !masterOn;
-    this.pushMessageCheckboxEl.disabled = !masterOn;
-
-    if (perm === 'unsupported') {
-      this.settingsPushStatusEl.textContent = t('settings.pushStatusUnsupported');
-      this.settingsPushPermissionBtnEl.style.display = 'none';
-      this.pushEnabledCheckboxEl.disabled = true;
-      return;
-    }
-
-    this.pushEnabledCheckboxEl.disabled = false;
-    if (perm === 'granted') {
-      this.settingsPushStatusEl.textContent = t('settings.pushStatusGranted');
-      this.settingsPushPermissionBtnEl.style.display = 'none';
-    } else if (perm === 'denied') {
-      this.settingsPushStatusEl.textContent = t('settings.pushStatusDenied');
-      this.settingsPushPermissionBtnEl.style.display = 'none';
-    } else {
-      this.settingsPushStatusEl.textContent = t('settings.pushStatusDefault');
-      this.settingsPushPermissionBtnEl.style.display = 'inline-flex';
-      this.settingsPushPermissionBtnEl.disabled = false;
-      this.settingsPushPermissionBtnEl.textContent = t('settings.pushAllowBtn');
-    }
-  }
-
-  private populateSettingsSelects(): void {
-    const sessionOptions = [
-      { val: 1, label: t('settings.opt.min1') },
-      { val: 5, label: t('settings.opt.min5Default') },
-      { val: 15, label: t('settings.opt.min15') },
-      { val: 30, label: t('settings.opt.min30') },
-      { val: 60, label: t('settings.opt.min60') },
-      { val: 0, label: t('settings.opt.disabled') },
-    ];
-    this.sessionSelectEl.innerHTML = '';
-    sessionOptions.forEach((opt) => {
-      const option = document.createElement('option');
-      option.value = String(opt.val);
-      option.textContent = opt.label;
-      if (opt.val === this.settings.sessionTimeoutMinutes) {
-        option.selected = true;
-      }
-      this.sessionSelectEl.appendChild(option);
-    });
-
-    const inactivityOptions = [
-      { val: 5, label: t('settings.opt.sec5') },
-      { val: 10, label: t('settings.opt.sec10') },
-      { val: 15, label: t('settings.opt.sec15') },
-      { val: 30, label: t('settings.opt.sec30') },
-      { val: 60, label: t('settings.opt.min1') },
-      { val: 120, label: t('settings.opt.min2') },
-      { val: 300, label: t('settings.opt.min5Default') },
-      { val: 600, label: t('settings.opt.min10') },
-      { val: 900, label: t('settings.opt.min15') },
-      { val: 0, label: t('settings.opt.disabled') },
-    ];
-    this.inactivitySelectEl.innerHTML = '';
-    inactivityOptions.forEach((opt) => {
-      const option = document.createElement('option');
-      option.value = String(opt.val);
-      option.textContent = opt.label;
-      if (opt.val === this.settings.inactivityLockSeconds) {
-        option.selected = true;
-      }
-      this.inactivitySelectEl.appendChild(option);
-    });
-
-    const themeOptions: Array<{ val: AppThemeMode; label: string }> = [
-      { val: 'obsidian', label: t('settings.themeObsidian') },
-      { val: 'alabaster', label: t('settings.themeAlabaster') },
-    ];
-    const currentTheme = normalizeThemeMode(this.settings.theme);
-    this.themeSelectEl.innerHTML = '';
-    themeOptions.forEach((opt) => {
-      const option = document.createElement('option');
-      option.value = opt.val;
-      option.textContent = opt.label;
-      if (opt.val === currentTheme) {
-        option.selected = true;
-      }
-      this.themeSelectEl.appendChild(option);
-    });
-
-    const currentLang = normalizeSettingsLanguage(this.settings.language);
-    const languageOptions: Array<{ val: string; label: string }> = [
-      { val: 'auto', label: t('settings.languageAuto') },
-      ...SUPPORTED_LOCALES.map((code) => ({
-        val: code,
-        label: LOCALE_REGISTRY[code].nativeLabel,
-      })),
-    ];
-    this.languageSelectEl.innerHTML = '';
-    languageOptions.forEach((opt) => {
-      const option = document.createElement('option');
-      option.value = opt.val;
-      option.textContent = opt.label;
-      if (opt.val === currentLang) {
-        option.selected = true;
-      }
-      this.languageSelectEl.appendChild(option);
-    });
+    if (!this.settingsModalRefs) return;
+    syncNotificationControlsDom(this.settingsModalRefs);
   }
 
   public syncSettingsValue(settings: AppSettings): void {
     this.settings = settings;
-    if (this.settingsModalEl && this.settingsModalEl.style.display === 'flex') {
+    if (this.settingsModalRefs && this.settingsModalRefs.modalEl.style.display === 'flex') {
       const notif = normalizeNotificationSettings(this.settings);
-      this.pushEnabledCheckboxEl.checked = notif.pushEnabled;
-      this.pushMatchCheckboxEl.checked = notif.pushMatchEnabled;
-      this.pushMessageCheckboxEl.checked = notif.pushMessageEnabled;
+      this.settingsModalRefs.pushEnabledCheckboxEl.checked = notif.pushEnabled;
+      this.settingsModalRefs.pushMatchCheckboxEl.checked = notif.pushMatchEnabled;
+      this.settingsModalRefs.pushMessageCheckboxEl.checked = notif.pushMessageEnabled;
       this.syncNotificationControlsUI();
     }
   }
 
   public openSettingsModal(): void {
-    this.sessionSelectEl.value = String(this.settings.sessionTimeoutMinutes);
-    this.inactivitySelectEl.value = String(this.settings.inactivityLockSeconds);
-    this.themeSelectEl.value = normalizeThemeMode(this.settings.theme);
-    this.languageSelectEl.value = normalizeSettingsLanguage(this.settings.language);
+    const refs = this.ensureSettingsModal();
+    populateSettingsSelectsDom(refs, this.settings);
+    refs.sessionSelectEl.value = String(this.settings.sessionTimeoutMinutes);
+    refs.inactivitySelectEl.value = String(this.settings.inactivityLockSeconds);
+    refs.themeSelectEl.value = normalizeThemeMode(this.settings.theme);
+    refs.languageSelectEl.value = normalizeSettingsLanguage(this.settings.language);
     const notif = normalizeNotificationSettings(this.settings);
-    this.pushEnabledCheckboxEl.checked = notif.pushEnabled;
-    this.pushMatchCheckboxEl.checked = notif.pushMatchEnabled;
-    this.pushMessageCheckboxEl.checked = notif.pushMessageEnabled;
+    refs.pushEnabledCheckboxEl.checked = notif.pushEnabled;
+    refs.pushMatchCheckboxEl.checked = notif.pushMatchEnabled;
+    refs.pushMessageCheckboxEl.checked = notif.pushMessageEnabled;
+    refs.buildVersionEl.textContent = this.formatBuildVersionText();
     this.syncNotificationControlsUI();
-    this.settingsModalEl.style.display = 'flex';
+    refs.modalEl.style.display = 'flex';
   }
 
   public closeSettingsModal(): void {
-    this.settingsModalEl.style.display = 'none';
-  }
-
-  private buildReportModal(): void {
-    this.reportModalEl = document.createElement('div');
-    this.reportModalEl.id = 'ttm-report-modal';
-    this.reportModalEl.className = 'ttm-modal-backdrop';
-    this.reportModalEl.style.display = 'none';
-
-    const box = document.createElement('form');
-    box.className = 'ttm-modal-box';
-
-    this.reportModalTitleEl = document.createElement('h2');
-    this.reportModalTitleEl.className = 'ttm-modal-title';
-    this.reportModalTitleEl.textContent = t('safety.reportModalTitle');
-
-    this.reportTargetLabelEl = document.createElement('div');
-    this.reportTargetLabelEl.className = 'ttm-field-hint';
-
-    const reasonGroup = document.createElement('div');
-    reasonGroup.className = 'ttm-setting-group';
-    this.reportReasonLabelEl = document.createElement('label');
-    this.reportReasonLabelEl.className = 'ttm-setting-label';
-    this.reportReasonLabelEl.textContent = t('safety.reportReasonLabel');
-    this.reportReasonSelectEl = document.createElement('select');
-    this.reportReasonSelectEl.className = 'ttm-select';
-    this.populateReportReasonSelect();
-    reasonGroup.appendChild(this.reportReasonLabelEl);
-    reasonGroup.appendChild(this.reportReasonSelectEl);
-
-    this.reportDetailsInputEl = document.createElement('textarea');
-    this.reportDetailsInputEl.rows = 3;
-    this.reportDetailsInputEl.maxLength = 300;
-    this.reportDetailsInputEl.className = 'ttm-dating-textarea';
-    this.reportDetailsInputEl.placeholder = t('safety.reportDetailsPlaceholder');
-
-    this.reportErrorEl = document.createElement('div');
-    this.reportErrorEl.className = 'ttm-connect-feedback is-error';
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-modal-actions';
-
-    this.reportSubmitBtnEl = document.createElement('button');
-    this.reportSubmitBtnEl.type = 'submit';
-    this.reportSubmitBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.reportSubmitBtnEl.textContent = t('safety.reportSubmitBtn');
-
-    this.reportCancelBtnEl = document.createElement('button');
-    this.reportCancelBtnEl.type = 'button';
-    this.reportCancelBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.reportCancelBtnEl.textContent = t('common.cancel');
-    this.reportCancelBtnEl.addEventListener('click', () => {
-      this.closeReportModal();
-    });
-
-    box.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const ctx = this.activeReportContext;
-      if (!ctx || !this.events.onReportTarget) return;
-      this.reportErrorEl.textContent = '';
-      this.reportSubmitBtnEl.disabled = true;
-      this.reportSubmitBtnEl.textContent = t('safety.reportSubmittingBtn');
-      try {
-        await this.events.onReportTarget({
-          ...ctx,
-          reason: this.reportReasonSelectEl.value as ReportReason,
-          details: this.reportDetailsInputEl.value,
-        });
-        this.closeReportModal();
-        this.showTemporaryNotice(t('safety.reportSentNotice'));
-      } catch (err) {
-        this.reportErrorEl.textContent = this.extractReadableError(err);
-      } finally {
-        this.reportSubmitBtnEl.disabled = false;
-        this.reportSubmitBtnEl.textContent = t('safety.reportSubmitBtn');
-      }
-    });
-
-    actions.appendChild(this.reportSubmitBtnEl);
-    actions.appendChild(this.reportCancelBtnEl);
-
-    box.appendChild(this.reportModalTitleEl);
-    box.appendChild(this.reportTargetLabelEl);
-    box.appendChild(reasonGroup);
-    box.appendChild(this.reportDetailsInputEl);
-    box.appendChild(this.reportErrorEl);
-    box.appendChild(actions);
-    this.reportModalEl.appendChild(box);
-  }
-
-  private buildShareSheetModal(): void {
-    this.shareSheetModalEl = document.createElement('div');
-    this.shareSheetModalEl.id = 'ttm-share-sheet-modal';
-    this.shareSheetModalEl.className = 'ttm-modal-backdrop';
-    this.shareSheetModalEl.style.display = 'none';
-    this.shareSheetModalEl.addEventListener('click', (e) => {
-      if (e.target === this.shareSheetModalEl) {
-        this.shareSheetModalEl.style.display = 'none';
-      }
-    });
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-commercial-sheet';
-
-    const emblem = document.createElement('div');
-    emblem.className = 'ttm-sheet-emblem';
-    emblem.innerHTML =
-      '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
-
-    this.shareSheetTitleEl = document.createElement('div');
-    this.shareSheetTitleEl.className = 'ttm-sheet-title';
-    this.shareSheetTitleEl.textContent = t('referral.sheetTitle');
-
-    this.shareSheetDescEl = document.createElement('div');
-    this.shareSheetDescEl.className = 'ttm-sheet-desc';
-    this.shareSheetDescEl.textContent = t('referral.sheetDesc');
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-sheet-actions';
-
-    this.shareSheetWhatsappEl = document.createElement('a');
-    this.shareSheetWhatsappEl.className = 'ttm-btn ttm-btn-whatsapp';
-    this.shareSheetWhatsappEl.target = '_blank';
-    this.shareSheetWhatsappEl.rel = 'noopener noreferrer';
-    this.shareSheetWhatsappEl.href = 'https://wa.me/';
-    this.shareSheetWhatsappEl.textContent = t('referral.whatsappBtn');
-    this.shareSheetWhatsappEl.addEventListener('click', () => {
-      this.trackShareAction();
-      this.shareSheetModalEl.style.display = 'none';
-    });
-
-    this.shareSheetCopyBtnEl = document.createElement('button');
-    this.shareSheetCopyBtnEl.type = 'button';
-    this.shareSheetCopyBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.shareSheetCopyBtnEl.textContent = t('referral.copyLinkBtn');
-    this.shareSheetCopyBtnEl.addEventListener('click', async () => {
-      const url = this.lastReferralSummary?.inviteUrl;
-      if (!url) return;
-      await navigator.clipboard?.writeText(url).catch(() => {});
-      this.trackShareAction();
-      this.shareSheetModalEl.style.display = 'none';
-      this.showTemporaryNotice(t('referral.linkCopied'));
-    });
-
-    this.shareSheetDismissBtnEl = document.createElement('button');
-    this.shareSheetDismissBtnEl.type = 'button';
-    this.shareSheetDismissBtnEl.className = 'ttm-link-btn ttm-sheet-dismiss';
-    this.shareSheetDismissBtnEl.textContent = t('referral.notNowBtn');
-    this.shareSheetDismissBtnEl.addEventListener('click', () => {
-      this.shareSheetModalEl.style.display = 'none';
-    });
-
-    actions.appendChild(this.shareSheetWhatsappEl);
-    actions.appendChild(this.shareSheetCopyBtnEl);
-    actions.appendChild(this.shareSheetDismissBtnEl);
-
-    box.appendChild(emblem);
-    box.appendChild(this.shareSheetTitleEl);
-    box.appendChild(this.shareSheetDescEl);
-    box.appendChild(actions);
-    this.shareSheetModalEl.appendChild(box);
-  }
-
-  private buildBlockedDoneModal(): void {
-    this.blockedDoneModalEl = document.createElement('div');
-    this.blockedDoneModalEl.id = 'ttm-blocked-done-modal';
-    this.blockedDoneModalEl.className = 'ttm-modal-backdrop';
-    this.blockedDoneModalEl.style.display = 'none';
-    this.blockedDoneModalEl.addEventListener('click', (e) => {
-      if (e.target === this.blockedDoneModalEl) {
-        this.blockedDoneModalEl.style.display = 'none';
-      }
-    });
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-commercial-sheet';
-
-    const emblem = document.createElement('div');
-    emblem.className = 'ttm-sheet-emblem is-safe';
-    emblem.innerHTML =
-      '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>';
-
-    this.blockedDoneTitleEl = document.createElement('div');
-    this.blockedDoneTitleEl.className = 'ttm-sheet-title';
-    this.blockedDoneTitleEl.textContent = t('safety.blockedModalTitle');
-
-    this.blockedDoneDescEl = document.createElement('div');
-    this.blockedDoneDescEl.className = 'ttm-sheet-desc';
-
-    this.blockedDoneOkBtnEl = document.createElement('button');
-    this.blockedDoneOkBtnEl.type = 'button';
-    this.blockedDoneOkBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.blockedDoneOkBtnEl.textContent = t('safety.blockedModalOkBtn');
-    this.blockedDoneOkBtnEl.addEventListener('click', () => {
-      this.blockedDoneModalEl.style.display = 'none';
-    });
-
-    box.appendChild(emblem);
-    box.appendChild(this.blockedDoneTitleEl);
-    box.appendChild(this.blockedDoneDescEl);
-    box.appendChild(this.blockedDoneOkBtnEl);
-    this.blockedDoneModalEl.appendChild(box);
+    if (!this.settingsModalRefs) return;
+    this.settingsModalRefs.modalEl.style.display = 'none';
   }
 
   public openBlockedDoneModal(targetName?: string): void {
+    const refs = this.ensureBlockedDoneModal();
     const cleanName = (targetName || '').trim() || t('connect.defaultContact');
     this.lastBlockedName = cleanName;
-    this.blockedDoneTitleEl.textContent = t('safety.blockedModalTitle');
-    this.blockedDoneDescEl.textContent = t('safety.blockedModalDesc', { name: cleanName });
-    this.blockedDoneOkBtnEl.textContent = t('safety.blockedModalOkBtn');
-    this.blockedDoneModalEl.style.display = 'flex';
-  }
-
-  private buildEmailActivationGateModal(): void {
-    this.emailGateModalEl = document.createElement('div');
-    this.emailGateModalEl.id = 'ttm-email-gate-modal';
-    this.emailGateModalEl.className = 'ttm-modal-backdrop ttm-email-gate-backdrop';
-    this.emailGateModalEl.setAttribute('role', 'dialog');
-    this.emailGateModalEl.setAttribute('aria-modal', 'true');
-    this.emailGateModalEl.style.display = 'none';
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-commercial-sheet ttm-email-gate-box';
-
-    const emblem = document.createElement('div');
-    emblem.className = 'ttm-sheet-emblem is-email';
-    emblem.innerHTML =
-      '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><polyline points="3 7 12 13 21 7"/></svg>';
-
-    this.emailGateTitleEl = document.createElement('h2');
-    this.emailGateTitleEl.className = 'ttm-sheet-title';
-    this.emailGateTitleEl.textContent = t('activation.gateTitle');
-
-    this.emailGateDescEl = document.createElement('p');
-    this.emailGateDescEl.className = 'ttm-sheet-desc';
-
-    this.emailGateFeedbackEl = document.createElement('div');
-    this.emailGateFeedbackEl.className = 'ttm-field-hint ttm-email-gate-feedback';
-    this.emailGateFeedbackEl.textContent = '';
-
-    this.emailGateCheckBtnEl = document.createElement('button');
-    this.emailGateCheckBtnEl.type = 'button';
-    this.emailGateCheckBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
-    this.emailGateCheckBtnEl.addEventListener('click', async () => {
-      if (!this.events.onCheckEmailActivation || this.emailGateCheckInFlight) return;
-      this.emailGateCheckInFlight = true;
-      this.emailGateFeedbackEl.textContent = '';
-      this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
-      this.emailGateCheckBtnEl.disabled = true;
-      this.emailGateCheckBtnEl.textContent = t('activation.checkingBtn');
-      try {
-        const res = await this.events.onCheckEmailActivation({ silent: false });
-        if (!res.verified) {
-          this.emailGateFeedbackEl.textContent = t('activation.notYetConfirmed');
-          this.emailGateFeedbackEl.classList.add('is-invalid');
-        }
-      } catch (err: any) {
-        this.emailGateFeedbackEl.textContent = this.extractReadableError(err);
-        this.emailGateFeedbackEl.classList.add('is-invalid');
-      } finally {
-        this.emailGateCheckInFlight = false;
-        this.emailGateCheckBtnEl.disabled = false;
-        this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
-      }
-    });
-
-    this.emailGateResendBtnEl = document.createElement('button');
-    this.emailGateResendBtnEl.type = 'button';
-    this.emailGateResendBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
-    this.emailGateResendBtnEl.addEventListener('click', async () => {
-      if (!this.events.onResendActivationEmail) return;
-      this.emailGateFeedbackEl.textContent = '';
-      this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
-      this.emailGateResendBtnEl.disabled = true;
-      this.emailGateResendBtnEl.textContent = t('activation.resendingBtn');
-      try {
-        const res = await this.events.onResendActivationEmail();
-        if (!res.alreadyVerified) {
-          this.emailGateFeedbackEl.textContent = t('activation.resentNotice', {
-            email: res.email || this.emailGateEmail,
-          });
-          this.emailGateFeedbackEl.classList.add('is-valid');
-        }
-      } catch (err: any) {
-        this.emailGateFeedbackEl.textContent = this.extractReadableError(err);
-        this.emailGateFeedbackEl.classList.add('is-invalid');
-      } finally {
-        this.emailGateResendBtnEl.disabled = false;
-        this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
-      }
-    });
-
-    this.emailGateSwitchBtnEl = document.createElement('button');
-    this.emailGateSwitchBtnEl.type = 'button';
-    this.emailGateSwitchBtnEl.className = 'ttm-link-btn ttm-email-gate-switch-btn';
-    this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
-    this.emailGateSwitchBtnEl.addEventListener('click', () => {
-      void this.events.onCancelPendingActivation?.();
-    });
-
-    box.appendChild(emblem);
-    box.appendChild(this.emailGateTitleEl);
-    box.appendChild(this.emailGateDescEl);
-    box.appendChild(this.emailGateFeedbackEl);
-    box.appendChild(this.emailGateCheckBtnEl);
-    box.appendChild(this.emailGateResendBtnEl);
-    box.appendChild(this.emailGateSwitchBtnEl);
-    this.emailGateModalEl.appendChild(box);
+    refs.titleEl.textContent = t('safety.blockedModalTitle');
+    refs.descEl.textContent = t('safety.blockedModalDesc', { name: cleanName });
+    refs.okBtnEl.textContent = t('safety.blockedModalOkBtn');
+    refs.modalEl.style.display = 'flex';
   }
 
   public showEmailActivationGate(email: string, _username?: string): void {
+    const refs = this.ensureEmailActivationGateModal();
     this.emailGateEmail = email;
-    this.emailGateTitleEl.textContent = t('activation.gateTitle');
-    this.emailGateDescEl.textContent = t('activation.gateDesc', { email });
-    this.emailGateFeedbackEl.textContent = '';
-    this.emailGateFeedbackEl.classList.remove('is-valid', 'is-invalid');
-    this.emailGateCheckBtnEl.disabled = false;
-    this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
-    this.emailGateResendBtnEl.disabled = false;
-    this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
-    this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
-    this.emailGateModalEl.style.display = 'flex';
+    refs.titleEl.textContent = t('activation.gateTitle');
+    refs.descEl.textContent = t('activation.gateDesc', { email });
+    refs.feedbackEl.textContent = '';
+    refs.feedbackEl.classList.remove('is-valid', 'is-invalid');
+    refs.checkBtnEl.disabled = false;
+    refs.checkBtnEl.textContent = t('activation.checkBtn');
+    refs.resendBtnEl.disabled = false;
+    refs.resendBtnEl.textContent = t('activation.resendBtn');
+    refs.switchBtnEl.textContent = t('activation.switchAccountBtn');
+    refs.modalEl.style.display = 'flex';
 
     if (!this.emailGateFocusHandler && typeof window !== 'undefined') {
       this.emailGateFocusHandler = () => {
         if (
-          this.emailGateModalEl.style.display === 'flex' &&
+          this.emailGateModalRefs?.modalEl.style.display === 'flex' &&
           typeof document !== 'undefined' &&
           document.visibilityState !== 'hidden' &&
           !this.emailGateCheckInFlight &&
           this.events.onCheckEmailActivation
         ) {
           this.emailGateCheckInFlight = true;
-          void this.events.onCheckEmailActivation({ silent: true })
+          void this.events
+            .onCheckEmailActivation({ silent: true })
             .catch(() => {})
             .finally(() => {
               this.emailGateCheckInFlight = false;
@@ -4262,13 +1514,13 @@ export class ChatUI {
   }
 
   public isEmailGateOpen(): boolean {
-    return Boolean(this.emailGateModalEl && this.emailGateModalEl.style.display === 'flex');
+    return Boolean(this.emailGateModalRefs && this.emailGateModalRefs.modalEl.style.display === 'flex');
   }
 
   public hideEmailActivationGate(): void {
     this.emailGateEmail = '';
-    if (this.emailGateModalEl) {
-      this.emailGateModalEl.style.display = 'none';
+    if (this.emailGateModalRefs) {
+      this.emailGateModalRefs.modalEl.style.display = 'none';
     }
     if (this.emailGateFocusHandler && typeof window !== 'undefined') {
       window.removeEventListener('focus', this.emailGateFocusHandler);
@@ -4279,313 +1531,47 @@ export class ChatUI {
     }
   }
 
-  private buildCompleteRegistrationModal(): void {
-    this.regModalEl = document.createElement('div');
-    this.regModalEl.id = 'ttm-complete-reg-modal';
-    this.regModalEl.className = 'ttm-modal-backdrop';
-    this.regModalEl.style.display = 'none';
-    this.regModalEl.addEventListener('click', (e) => {
-      if (e.target === this.regModalEl) {
-        this.closeCompleteRegistrationModal();
-      }
-    });
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-reg-modal-box';
-
-    this.regModalTitleEl = document.createElement('h2');
-    this.regModalTitleEl.className = 'ttm-modal-title';
-    this.regModalTitleEl.textContent = t('reg.modalTitleMaezinha');
-
-    this.regModalDescEl = document.createElement('p');
-    this.regModalDescEl.className = 'ttm-onboarding-tip';
-    this.regModalDescEl.textContent = t('reg.modalDescMaezinha');
-
-    this.regGoogleCardEl = document.createElement('div');
-    this.regGoogleCardEl.className = 'ttm-reg-google-card';
-    this.regGoogleCardEl.style.display = 'none';
-
-    this.regGoogleLabelEl = document.createElement('div');
-    this.regGoogleLabelEl.className = 'ttm-setting-label';
-    this.regGoogleLabelEl.textContent = t('reg.googleSectionLabel');
-
-    this.regGoogleBtnEl = document.createElement('button');
-    this.regGoogleBtnEl.type = 'button';
-    this.regGoogleBtnEl.className = 'ttm-btn-google';
-    const googleIcon = document.createElement('span');
-    googleIcon.setAttribute('aria-hidden', 'true');
-    googleIcon.innerHTML =
-      '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="#EA4335" d="M12 10.2v3.9h5.4c-.24 1.26-.96 2.33-2.04 3.04l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.47 0-.72-.06-1.41-.19-2.03H12z"/>' +
-      '<path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.3-2.56c-.91.61-2.08.97-3.32.97-2.55 0-4.71-1.72-5.48-4.04H3.11v2.64A10 10 0 0 0 12 22z"/>' +
-      '<path fill="#4A90E2" d="M6.52 13.94A5.99 5.99 0 0 1 6.2 12c0-.67.12-1.32.32-1.94V7.42H3.11A10 10 0 0 0 2 12c0 1.61.39 3.14 1.11 4.58l3.41-2.64z"/>' +
-      '<path fill="#FBBC05" d="M12 6.02c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 3.02 14.7 2 12 2a10 10 0 0 0-8.89 5.42l3.41 2.64C7.29 7.74 9.45 6.02 12 6.02z"/>' +
-      '</svg>';
-    this.regGoogleBtnTextEl = document.createElement('span');
-    this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
-    this.regGoogleBtnEl.appendChild(googleIcon);
-    this.regGoogleBtnEl.appendChild(this.regGoogleBtnTextEl);
-
-    this.regGoogleStatusEl = document.createElement('div');
-    this.regGoogleStatusEl.className = 'ttm-reg-google-status';
-    this.regGoogleStatusEl.style.display = 'none';
-
-    this.regGoogleBtnEl.addEventListener('click', async () => {
-      if (!this.events.onLinkGoogleAccount) return;
-      this.regErrorEl.textContent = '';
-      this.regGoogleBtnEl.disabled = true;
-      this.regGoogleBtnTextEl.textContent = t('reg.googleLinkingBtn');
-      try {
-        const res = await this.events.onLinkGoogleAccount();
-        const activeSess = this.regActiveSession || this.currentSession;
-        if (activeSess) {
-          activeSess.googleLinked = true;
-          activeSess.googleEmail = res.googleEmail;
-        }
-        this.regGoogleStatusEl.textContent = t('reg.googleLinkedStatus', {
-          email: res.googleEmail || 'Google',
-        });
-        this.regGoogleStatusEl.style.display = 'block';
-        this.regGoogleBtnEl.style.display = 'none';
-        if (!this.regEmailInput.value.trim() && res.googleEmail) {
-          this.regEmailInput.value = res.googleEmail;
-        }
-        this.showTemporaryNotice(
-          t('reg.googleLinkedNotice', { email: res.googleEmail || 'Google' })
-        );
-      } catch (err: any) {
-        this.regErrorEl.textContent = this.extractReadableError(err);
-        this.regGoogleBtnEl.disabled = false;
-        this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
-      }
-    });
-
-    this.regGoogleCardEl.appendChild(this.regGoogleLabelEl);
-    this.regGoogleCardEl.appendChild(this.regGoogleBtnEl);
-    this.regGoogleCardEl.appendChild(this.regGoogleStatusEl);
-
-    this.regFormEl = document.createElement('form');
-    this.regFormEl.className = 'ttm-form';
-
-    this.regUsernameInput = document.createElement('input');
-    this.regUsernameInput.type = 'text';
-    this.regUsernameInput.id = 'ttm-reg-username';
-    this.regUsernameInput.className = 'ttm-input ttm-input-left';
-    this.regUsernameInput.placeholder = t('onboarding.namePlaceholder');
-    this.regUsernameInput.maxLength = 24;
-    this.regUsernameInput.autocomplete = 'username';
-    this.regUsernameInput.autocapitalize = 'none';
-
-    this.regUsernameHintEl = document.createElement('div');
-    this.regUsernameHintEl.className = 'ttm-field-hint';
-    this.regUsernameHintEl.style.display = 'none';
-
-    this.regUsernameInput.addEventListener('input', () => {
-      const raw = this.regUsernameInput.value;
-      if (!raw.trim()) {
-        this.regUsernameHintEl.textContent = '';
-        this.regUsernameHintEl.style.display = 'none';
-        this.regUsernameHintEl.classList.remove('is-valid', 'is-invalid');
-        return;
-      }
-      const check = validateUsername(raw);
-      if (check.valid) {
-        this.regUsernameHintEl.textContent = `@${check.username}`;
-        this.regUsernameHintEl.style.display = 'block';
-        this.regUsernameHintEl.classList.add('is-valid');
-        this.regUsernameHintEl.classList.remove('is-invalid');
-      } else {
-        this.regUsernameHintEl.textContent = check.error || t('err.usernameFormat');
-        this.regUsernameHintEl.style.display = 'block';
-        this.regUsernameHintEl.classList.add('is-invalid');
-        this.regUsernameHintEl.classList.remove('is-valid');
-      }
-    });
-
-    this.regPhonePreviewEl = document.createElement('div');
-    this.regPhonePreviewEl.className = 'ttm-field-hint';
-
-    this.regPhoneField = createPhoneInputField({
-      id: 'ttm-reg-phone',
-      placeholder: t('onboarding.phonePlaceholder'),
-      autocomplete: 'tel',
-      onChange: (raw, res, country) => {
-        this.updatePhonePreview(raw, res, country, this.regPhonePreviewEl, 'onboarding');
-      },
-    });
-    this.updatePhonePreview(
-      '',
-      { valid: false },
-      this.regPhoneField.getCountry(),
-      this.regPhonePreviewEl,
-      'onboarding'
-    );
-
-    this.regEmailLabelEl = document.createElement('label');
-    this.regEmailLabelEl.className = 'ttm-setting-label';
-    this.regEmailLabelEl.htmlFor = 'ttm-reg-email';
-    this.regEmailLabelEl.textContent = t('reg.emailSectionLabel');
-
-    this.regEmailInput = document.createElement('input');
-    this.regEmailInput.type = 'email';
-    this.regEmailInput.id = 'ttm-reg-email';
-    this.regEmailInput.name = 'email';
-    this.regEmailInput.className = 'ttm-input ttm-input-left';
-    this.regEmailInput.placeholder = t('onboarding.emailPlaceholder');
-    this.regEmailInput.maxLength = 120;
-    this.regEmailInput.autocomplete = 'email';
-    this.regEmailInput.inputMode = 'email';
-
-    this.regEmailHintEl = document.createElement('div');
-    this.regEmailHintEl.className = 'ttm-field-hint';
-    this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
-
-    this.regEmailInput.addEventListener('input', () => {
-      const raw = this.regEmailInput.value.trim();
-      if (!raw) {
-        this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
-        this.regEmailHintEl.classList.remove('is-valid', 'is-invalid');
-        return;
-      }
-      const check = validateAccountEmail(raw);
-      if (check.valid && check.email) {
-        this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
-        this.regEmailHintEl.classList.add('is-valid');
-        this.regEmailHintEl.classList.remove('is-invalid');
-      } else {
-        this.regEmailHintEl.textContent = check.error || t('onboarding.emailInvalid');
-        this.regEmailHintEl.classList.add('is-invalid');
-        this.regEmailHintEl.classList.remove('is-valid');
-      }
-    });
-
-    this.regPinLabelEl = document.createElement('label');
-    this.regPinLabelEl.className = 'ttm-setting-label';
-    this.regPinLabelEl.htmlFor = 'ttm-reg-pin';
-    this.regPinLabelEl.textContent = t('reg.pinOptionalLabel');
-
-    const regPinWrap = this.createPinInputWithToggle(
-      'ttm-reg-pin',
-      t('reg.pinOptionalPlaceholder'),
-      128,
-      'off'
-    );
-    this.regPinInput = regPinWrap.input;
-    this.regPinToggleBtnEl = regPinWrap.toggleBtn;
-
-    this.regPinHintEl = document.createElement('div');
-    this.regPinHintEl.className = 'ttm-field-hint';
-    this.regPinHintEl.textContent = t('reg.pinOptionalHint');
-
-    this.regErrorEl = document.createElement('div');
-    this.regErrorEl.className = 'ttm-error';
-    this.regErrorEl.textContent = '';
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-modal-actions';
-
-    this.regSubmitBtnEl = document.createElement('button');
-    this.regSubmitBtnEl.type = 'submit';
-    this.regSubmitBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.regSubmitBtnEl.textContent = t('reg.submitBtn');
-
-    this.regCancelBtnEl = document.createElement('button');
-    this.regCancelBtnEl.type = 'button';
-    this.regCancelBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.regCancelBtnEl.textContent = t('common.close');
-    this.regCancelBtnEl.addEventListener('click', () => {
-      this.closeCompleteRegistrationModal();
-    });
-
-    actions.appendChild(this.regSubmitBtnEl);
-    actions.appendChild(this.regCancelBtnEl);
-
-    this.regFormEl.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      this.regErrorEl.textContent = '';
-      this.closeCompleteRegistrationModal();
-    });
-
-    this.regFormEl.appendChild(this.regUsernameInput);
-    this.regFormEl.appendChild(this.regUsernameHintEl);
-    this.regFormEl.appendChild(this.regPhoneField.wrapper);
-    this.regFormEl.appendChild(this.regPhonePreviewEl);
-    this.regFormEl.appendChild(this.regEmailLabelEl);
-    this.regFormEl.appendChild(this.regEmailInput);
-    this.regFormEl.appendChild(this.regEmailHintEl);
-    this.regFormEl.appendChild(this.regPinLabelEl);
-    this.regFormEl.appendChild(regPinWrap.wrapper);
-    this.regFormEl.appendChild(this.regPinHintEl);
-    this.regFormEl.appendChild(this.regErrorEl);
-    this.regFormEl.appendChild(actions);
-
-    box.appendChild(this.regModalTitleEl);
-    box.appendChild(this.regModalDescEl);
-    box.appendChild(this.regGoogleCardEl);
-    box.appendChild(this.regFormEl);
-    this.regModalEl.appendChild(box);
-  }
-
   public syncRegistrationStatus(_session: UserSession, _isIncomplete: boolean): void {
-    if (this.regStatusBadgeEl) {
-      this.regStatusBadgeEl.style.display = 'none';
+    if (this.connectRefs?.regStatusBadgeEl) {
+      this.connectRefs.regStatusBadgeEl.style.display = 'none';
     }
-    if (this.regAccountCompleteBtnEl) {
-      this.regAccountCompleteBtnEl.style.display = 'none';
+    if (this.connectRefs?.regAccountCompleteBtnEl) {
+      this.connectRefs.regAccountCompleteBtnEl.style.display = 'none';
     }
-    if (this.regBannerEl) {
-      this.regBannerEl.style.display = 'none';
+    if (this.connectRefs?.regBannerEl) {
+      this.connectRefs.regBannerEl.style.display = 'none';
     }
   }
 
   public showCompleteRegistrationModal(session: UserSession): void {
-    if (!this.regModalEl) return;
+    const refs = this.ensureCompleteRegistrationModal();
     this.regActiveSession = session;
-    const isTruman = false;
 
-    this.regModalTitleEl.textContent = t('reg.modalTitleMaezinha');
-    this.regModalDescEl.textContent = t('reg.modalDescMaezinha');
+    refs.titleEl.textContent = t('reg.modalTitleMaezinha');
+    refs.descEl.textContent = t('reg.modalDescMaezinha');
+    refs.googleCardEl.style.display = 'none';
 
-    if (isTruman) {
-      this.regGoogleCardEl.style.display = 'flex';
-      this.regGoogleLabelEl.textContent = t('reg.googleSectionLabel');
-      if (session.googleLinked) {
-        this.regGoogleBtnEl.style.display = 'none';
-        this.regGoogleStatusEl.textContent = t('reg.googleLinkedStatus', {
-          email: session.googleEmail || session.email || 'Google',
-        });
-        this.regGoogleStatusEl.style.display = 'block';
-      } else {
-        this.regGoogleBtnEl.style.display = 'inline-flex';
-        this.regGoogleBtnEl.disabled = false;
-        this.regGoogleBtnTextEl.textContent = t('reg.googleLinkBtn');
-        this.regGoogleStatusEl.style.display = 'none';
-      }
+    refs.usernameInput.placeholder = t('onboarding.namePlaceholder');
+    refs.usernameInput.value = session.username || '';
+    if (refs.usernameInput.value.trim()) {
+      const check = validateUsername(refs.usernameInput.value);
+      refs.usernameHintEl.textContent = check.valid ? `@${check.username}` : '';
+      refs.usernameHintEl.style.display = check.valid ? 'block' : 'none';
+      refs.usernameHintEl.classList.toggle('is-valid', check.valid);
+      refs.usernameHintEl.classList.remove('is-invalid');
     } else {
-      this.regGoogleCardEl.style.display = 'none';
+      refs.usernameHintEl.textContent = '';
+      refs.usernameHintEl.style.display = 'none';
+      refs.usernameHintEl.classList.remove('is-valid', 'is-invalid');
     }
 
-    this.regUsernameInput.placeholder = t('onboarding.namePlaceholder');
-    this.regUsernameInput.value = session.username || '';
-    if (this.regUsernameInput.value.trim()) {
-      const check = validateUsername(this.regUsernameInput.value);
-      this.regUsernameHintEl.textContent = check.valid ? `@${check.username}` : '';
-      this.regUsernameHintEl.style.display = check.valid ? 'block' : 'none';
-      this.regUsernameHintEl.classList.toggle('is-valid', check.valid);
-      this.regUsernameHintEl.classList.remove('is-invalid');
-    } else {
-      this.regUsernameHintEl.textContent = '';
-      this.regUsernameHintEl.style.display = 'none';
-      this.regUsernameHintEl.classList.remove('is-valid', 'is-invalid');
-    }
-
-    this.regPhoneField.reset();
-    this.regPhoneField.input.placeholder = t('onboarding.phonePlaceholder');
-    this.updatePhonePreview(
+    refs.phoneField.reset();
+    refs.phoneField.input.placeholder = t('onboarding.phonePlaceholder');
+    updatePhonePreviewDom(
       '',
       { valid: false },
-      this.regPhoneField.getCountry(),
-      this.regPhonePreviewEl,
+      refs.phoneField.getCountry(),
+      refs.phonePreviewEl,
       'onboarding'
     );
 
@@ -4593,80 +1579,31 @@ export class ChatUI {
       session.email && !session.email.toLowerCase().endsWith('@talk2tm.internal')
         ? session.email
         : '';
-    this.regEmailLabelEl.textContent = t('reg.emailSectionLabel');
-    this.regEmailInput.placeholder = t('onboarding.emailPlaceholder');
-    this.regEmailInput.value = session.googleEmail || nonInternalEmail || '';
-    this.regEmailHintEl.textContent = t('reg.emailHintUpdate');
-    this.regEmailHintEl.classList.remove('is-valid', 'is-invalid');
+    refs.emailLabelEl.textContent = t('reg.emailSectionLabel');
+    refs.emailInput.placeholder = t('onboarding.emailPlaceholder');
+    refs.emailInput.value = session.googleEmail || nonInternalEmail || '';
+    refs.emailHintEl.textContent = t('reg.emailHintUpdate');
+    refs.emailHintEl.classList.remove('is-valid', 'is-invalid');
 
-    this.regPinLabelEl.textContent = t('reg.pinOptionalLabel');
-    this.regPinInput.placeholder = t('reg.pinOptionalPlaceholder');
-    this.regPinInput.value = '';
-    this.regPinInput.type = 'password';
-    this.regPinToggleBtnEl.textContent = t('common.show');
-    this.regPinHintEl.textContent = t('reg.pinOptionalHint');
-    this.regErrorEl.textContent = '';
-    this.regSubmitBtnEl.disabled = false;
-    this.regSubmitBtnEl.textContent = t('reg.submitBtn');
-    this.regCancelBtnEl.textContent = t('common.close');
+    refs.pinLabelEl.textContent = t('reg.pinOptionalLabel');
+    refs.pinInput.placeholder = t('reg.pinOptionalPlaceholder');
+    refs.pinInput.value = '';
+    refs.pinInput.type = 'password';
+    refs.pinToggleBtnEl.textContent = t('common.show');
+    refs.pinHintEl.textContent = t('reg.pinOptionalHint');
+    refs.errorEl.textContent = '';
+    refs.submitBtnEl.disabled = false;
+    refs.submitBtnEl.textContent = t('reg.submitBtn');
+    refs.cancelBtnEl.textContent = t('common.close');
 
-    this.regModalEl.style.display = 'flex';
+    refs.modalEl.style.display = 'flex';
   }
 
   public closeCompleteRegistrationModal(): void {
     this.regActiveSession = null;
-    if (this.regModalEl) {
-      this.regModalEl.style.display = 'none';
+    if (this.regModalRefs) {
+      this.regModalRefs.modalEl.style.display = 'none';
     }
-  }
-
-  private buildAccountPickerModal(): void {
-    this.accountPickerModalEl = document.createElement('div');
-    this.accountPickerModalEl.id = 'ttm-account-picker-modal';
-    this.accountPickerModalEl.className = 'ttm-modal-backdrop';
-    this.accountPickerModalEl.style.display = 'none';
-    this.accountPickerModalEl.addEventListener('click', (e) => {
-      if (e.target === this.accountPickerModalEl) {
-        const onCancel = this.accountPickerOnCancel;
-        this.closeAccountPickerModal();
-        onCancel?.();
-      }
-    });
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-picker-box';
-
-    this.accountPickerTitleEl = document.createElement('h2');
-    this.accountPickerTitleEl.className = 'ttm-modal-title';
-    this.accountPickerTitleEl.textContent = t('picker.title');
-
-    this.accountPickerDescEl = document.createElement('p');
-    this.accountPickerDescEl.className = 'ttm-picker-desc';
-    this.accountPickerDescEl.textContent = t('picker.subtitle');
-
-    this.accountPickerListEl = document.createElement('div');
-    this.accountPickerListEl.className = 'ttm-picker-list';
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-modal-actions';
-
-    this.accountPickerCancelBtnEl = document.createElement('button');
-    this.accountPickerCancelBtnEl.type = 'button';
-    this.accountPickerCancelBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.accountPickerCancelBtnEl.textContent = t('common.cancel');
-    this.accountPickerCancelBtnEl.addEventListener('click', () => {
-      const onCancel = this.accountPickerOnCancel;
-      this.closeAccountPickerModal();
-      onCancel?.();
-    });
-
-    actions.appendChild(this.accountPickerCancelBtnEl);
-
-    box.appendChild(this.accountPickerTitleEl);
-    box.appendChild(this.accountPickerDescEl);
-    box.appendChild(this.accountPickerListEl);
-    box.appendChild(actions);
-    this.accountPickerModalEl.appendChild(box);
   }
 
   public openAccountPickerModal(
@@ -4674,81 +1611,37 @@ export class ChatUI {
     onSelect: (account: LocalIdentity) => Promise<void> | void,
     onCancel?: () => void
   ): void {
+    const refs = this.ensureAccountPickerModal();
     this.accountPickerOnCancel = onCancel || null;
-    this.accountPickerTitleEl.textContent = t('picker.title');
-    this.accountPickerDescEl.textContent = t('picker.subtitle');
-    this.accountPickerCancelBtnEl.textContent = t('common.cancel');
-
-    this.accountPickerListEl.innerHTML = '';
-    let selectionStarted = false;
-
-    for (const acc of accounts) {
-      const summary = buildPickerAccountSummary(acc);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ttm-picker-item';
-      btn.setAttribute('data-uid', summary.uid);
-
-      btn.appendChild(
-        createMonogramAvatar(
-          summary.displayName,
-          summary.uid,
-          'sm',
-          this.resolveAccountAvatarPhoto(summary.uid)
-        )
-      );
-
-      const meta = document.createElement('div');
-      meta.className = 'ttm-picker-meta';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'ttm-picker-name';
-      nameEl.textContent = summary.username
-        ? `${summary.displayName} (@${summary.username})`
-        : summary.displayName;
-      meta.appendChild(nameEl);
-
-      if (summary.maskedHint) {
-        const hintEl = document.createElement('span');
-        hintEl.className = 'ttm-picker-hint';
-        hintEl.textContent = summary.maskedHint;
-        meta.appendChild(hintEl);
-      }
-
-      btn.appendChild(meta);
-      btn.addEventListener('click', () => {
-        if (selectionStarted) return;
-        selectionStarted = true;
-        const buttons = Array.from(
-          this.accountPickerListEl.querySelectorAll('button')
-        ) as HTMLButtonElement[];
-        buttons.forEach((b) => {
-          b.disabled = true;
-        });
+    refs.titleEl.textContent = t('picker.title');
+    refs.descEl.textContent = t('picker.subtitle');
+    refs.cancelBtnEl.textContent = t('common.cancel');
+    populateAccountPickerListDom({
+      listEl: refs.listEl,
+      accounts,
+      resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
+      onSelect: (acc) => {
         this.closeAccountPickerModal();
         void onSelect(acc);
-      });
-
-      this.accountPickerListEl.appendChild(btn);
-    }
-
-    this.accountPickerModalEl.style.display = 'flex';
+      },
+    });
+    refs.modalEl.style.display = 'flex';
   }
 
   public closeAccountPickerModal(): void {
-    if (!this.accountPickerModalEl) return;
-    this.accountPickerModalEl.style.display = 'none';
-    this.accountPickerListEl.innerHTML = '';
+    if (!this.accountPickerModalRefs) return;
+    this.accountPickerModalRefs.modalEl.style.display = 'none';
+    this.accountPickerModalRefs.listEl.innerHTML = '';
     this.accountPickerOnCancel = null;
   }
 
   public clearLockAndCalculatorInputs(): void {
     this.lockScreen?.clear();
-    if (this.singlePassInput) {
-      this.singlePassInput.value = '';
+    if (this.passRefs?.singlePassInput) {
+      this.passRefs.singlePassInput.value = '';
     }
-    if (this.passErrorEl) {
-      this.passErrorEl.textContent = '';
+    if (this.passRefs?.errorEl) {
+      this.passRefs.errorEl.textContent = '';
     }
   }
 
@@ -4766,190 +1659,35 @@ export class ChatUI {
     el.classList.toggle('is-error', Boolean(text && isError));
   }
 
-  private createDeviceStatusNode(kind: 'active' | 'local' | 'temp', label: string): HTMLElement {
-    const statusEl = document.createElement('span');
-    statusEl.className = `ttm-device-status is-${kind}`;
-    if (kind === 'active' || kind === 'temp') {
-      const dot = document.createElement('span');
-      dot.className = 'ttm-status-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      statusEl.appendChild(dot);
-    }
-    const text = document.createElement('span');
-    text.textContent = label;
-    statusEl.appendChild(text);
-    return statusEl;
-  }
-
   public renderDeviceAccountsCard(): void {
-    if (!this.devicesListEl) return;
-    this.devicesListEl.innerHTML = '';
-    this.setInlineFeedback(this.devicesFeedbackEl, '');
-
-    const activeUid = this.currentSession?.userId || null;
-    const savedAccounts = getAllLocalIdentities();
-
-    if (this.isEphemeralActive && this.currentSession) {
-      const tempRow = document.createElement('div');
-      tempRow.className = 'ttm-device-row is-temp';
-
-      const tempName = this.currentSession.displayName || t('connect.defaultName');
-      tempRow.appendChild(
-        createMonogramAvatar(
-          tempName,
-          this.currentSession.userId,
-          'sm',
-          this.resolveAccountAvatarPhoto(this.currentSession.userId)
-        )
-      );
-
-      const meta = document.createElement('div');
-      meta.className = 'ttm-device-meta';
-
-      const titleLine = document.createElement('div');
-      titleLine.className = 'ttm-device-title-line';
-      const nameEl = document.createElement('span');
-      nameEl.className = 'ttm-device-name';
-      nameEl.textContent =
-        this.currentSession.username &&
-        this.currentSession.username.toLowerCase() !== tempName.toLowerCase()
-          ? `${tempName} (@${this.currentSession.username})`
-          : tempName;
-      titleLine.appendChild(nameEl);
-
-      const sub = document.createElement('div');
-      sub.className = 'ttm-device-sub';
-      sub.textContent = t('devices.tempSub');
-
-      meta.appendChild(titleLine);
-      meta.appendChild(sub);
-
-      const tempRight = document.createElement('div');
-      tempRight.className = 'ttm-device-right';
-      tempRight.appendChild(this.createDeviceStatusNode('temp', t('devices.badgeTemporary')));
-
-      tempRow.appendChild(meta);
-      tempRow.appendChild(tempRight);
-      this.devicesListEl.appendChild(tempRow);
-    }
-
-    for (const acc of savedAccounts) {
-      const isCurrent = acc.uid === activeUid && !this.isEphemeralActive;
-      const row = document.createElement('div');
-      row.className = `ttm-device-row ${isCurrent ? 'is-active' : ''}`;
-
-      row.appendChild(
-        createMonogramAvatar(
-          acc.displayName,
-          acc.uid,
-          'sm',
-          this.resolveAccountAvatarPhoto(acc.uid, isCurrent)
-        )
-      );
-
-      const meta = document.createElement('div');
-      meta.className = 'ttm-device-meta';
-
-      const titleLine = document.createElement('div');
-      titleLine.className = 'ttm-device-title-line';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'ttm-device-name';
-      nameEl.textContent =
-        acc.username && acc.username.toLowerCase() !== acc.displayName.toLowerCase()
-          ? `${acc.displayName} (@${acc.username})`
-          : acc.displayName;
-
-      titleLine.appendChild(nameEl);
-
-      const subEl = document.createElement('div');
-      subEl.className = 'ttm-device-sub';
-      const subParts: string[] = [];
-      subParts.push(isCurrent ? t('devices.activeSub') : t('devices.localSub'));
-      if (acc.phoneMasked) {
-        subParts.push(acc.phoneMasked);
-      }
-      subEl.textContent = subParts.join(' · ');
-
-      meta.appendChild(titleLine);
-      meta.appendChild(subEl);
-
-      const rightCol = document.createElement('div');
-      rightCol.className = 'ttm-device-right';
-
-      rightCol.appendChild(
-        this.createDeviceStatusNode(
-          isCurrent ? 'active' : 'local',
-          isCurrent ? t('devices.badgeActive') : t('devices.badgeLocal')
-        )
-      );
-
-      const actions = document.createElement('div');
-      actions.className = 'ttm-device-actions';
-
-      if (!isCurrent && this.events.onSwitchDeviceAccount) {
-        const switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-        switchBtn.textContent = t('devices.switchBtn');
-        switchBtn.addEventListener('click', async () => {
-          this.setInlineFeedback(this.devicesFeedbackEl, '');
-          switchBtn.disabled = true;
-          try {
-            await this.events.onSwitchDeviceAccount?.(acc.uid);
-          } catch (err) {
-            const msg = this.extractReadableError(err);
-            this.setInlineFeedback(this.devicesFeedbackEl, msg, true);
-            this.showConnectFeedback(msg, true);
-            switchBtn.disabled = false;
-          }
-        });
-        actions.appendChild(switchBtn);
-      }
-
-      if (this.events.onForgetDeviceAccount) {
-        const isConfirming = this.removeConfirmUid === acc.uid;
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.className = `ttm-btn-mini ttm-device-remove-btn ${isConfirming ? 'is-confirming' : ''}`;
-        removeBtn.textContent = isConfirming
-          ? t('devices.removeConfirmBtn')
-          : t('devices.removeBtn');
-        removeBtn.addEventListener('click', async () => {
-          if (this.removeConfirmUid !== acc.uid) {
-            this.resetRemoveDeviceConfirmState();
-            this.removeConfirmUid = acc.uid;
-            removeBtn.classList.add('is-confirming');
-            removeBtn.textContent = t('devices.removeConfirmBtn');
-            this.removeConfirmTimerId = setTimeout(() => {
-              this.resetRemoveDeviceConfirmState();
-              this.renderDeviceAccountsCard();
-            }, 4000);
-            return;
-          }
+    if (!this.connectRefs?.devicesListEl) return;
+    renderDeviceAccountsCardDom({
+      listEl: this.connectRefs.devicesListEl,
+      feedbackEl: this.connectRefs.devicesFeedbackEl,
+      currentSession: this.currentSession,
+      isEphemeralActive: this.isEphemeralActive,
+      savedAccounts: getAllLocalIdentities(),
+      removeConfirmUid: this.removeConfirmUid,
+      resolveAccountPhoto: (uid, allowPreview) => this.resolveAccountAvatarPhoto(uid, allowPreview),
+      onSwitchDeviceAccount: this.events.onSwitchDeviceAccount,
+      onRequestRemoveConfirm: (uid, removeBtn) => {
+        this.resetRemoveDeviceConfirmState();
+        this.removeConfirmUid = uid;
+        removeBtn.classList.add('is-confirming');
+        removeBtn.textContent = t('devices.removeConfirmBtn');
+        this.removeConfirmTimerId = setTimeout(() => {
           this.resetRemoveDeviceConfirmState();
-          this.setInlineFeedback(this.devicesFeedbackEl, '');
-          removeBtn.disabled = true;
-          try {
-            await this.events.onForgetDeviceAccount?.(acc.uid);
-          } catch (err) {
-            const msg = this.extractReadableError(err);
-            this.setInlineFeedback(this.devicesFeedbackEl, msg, true);
-            this.showConnectFeedback(msg, true);
-            removeBtn.disabled = false;
-          }
-        });
-        actions.appendChild(removeBtn);
-      }
-
-      if (actions.childElementCount > 0) {
-        rightCol.appendChild(actions);
-      }
-
-      row.appendChild(meta);
-      row.appendChild(rightCol);
-      this.devicesListEl.appendChild(row);
-    }
+          this.renderDeviceAccountsCard();
+        }, 4000);
+      },
+      onConfirmForgetAccount: async (uid) => {
+        this.resetRemoveDeviceConfirmState();
+        await this.events.onForgetDeviceAccount?.(uid);
+      },
+      setInlineFeedback: (el, text, isError) => this.setInlineFeedback(el, text, isError),
+      onShowConnectFeedback: (text, isError) => this.showConnectFeedback(text, isError),
+      extractError: (err) => this.extractReadableError(err),
+    });
   }
 
   public resetSessionCaches(): void {
@@ -4957,15 +1695,14 @@ export class ChatUI {
     this.closeSettingsModal();
     this.closeReportModal();
     this.closeAccountPickerModal();
-    if (this.shareSheetModalEl) this.shareSheetModalEl.style.display = 'none';
-    if (this.blockedDoneModalEl) this.blockedDoneModalEl.style.display = 'none';
+    if (this.shareSheetModalRefs) this.shareSheetModalRefs.modalEl.style.display = 'none';
+    if (this.blockedDoneModalRefs) this.blockedDoneModalRefs.modalEl.style.display = 'none';
     this.closePublicProfileModal();
     this.closeCompleteRegistrationModal();
     this.closeActivityProposalModal();
-    this.regBannerDismissed = false;
-    if (this.regBannerEl) this.regBannerEl.style.display = 'none';
-    if (this.regStatusBadgeEl) this.regStatusBadgeEl.style.display = 'none';
-    if (this.regAccountCompleteBtnEl) this.regAccountCompleteBtnEl.style.display = 'none';
+    if (this.connectRefs.regBannerEl) this.connectRefs.regBannerEl.style.display = 'none';
+    if (this.connectRefs.regStatusBadgeEl) this.connectRefs.regStatusBadgeEl.style.display = 'none';
+    if (this.connectRefs.regAccountCompleteBtnEl) this.connectRefs.regAccountCompleteBtnEl.style.display = 'none';
     this.activities = [];
     this.mediaComposerModal?.close();
     this.mediaLightboxModal?.close();
@@ -5000,7 +1737,7 @@ export class ChatUI {
     this.activeHubDest = 'discover';
     this.activeChatConvId = null;
     this.chatSearchQuery = '';
-    if (this.chatSearchInputEl) this.chatSearchInputEl.value = '';
+    if (this.connectRefs.chatSearchInputEl) this.connectRefs.chatSearchInputEl.value = '';
     this.appWrapper?.classList.remove('is-desktop-split');
     this.setConnectSubtab('chats');
     this.syncConnectSubtabLabels();
@@ -5012,11 +1749,11 @@ export class ChatUI {
     this.currentRoom = null;
     this.clearMessages();
     if (this.roomInfoEl) this.roomInfoEl.innerHTML = '';
-    if (this.chatsIncomingListEl) this.chatsIncomingListEl.innerHTML = '';
-    if (this.chatsIncomingSectionEl) this.chatsIncomingSectionEl.style.display = 'none';
-    if (this.incomingInvitesListEl) this.incomingInvitesListEl.innerHTML = '';
-    if (this.outgoingInvitesListEl) this.outgoingInvitesListEl.innerHTML = '';
-    if (this.conversationsListEl) this.conversationsListEl.innerHTML = '';
+    if (this.connectRefs.chatsIncomingListEl) this.connectRefs.chatsIncomingListEl.innerHTML = '';
+    if (this.connectRefs.chatsIncomingSectionEl) this.connectRefs.chatsIncomingSectionEl.style.display = 'none';
+    if (this.connectRefs.incomingInvitesListEl) this.connectRefs.incomingInvitesListEl.innerHTML = '';
+    if (this.connectRefs.outgoingInvitesListEl) this.connectRefs.outgoingInvitesListEl.innerHTML = '';
+    if (this.connectRefs.conversationsListEl) this.connectRefs.conversationsListEl.innerHTML = '';
     this.dismissLiveNotificationPill();
   }
 
@@ -5049,9 +1786,9 @@ export class ChatUI {
     }
     if (!this.currentSession) return;
     const selfName = this.currentSession.displayName || t('connect.defaultName');
-    if (this.selfAvatarSlotEl) {
-      this.selfAvatarSlotEl.innerHTML = '';
-      this.selfAvatarSlotEl.appendChild(
+    if (this.connectRefs.selfAvatarSlotEl) {
+      this.connectRefs.selfAvatarSlotEl.innerHTML = '';
+      this.connectRefs.selfAvatarSlotEl.appendChild(
         createMonogramAvatar(
           selfName,
           this.currentSession.userId,
@@ -5063,19 +1800,6 @@ export class ChatUI {
     this.renderDeviceAccountsCard();
   }
 
-  private populateReportReasonSelect(): void {
-    if (!this.reportReasonSelectEl) return;
-    const prev = this.reportReasonSelectEl.value || 'harassment';
-    this.reportReasonSelectEl.innerHTML = '';
-    for (const reason of VALID_REPORT_REASONS) {
-      const opt = document.createElement('option');
-      opt.value = reason;
-      opt.textContent = t(`safety.reportReason.${reason}`);
-      this.reportReasonSelectEl.appendChild(opt);
-    }
-    this.reportReasonSelectEl.value = prev;
-  }
-
   public openReportModal(context: {
     targetUid: string;
     targetTalk2tmId?: string;
@@ -5085,22 +1809,27 @@ export class ChatUI {
     itemRefId?: string;
     evidenceSnapshot: string;
   }): void {
+    const refs = this.ensureReportModal();
     this.activeReportContext = context;
-    this.populateReportReasonSelect();
-    this.reportTargetLabelEl.textContent = t('safety.reportTargetPrefix', {
+    populateReportReasonSelectDom(refs.reasonSelectEl);
+    refs.titleEl.textContent = t('safety.reportModalTitle');
+    refs.reasonLabelEl.textContent = t('safety.reportReasonLabel');
+    refs.detailsInputEl.placeholder = t('safety.reportDetailsPlaceholder');
+    refs.cancelBtnEl.textContent = t('common.cancel');
+    refs.targetLabelEl.textContent = t('safety.reportTargetPrefix', {
       target: context.targetDisplayName || t('connect.defaultContact'),
     });
-    this.reportDetailsInputEl.value = '';
-    this.reportErrorEl.textContent = '';
-    this.reportSubmitBtnEl.disabled = false;
-    this.reportSubmitBtnEl.textContent = t('safety.reportSubmitBtn');
-    this.reportModalEl.style.display = 'flex';
+    refs.detailsInputEl.value = '';
+    refs.errorEl.textContent = '';
+    refs.submitBtnEl.disabled = false;
+    refs.submitBtnEl.textContent = t('safety.reportSubmitBtn');
+    refs.modalEl.style.display = 'flex';
   }
 
   public closeReportModal(): void {
     this.activeReportContext = null;
-    if (this.reportModalEl) {
-      this.reportModalEl.style.display = 'none';
+    if (this.reportModalRefs) {
+      this.reportModalRefs.modalEl.style.display = 'none';
     }
   }
 
@@ -5110,42 +1839,42 @@ export class ChatUI {
       this.deleteConfirmTimerId = null;
     }
     this.isDeleteConfirmPending = false;
-    if (this.connectDeleteSubmitBtnEl) {
-      this.connectDeleteSubmitBtnEl.classList.remove('is-confirming');
-      this.connectDeleteSubmitBtnEl.textContent = t('safety.deleteAccountSubmitBtn');
+    if (this.connectRefs?.connectDeleteSubmitBtnEl) {
+      this.connectRefs.connectDeleteSubmitBtnEl.classList.remove('is-confirming');
+      this.connectRefs.connectDeleteSubmitBtnEl.textContent = t('safety.deleteAccountSubmitBtn');
     }
   }
 
   public handleHeaderBackNavigation(): void {
-    if (this.activityModalEl?.style.display === 'flex') {
+    if (this.activityModalRefs?.modalEl.style.display === 'flex') {
       this.closeActivityProposalModal();
       return;
     }
-    if (this.regModalEl?.style.display === 'flex') {
+    if (this.regModalRefs?.modalEl.style.display === 'flex') {
       this.closeCompleteRegistrationModal();
       return;
     }
-    if (this.publicProfileModalEl?.style.display === 'flex') {
+    if (this.publicProfileModalRefs?.modalEl.style.display === 'flex') {
       this.closePublicProfileModal();
       return;
     }
-    if (this.reportModalEl?.style.display === 'flex') {
+    if (this.reportModalRefs?.modalEl.style.display === 'flex') {
       this.closeReportModal();
       return;
     }
-    if (this.shareSheetModalEl?.style.display === 'flex') {
-      this.shareSheetModalEl.style.display = 'none';
+    if (this.shareSheetModalRefs?.modalEl.style.display === 'flex') {
+      this.shareSheetModalRefs.modalEl.style.display = 'none';
       return;
     }
-    if (this.blockedDoneModalEl?.style.display === 'flex') {
-      this.blockedDoneModalEl.style.display = 'none';
+    if (this.blockedDoneModalRefs?.modalEl.style.display === 'flex') {
+      this.blockedDoneModalRefs.modalEl.style.display = 'none';
       return;
     }
-    if (this.settingsModalEl?.style.display === 'flex') {
+    if (this.settingsModalRefs?.modalEl.style.display === 'flex') {
       this.closeSettingsModal();
       return;
     }
-    if (this.accountPickerModalEl?.style.display === 'flex') {
+    if (this.accountPickerModalRefs?.modalEl.style.display === 'flex') {
       this.closeAccountPickerModal();
       return;
     }
@@ -5191,32 +1920,35 @@ export class ChatUI {
 
   public setChatBlockedState(blocked: boolean): void {
     this.isChatBlocked = blocked;
-    if (this.msgInputEl) {
-      this.msgInputEl.disabled = blocked;
-      this.msgInputEl.placeholder = blocked
+    if (this.chatRefs?.msgInputEl) {
+      this.chatRefs.msgInputEl.disabled = blocked;
+      this.chatRefs.msgInputEl.placeholder = blocked
         ? t('safety.blockedChatPlaceholder')
         : t('chat.msgPlaceholder');
     }
-    if (this.sendBtnEl) {
-      this.sendBtnEl.disabled = blocked;
+    if (this.chatRefs?.sendBtnEl) {
+      this.chatRefs.sendBtnEl.disabled = blocked;
     }
-    if (this.mediaAttachBtnEl) {
-      this.mediaAttachBtnEl.disabled = blocked;
+    if (this.chatRefs?.mediaAttachBtnEl) {
+      this.chatRefs.mediaAttachBtnEl.disabled = blocked;
     }
   }
 
   private updateInactivityBadge(): void {
+    const el = this.chatRefs?.inactivityNoticeEl;
+    if (!el) return;
     if (this.settings.inactivityLockSeconds > 0) {
-      const label = this.settings.inactivityLockSeconds >= 60
-        ? `${Math.round(this.settings.inactivityLockSeconds / 60)}m`
-        : `${this.settings.inactivityLockSeconds}s`;
-      this.inactivityNoticeEl.textContent = t('chat.autoLockBadge', { label });
-      this.inactivityNoticeEl.title = t('chat.autoLockTitle', { label });
-      this.inactivityNoticeEl.style.display = 'inline-flex';
+      const label =
+        this.settings.inactivityLockSeconds >= 60
+          ? `${Math.round(this.settings.inactivityLockSeconds / 60)}m`
+          : `${this.settings.inactivityLockSeconds}s`;
+      el.textContent = t('chat.autoLockBadge', { label });
+      el.title = t('chat.autoLockTitle', { label });
+      el.style.display = 'inline-flex';
     } else {
-      this.inactivityNoticeEl.textContent = '';
-      this.inactivityNoticeEl.removeAttribute('title');
-      this.inactivityNoticeEl.style.display = 'none';
+      el.textContent = '';
+      el.removeAttribute('title');
+      el.style.display = 'none';
     }
   }
 
@@ -5255,26 +1987,26 @@ export class ChatUI {
   }
 
   private updateReferralLandingLocale(): void {
-    if (!this.landingViewEl) return;
+    if (!this.landingRefs?.viewEl) return;
     const inviterName = this.activeReferralInvite?.referrerDisplayName?.trim();
     const targetUsername = this.activeReferralInvite?.targetUsername?.trim();
     if (targetUsername && !inviterName) {
-      this.landingKickerEl.textContent = t('landing.directUserKicker', { username: targetUsername });
-      this.landingSubtitleEl.textContent = t('landing.directUserSubtitle', {
+      this.landingRefs.kickerEl.textContent = t('landing.directUserKicker', { username: targetUsername });
+      this.landingRefs.subtitleEl.textContent = t('landing.directUserSubtitle', {
         username: targetUsername,
       });
     } else {
-      this.landingKickerEl.textContent = inviterName
+      this.landingRefs.kickerEl.textContent = inviterName
         ? t('landing.kickerNamed', { name: inviterName })
         : t('landing.kickerGeneric');
-      this.landingSubtitleEl.textContent = t('landing.subtitle');
+      this.landingRefs.subtitleEl.textContent = t('landing.subtitle');
     }
-    this.landingTitleEl.textContent = t('landing.title');
-    this.landingBullet1El.textContent = t('landing.point1');
-    this.landingBullet2El.textContent = t('landing.point2');
-    this.landingBullet3El.textContent = t('landing.point3');
-    this.landingCtaBtnEl.textContent = t('landing.acceptCta');
-    this.landingSecondaryBtnEl.textContent = t('landing.alreadyMemberBtn');
+    this.landingRefs.titleEl.textContent = t('landing.title');
+    this.landingRefs.bullet1El.textContent = t('landing.point1');
+    this.landingRefs.bullet2El.textContent = t('landing.point2');
+    this.landingRefs.bullet3El.textContent = t('landing.point3');
+    this.landingRefs.ctaBtnEl.textContent = t('landing.acceptCta');
+    this.landingRefs.secondaryBtnEl.textContent = t('landing.alreadyMemberBtn');
   }
 
   public showReferralLandingView(invite: {
@@ -5285,29 +2017,29 @@ export class ChatUI {
     this.activeReferralInvite = invite;
     this.hideAllPrimaryViews();
     this.updateReferralLandingLocale();
-    this.landingViewEl.style.display = 'flex';
+    this.landingRefs.viewEl.style.display = 'flex';
   }
 
   private syncOnboardingReferralBanner(): void {
-    if (!this.onboardingRefBannerEl) return;
+    if (!this.onboardingRefs?.refBannerEl) return;
     const code = getPendingReferralCode();
     if (code) {
-      this.onboardingRefBannerEl.textContent = t('referral.onboardingApplied', { code });
-      this.onboardingRefBannerEl.style.display = 'block';
+      this.onboardingRefs.refBannerEl.textContent = t('referral.onboardingApplied', { code });
+      this.onboardingRefs.refBannerEl.style.display = 'block';
     } else {
-      this.onboardingRefBannerEl.textContent = '';
-      this.onboardingRefBannerEl.style.display = 'none';
+      this.onboardingRefs.refBannerEl.textContent = '';
+      this.onboardingRefs.refBannerEl.style.display = 'none';
     }
   }
 
   public updateReferralMetrics(summary: ReferralMetricsSummary): void {
     this.lastReferralSummary = summary;
-    if (!this.connectRefUrlEl) return;
-    this.connectRefUrlEl.textContent = summary.inviteUrl;
+    if (!this.connectRefs?.connectRefUrlEl) return;
+    this.connectRefs.connectRefUrlEl.textContent = summary.inviteUrl;
     const shareText = t('referral.whatsappShareText', { url: summary.inviteUrl });
-    this.connectRefWhatsappLinkEl.href = buildWhatsAppReferralShareUrl(shareText);
+    this.connectRefs.connectRefWhatsappLinkEl.href = buildWhatsAppReferralShareUrl(shareText);
     const rate = computeConversionRatePercent(summary.invitesSharedCount, summary.convertedCount);
-    this.connectRefStatsEl.textContent = t('referral.statsLine', {
+    this.connectRefs.connectRefStatsEl.textContent = t('referral.statsLine', {
       shared: summary.invitesSharedCount,
       converted: summary.convertedCount,
       rate,
@@ -5323,6 +2055,7 @@ export class ChatUI {
     this.closeAccountPickerModal();
     this.closePublicProfileModal();
     this.closeCompleteRegistrationModal();
+    this.closeActivityProposalModal();
     this.hideEmailActivationGate();
     this.dismissLiveNotificationPill();
     this.hubNavHistory = [];
@@ -5332,12 +2065,12 @@ export class ChatUI {
     this.lockScreen.hide();
     this.googleOnboardingWizard?.close();
     this.headerEl.style.display = 'none';
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
+    this.chatRefs.chatViewEl.style.display = 'none';
     this.datingPanel?.reset();
     this.lastDatingUid = null;
     this.activeHubDest = 'discover';
@@ -5429,30 +2162,30 @@ export class ChatUI {
     this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.headerEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.passViewEl.style.display = 'flex';
+    this.chatRefs.chatViewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'flex';
     this.datingPanel?.reset();
     this.lastDatingUid = null;
     this.activeHubDest = 'discover';
     this.unseenDatingMatchCount = 0;
     this.syncDatingTabLabel();
-    if (this.backToLockBtnEl) {
-      this.backToLockBtnEl.textContent = t('pass.backToLock');
+    if (this.passRefs.backToLockBtnEl) {
+      this.passRefs.backToLockBtnEl.textContent = t('pass.backToLock');
     }
     const hasSavedVault = getAllLocalIdentities().length > 0;
-    this.passSubtitleEl.textContent = hasSavedVault
+    this.passRefs.subtitleEl.textContent = hasSavedVault
       ? t('pass.subtitleWithVault')
       : t('pass.subtitleNoVault');
-    this.singlePassInput.value = '';
-    this.singlePassInput.type = 'password';
-    this.passPinToggleBtnEl.textContent = t('common.show');
-    this.passErrorEl.textContent = '';
+    this.passRefs.singlePassInput.value = '';
+    this.passRefs.singlePassInput.type = 'password';
+    this.passRefs.pinToggleBtnEl.textContent = t('common.show');
+    this.passRefs.errorEl.textContent = '';
     setTimeout(() => {
-      this.singlePassInput.focus();
+      this.passRefs.singlePassInput.focus();
     }, 100);
   }
 
@@ -5464,34 +2197,34 @@ export class ChatUI {
     this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.headerEl.style.display = 'none';
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'flex';
-    this.onboardingFormEl.style.display = 'flex';
-    this.onboardingSubtitleEl.style.display = '';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
+    this.chatRefs.chatViewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'flex';
+    this.onboardingRefs.formEl.style.display = 'flex';
+    this.onboardingRefs.subtitleEl.style.display = '';
     this.syncOnboardingReferralBanner();
-    this.pendingActivationBoxEl.style.display = 'none';
+    this.onboardingRefs.pendingBoxEl.style.display = 'none';
     this.pendingActivationEmail = '';
-    this.onboardingNameInput.value = '';
-    this.onboardingUsernameHintEl.textContent = '';
-    this.onboardingUsernameHintEl.style.display = 'none';
-    this.onboardingUsernameHintEl.classList.remove('is-valid', 'is-invalid');
-    this.onboardingPhoneField.reset();
-    this.onboardingEmailInput.value = '';
-    this.onboardingEmailHintEl.textContent = '';
-    this.onboardingEmailHintEl.style.display = 'none';
-    this.onboardingEmailHintEl.classList.remove('is-valid', 'is-invalid');
-    this.onboardingPinInput.value = '';
-    this.onboardingPinInput.type = 'password';
-    this.onboardingPinToggleBtn1El.textContent = t('common.show');
-    this.onboardingErrorEl.textContent = '';
-    this.onboardingSubmitBtn.disabled = false;
-    this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
+    this.onboardingRefs.nameInput.value = '';
+    this.onboardingRefs.usernameHintEl.textContent = '';
+    this.onboardingRefs.usernameHintEl.style.display = 'none';
+    this.onboardingRefs.usernameHintEl.classList.remove('is-valid', 'is-invalid');
+    this.onboardingRefs.phoneField.reset();
+    this.onboardingRefs.emailInput.value = '';
+    this.onboardingRefs.emailHintEl.textContent = '';
+    this.onboardingRefs.emailHintEl.style.display = 'none';
+    this.onboardingRefs.emailHintEl.classList.remove('is-valid', 'is-invalid');
+    this.onboardingRefs.pinInput.value = '';
+    this.onboardingRefs.pinInput.type = 'password';
+    this.onboardingRefs.pinToggleBtn1El.textContent = t('common.show');
+    this.onboardingRefs.errorEl.textContent = '';
+    this.onboardingRefs.submitBtn.disabled = false;
+    this.onboardingRefs.submitBtn.textContent = t('onboarding.createEnterBtn');
     setTimeout(() => {
-      this.onboardingNameInput.focus();
+      this.onboardingRefs.nameInput.focus();
     }, 100);
   }
 
@@ -5502,25 +2235,25 @@ export class ChatUI {
     this.closeReportModal();
     this.lockScreen.hide();
     this.headerEl.style.display = 'none';
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'flex';
-    this.onboardingRefBannerEl.style.display = 'none';
-    this.onboardingFormEl.style.display = 'none';
-    this.onboardingSubtitleEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
+    this.chatRefs.chatViewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'flex';
+    this.onboardingRefs.refBannerEl.style.display = 'none';
+    this.onboardingRefs.formEl.style.display = 'none';
+    this.onboardingRefs.subtitleEl.style.display = 'none';
     this.pendingActivationEmail = email;
-    this.pendingActivationBoxEl.style.display = 'flex';
-    this.pendingActivationTitleEl.textContent = t('activation.title');
-    this.pendingActivationDescEl.textContent = t('activation.desc', { email });
-    this.pendingActivationFeedbackEl.textContent = '';
-    this.pendingActivationFeedbackEl.classList.remove('is-valid', 'is-invalid');
-    this.pendingActivationCheckBtn.disabled = false;
-    this.pendingActivationCheckBtn.textContent = t('activation.checkBtn');
-    this.pendingActivationResendBtn.disabled = false;
-    this.pendingActivationResendBtn.textContent = t('activation.resendBtn');
+    this.onboardingRefs.pendingBoxEl.style.display = 'flex';
+    this.onboardingRefs.pendingTitleEl.textContent = t('activation.title');
+    this.onboardingRefs.pendingDescEl.textContent = t('activation.desc', { email });
+    this.onboardingRefs.pendingFeedbackEl.textContent = '';
+    this.onboardingRefs.pendingFeedbackEl.classList.remove('is-valid', 'is-invalid');
+    this.onboardingRefs.pendingCheckBtn.disabled = false;
+    this.onboardingRefs.pendingCheckBtn.textContent = t('activation.checkBtn');
+    this.onboardingRefs.pendingResendBtn.disabled = false;
+    this.onboardingRefs.pendingResendBtn.textContent = t('activation.resendBtn');
   }
 
   public showRecoveryView(): void {
@@ -5531,23 +2264,23 @@ export class ChatUI {
     this.hideEmailActivationGate();
     this.lockScreen.hide();
     this.headerEl.style.display = 'none';
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'flex';
-    this.recoveryMainFormEl.style.display = 'flex';
-    this.recoveryOobBoxEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
+    this.chatRefs.chatViewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'flex';
+    this.recoveryRefs.mainFormEl.style.display = 'flex';
+    this.recoveryRefs.oobBoxEl.style.display = 'none';
     this.activeOobCode = null;
     this.activeOobEmail = null;
-    this.recoveryEmailInput.value = '';
-    this.recoveryFeedbackEl.textContent = '';
-    this.recoveryFeedbackEl.classList.remove('is-valid', 'is-invalid');
-    this.recoverySubmitBtn.disabled = false;
-    this.recoverySubmitBtn.textContent = t('recovery.resetSendBtn');
+    this.recoveryRefs.emailInput.value = '';
+    this.recoveryRefs.feedbackEl.textContent = '';
+    this.recoveryRefs.feedbackEl.classList.remove('is-valid', 'is-invalid');
+    this.recoveryRefs.submitBtn.disabled = false;
+    this.recoveryRefs.submitBtn.textContent = t('recovery.resetSendBtn');
     setTimeout(() => {
-      this.recoveryEmailInput.focus();
+      this.recoveryRefs.emailInput.focus();
     }, 100);
   }
 
@@ -5555,37 +2288,38 @@ export class ChatUI {
     this.showRecoveryView();
     this.activeOobCode = oobCode;
     this.activeOobEmail = email;
-    this.recoveryMainFormEl.style.display = 'none';
-    this.recoveryOobBoxEl.style.display = 'flex';
-    this.recoveryOobEmailLabelEl.textContent = t('recovery.oobAccountDesc', { email });
-    this.recoveryOobPinInput.value = '';
-    this.recoveryOobPinConfirmInput.value = '';
-    this.recoveryOobPinInput.type = 'password';
-    this.recoveryOobPinConfirmInput.type = 'password';
-    this.recoveryOobPinToggleBtn1El.textContent = t('common.show');
-    this.recoveryOobPinToggleBtn2El.textContent = t('common.show');
-    this.recoveryOobErrorEl.textContent = '';
+    this.recoveryRefs.mainFormEl.style.display = 'none';
+    this.recoveryRefs.oobBoxEl.style.display = 'flex';
+    this.recoveryRefs.oobEmailLabelEl.textContent = t('recovery.oobAccountDesc', { email });
+    this.recoveryRefs.oobPinInput.value = '';
+    this.recoveryRefs.oobPinConfirmInput.value = '';
+    this.recoveryRefs.oobPinInput.type = 'password';
+    this.recoveryRefs.oobPinConfirmInput.type = 'password';
+    this.recoveryRefs.oobPinToggleBtn1El.textContent = t('common.show');
+    this.recoveryRefs.oobPinToggleBtn2El.textContent = t('common.show');
+    this.recoveryRefs.oobErrorEl.textContent = '';
     setTimeout(() => {
-      this.recoveryOobPinInput.focus();
+      this.recoveryRefs.oobPinInput.focus();
     }, 100);
   }
 
   private syncIdentityStatusNode(): void {
-    if (!this.accountIdentityStatusEl) return;
-    this.accountIdentityStatusEl.innerHTML = '';
+    const el = this.connectRefs?.accountIdentityStatusEl;
+    if (!el) return;
+    el.innerHTML = '';
     const dot = document.createElement('span');
     dot.className = 'ttm-status-dot';
     dot.setAttribute('aria-hidden', 'true');
     const txt = document.createElement('span');
     if (this.isEphemeralActive) {
-      this.accountIdentityStatusEl.className = 'ttm-identity-status is-temp';
+      el.className = 'ttm-identity-status is-temp';
       txt.textContent = t('account.identityStatusTemp');
     } else {
-      this.accountIdentityStatusEl.className = 'ttm-identity-status is-active';
+      el.className = 'ttm-identity-status is-active';
       txt.textContent = t('account.identityStatusActive');
     }
-    this.accountIdentityStatusEl.appendChild(dot);
-    this.accountIdentityStatusEl.appendChild(txt);
+    el.appendChild(dot);
+    el.appendChild(txt);
   }
 
   public applyConnectSessionMeta(session: UserSession): void {
@@ -5593,27 +2327,27 @@ export class ChatUI {
       this.connectionsBtnEl.style.display = 'none';
     }
     const hideLocalActions = this.isEphemeralActive || !session.talk2tmId;
-    if (this.connectChangePinBtnEl) {
-      this.connectChangePinBtnEl.style.display = hideLocalActions ? 'none' : '';
+    if (this.connectRefs.connectChangePinBtnEl) {
+      this.connectRefs.connectChangePinBtnEl.style.display = hideLocalActions ? 'none' : '';
     }
-    if (this.connectDeleteBtnEl) {
-      this.connectDeleteBtnEl.style.display = hideLocalActions ? 'none' : '';
+    if (this.connectRefs.connectDeleteBtnEl) {
+      this.connectRefs.connectDeleteBtnEl.style.display = hideLocalActions ? 'none' : '';
     }
-    if (this.accountDeleteRowLabelEl) {
-      this.accountDeleteRowLabelEl.style.display = hideLocalActions ? 'none' : '';
+    if (this.connectRefs.accountDeleteRowLabelEl) {
+      this.connectRefs.accountDeleteRowLabelEl.style.display = hideLocalActions ? 'none' : '';
     }
-    if (this.accountDeleteEphemeralHintEl) {
-      this.accountDeleteEphemeralHintEl.style.display = hideLocalActions ? 'block' : 'none';
+    if (this.connectRefs.accountDeleteEphemeralHintEl) {
+      this.connectRefs.accountDeleteEphemeralHintEl.style.display = hideLocalActions ? 'block' : 'none';
     }
-    if (this.accountDeleteSectionEl) {
-      this.accountDeleteSectionEl.style.display = !session.talk2tmId ? 'none' : 'flex';
+    if (this.connectRefs.accountDeleteSectionEl) {
+      this.connectRefs.accountDeleteSectionEl.style.display = !session.talk2tmId ? 'none' : 'flex';
     }
     const selfName = session.displayName || t('connect.defaultName');
-    this.connectSelfNameEl.textContent = selfName;
+    this.connectRefs.connectSelfNameEl.textContent = selfName;
     this.syncIdentityStatusNode();
-    if (this.selfAvatarSlotEl) {
-      this.selfAvatarSlotEl.innerHTML = '';
-      this.selfAvatarSlotEl.appendChild(
+    if (this.connectRefs.selfAvatarSlotEl) {
+      this.connectRefs.selfAvatarSlotEl.innerHTML = '';
+      this.connectRefs.selfAvatarSlotEl.appendChild(
         createMonogramAvatar(
           selfName,
           session.userId,
@@ -5634,7 +2368,7 @@ export class ChatUI {
     } else if (!session.email) {
       metaParts.push(t('connect.discoveryActive'));
     }
-    this.connectSelfPhoneEl.textContent = metaParts.join(' · ');
+    this.connectRefs.connectSelfPhoneEl.textContent = metaParts.join(' · ');
     this.roomInfoEl.innerHTML = '';
     this.renderDeviceAccountsCard();
   }
@@ -5671,63 +2405,37 @@ export class ChatUI {
     this.resetPublicProfileBlockConfirmState();
     this.setChatBlockedState(false);
     this.lockScreen.hide();
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.chatViewEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.chatRefs.chatViewEl.style.display = 'none';
     this.headerEl.style.display = 'flex';
-    this.connectViewEl.style.display = 'flex';
-    this.connectPinPanelEl.style.display = 'none';
-    this.connectDeletePanelEl.style.display = 'none';
-    this.connectDeletePinInput.value = '';
-    this.connectDeleteCheckbox.checked = false;
+    this.connectRefs.connectViewEl.style.display = 'flex';
+    this.connectRefs.connectPinPanelEl.style.display = 'none';
+    this.connectRefs.connectDeletePanelEl.style.display = 'none';
+    this.connectRefs.connectDeletePinInput.value = '';
+    this.connectRefs.connectDeleteCheckbox.checked = false;
     this.resetDeleteAccountConfirmState();
-    this.connectFeedbackEl.textContent = '';
-    this.connectFeedbackEl.classList.remove('is-error');
+    this.connectRefs.connectFeedbackEl.textContent = '';
+    this.connectRefs.connectFeedbackEl.classList.remove('is-error');
     this.applyConnectSessionMeta(session);
     this.setHubDestination(this.activeHubDest);
   }
 
   public isConnectViewActive(): boolean {
-    return this.connectViewEl ? this.connectViewEl.style.display === 'flex' : false;
+    return this.connectRefs?.connectViewEl ? this.connectRefs.connectViewEl.style.display === 'flex' : false;
   }
 
   public showConnectFeedback(text: string, isError: boolean = false): void {
-    if (!this.connectFeedbackEl) return;
-    this.connectFeedbackEl.textContent = text;
-    if (isError) {
-      this.connectFeedbackEl.classList.add('is-error');
-    } else {
-      this.connectFeedbackEl.classList.remove('is-error');
-    }
-  }
-
-  private formatConversationTime(isoString?: string): string {
-    if (!isoString) return '';
-    try {
-      const d = new Date(isoString);
-      if (isNaN(d.getTime())) return '';
-      const now = new Date();
-      const targetKey = getLocalDateKey(isoString);
-      const todayKey = getLocalDateKey(now.toISOString());
-      if (targetKey === todayKey) {
-        return formatTime(isoString);
-      }
-      const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-      if (targetKey === getLocalDateKey(yesterday.toISOString())) {
-        return t('date.yesterday');
-      }
-      const loc = LOCALE_REGISTRY[getCurrentLocale()]?.intlTag || 'pt-PT';
-      return new Intl.DateTimeFormat(loc, { day: '2-digit', month: '2-digit' }).format(d);
-    } catch {
-      return '';
-    }
+    if (!this.connectRefs?.connectFeedbackEl) return;
+    this.connectRefs.connectFeedbackEl.textContent = text;
+    this.connectRefs.connectFeedbackEl.classList.toggle('is-error', Boolean(isError));
   }
 
   private syncActiveConversationHighlight(): void {
-    if (!this.conversationsListEl) return;
-    const rows = this.conversationsListEl.querySelectorAll<HTMLElement>('.ttm-chat-list-row');
+    if (!this.connectRefs?.conversationsListEl) return;
+    const rows = this.connectRefs.conversationsListEl.querySelectorAll<HTMLElement>('.ttm-chat-list-row');
     rows.forEach((row) => {
       const id = row.dataset.conversationId || '';
       row.classList.toggle('is-active-chat', Boolean(this.activeChatConvId && id === this.activeChatConvId));
@@ -5735,242 +2443,18 @@ export class ChatUI {
   }
 
   private renderConversationsList(): void {
-    if (!this.conversationsListEl) return;
-    this.conversationsListEl.innerHTML = '';
-    const conversations = this.lastHubData?.conversations || [];
-
-    if (conversations.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'ttm-connect-empty';
-      empty.textContent = t('connect.conversationsEmpty');
-      this.conversationsListEl.appendChild(empty);
-      return;
-    }
-
-    const myUid = this.currentSession?.userId;
-    const query = this.chatSearchQuery.trim().toLowerCase();
-    const filtered = conversations.filter((conv) => {
-      if (!query) return true;
-      const isA = conv.participantA === myUid;
-      const partnerName = (isA ? conv.displayNameB : conv.displayNameA) || t('connect.defaultContact');
-      return partnerName.toLowerCase().includes(query);
+    if (!this.connectRefs?.conversationsListEl) return;
+    renderConversationsListDom({
+      listEl: this.connectRefs.conversationsListEl,
+      conversations: this.lastHubData?.conversations || [],
+      myUid: this.currentSession?.userId,
+      searchQuery: this.chatSearchQuery,
+      activeChatConvId: this.activeChatConvId,
+      resolveAvatarPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
+      onInspectProfile: (target) => this.openUniversalProfileSheet(target),
+      onOpenConversation: this.events.onOpenConversation,
+      onError: (err) => this.showConnectFeedback(this.extractReadableError(err), true),
     });
-
-    if (filtered.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'ttm-connect-empty';
-      empty.textContent = t('connect.searchChatsEmpty');
-      this.conversationsListEl.appendChild(empty);
-      return;
-    }
-
-    filtered.forEach((conv) => {
-      const isA = conv.participantA === myUid;
-      const partnerName = isA ? conv.displayNameB : conv.displayNameA;
-      const partnerUid = isA ? conv.participantB : conv.participantA;
-      const safePartnerName = partnerName || t('connect.defaultContact');
-      const isCurrent = Boolean(this.activeChatConvId && this.activeChatConvId === conv.conversationId);
-
-      const item = document.createElement('div');
-      item.setAttribute('role', 'button');
-      item.tabIndex = 0;
-      item.className = isCurrent
-        ? 'ttm-connect-item ttm-chat-list-row is-active-chat'
-        : 'ttm-connect-item ttm-chat-list-row';
-      item.dataset.conversationId = conv.conversationId;
-
-      const partnerTalk2tmId = isA ? conv.talk2tmIdB : conv.talk2tmIdA;
-      const partnerAvatar = createMonogramAvatar(
-        safePartnerName,
-        partnerUid || safePartnerName,
-        'md',
-        this.resolveAccountAvatarPhoto(partnerUid || '')
-      );
-      if (partnerUid) {
-        partnerAvatar.classList.add('is-inspectable');
-        partnerAvatar.setAttribute('role', 'button');
-        partnerAvatar.tabIndex = 0;
-        partnerAvatar.setAttribute('aria-label', t('explore.viewProfileAria', { name: safePartnerName }));
-        const inspectChatPartner = (e: Event) => {
-          e.stopPropagation();
-          this.openUniversalProfileSheet({
-            uid: partnerUid,
-            talk2tmId: partnerTalk2tmId,
-            displayName: safePartnerName,
-            conversationId: conv.conversationId,
-            source: 'chat',
-          });
-        };
-        partnerAvatar.addEventListener('click', inspectChatPartner);
-        partnerAvatar.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            inspectChatPartner(e);
-          }
-        });
-      }
-      item.appendChild(partnerAvatar);
-
-      const meta = document.createElement('div');
-      meta.className = 'ttm-connect-item-meta';
-
-      const topLine = document.createElement('div');
-      topLine.className = 'ttm-chat-row-top';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'ttm-connect-item-name';
-      nameEl.textContent = safePartnerName;
-
-      const timeEl = document.createElement('span');
-      timeEl.className = 'ttm-chat-row-time';
-      timeEl.textContent = this.formatConversationTime(conv.updatedAt || conv.createdAt);
-
-      topLine.appendChild(nameEl);
-      topLine.appendChild(timeEl);
-
-      const subLine = document.createElement('div');
-      subLine.className = 'ttm-chat-row-sub';
-      const subText = document.createElement('span');
-      subText.className = 'ttm-connect-item-sub';
-      subText.textContent = t('connect.privateStatusShort');
-      const chevron = document.createElement('span');
-      chevron.className = 'ttm-chat-row-chevron';
-      chevron.setAttribute('aria-hidden', 'true');
-      chevron.textContent = '›';
-      subLine.appendChild(subText);
-      subLine.appendChild(chevron);
-
-      meta.appendChild(topLine);
-      meta.appendChild(subLine);
-      item.appendChild(meta);
-
-      let openingConv = false;
-      const openConv = async () => {
-        if (openingConv) return;
-        openingConv = true;
-        item.classList.add('is-loading');
-        try {
-          await this.events.onOpenConversation?.(conv.conversationId);
-        } catch (err) {
-          this.showConnectFeedback(this.extractReadableError(err), true);
-        } finally {
-          openingConv = false;
-          item.classList.remove('is-loading');
-        }
-      };
-      item.addEventListener('click', () => {
-        void openConv();
-      });
-      item.addEventListener('keydown', (e) => {
-        if (e.target === item && (e.key === 'Enter' || e.key === ' ')) {
-          e.preventDefault();
-          void openConv();
-        }
-      });
-
-      this.conversationsListEl.appendChild(item);
-    });
-  }
-
-  private createIncomingInviteCard(inv: ConversationInvite): HTMLElement {
-    const item = document.createElement('div');
-    item.className = 'ttm-connect-item ttm-invite-card';
-
-    const senderName = inv.fromDisplayName || t('connect.defaultContact');
-    const inspectSender = () => {
-      if (!inv.fromUid) return;
-      this.openUniversalProfileSheet({
-        uid: inv.fromUid,
-        talk2tmId: inv.fromTalk2tmId,
-        displayName: senderName,
-        photoUrl: this.resolveAccountAvatarPhoto(inv.fromUid) || null,
-        inviteId: inv.inviteId,
-        conversationId: inv.conversationId,
-        source: 'invite',
-      });
-    };
-
-    const avatarEl = createMonogramAvatar(
-      senderName,
-      inv.fromUid || senderName,
-      'md',
-      this.resolveAccountAvatarPhoto(inv.fromUid || '')
-    );
-    if (inv.fromUid) {
-      avatarEl.classList.add('is-inspectable');
-      avatarEl.setAttribute('role', 'button');
-      avatarEl.tabIndex = 0;
-      avatarEl.setAttribute('aria-label', t('explore.viewProfileAria', { name: senderName }));
-      avatarEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        inspectSender();
-      });
-      avatarEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          inspectSender();
-        }
-      });
-    }
-    item.appendChild(avatarEl);
-
-    const meta = document.createElement('div');
-    meta.className = inv.fromUid ? 'ttm-connect-item-meta is-inspectable' : 'ttm-connect-item-meta';
-    if (inv.fromUid) {
-      meta.setAttribute('role', 'button');
-      meta.tabIndex = 0;
-      meta.setAttribute('aria-label', t('explore.viewProfileAria', { name: senderName }));
-      meta.addEventListener('click', inspectSender);
-      meta.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          inspectSender();
-        }
-      });
-    }
-    const nameEl = document.createElement('div');
-    nameEl.className = 'ttm-connect-item-name ttm-invite-card-title';
-    nameEl.textContent = t('connect.wantsToChat', { name: senderName });
-    meta.appendChild(nameEl);
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-connect-item-actions ttm-invite-card-actions';
-
-    const acceptBtn = document.createElement('button');
-    acceptBtn.type = 'button';
-    acceptBtn.className = 'ttm-btn-accept-cta';
-    acceptBtn.textContent = t('connect.acceptBtn');
-    acceptBtn.addEventListener('click', async () => {
-      acceptBtn.disabled = true;
-      try {
-        await this.events.onAcceptInvite?.(inv);
-      } catch (err) {
-        this.showConnectFeedback(this.extractReadableError(err), true);
-        acceptBtn.disabled = false;
-      }
-    });
-
-    const declineBtn = document.createElement('button');
-    declineBtn.type = 'button';
-    declineBtn.className = 'ttm-btn-decline-quiet';
-    declineBtn.textContent = '×';
-    declineBtn.title = t('connect.declineBtn');
-    declineBtn.setAttribute('aria-label', t('connect.declineBtn'));
-    declineBtn.addEventListener('click', async () => {
-      declineBtn.disabled = true;
-      try {
-        await this.events.onDeclineInvite?.(inv.inviteId);
-      } catch (err) {
-        this.showConnectFeedback(this.extractReadableError(err), true);
-        declineBtn.disabled = false;
-      }
-    });
-
-    actions.appendChild(acceptBtn);
-    actions.appendChild(declineBtn);
-    item.appendChild(meta);
-    item.appendChild(actions);
-    return item;
   }
 
   public updateConnectHubData(data: {
@@ -5986,43 +2470,56 @@ export class ChatUI {
         this.dismissLiveNotificationPill(this.livePillKey);
       }
     }
-    if (!this.incomingInvitesListEl || !this.outgoingInvitesListEl || !this.conversationsListEl) return;
+    if (
+      !this.connectRefs?.incomingInvitesListEl ||
+      !this.connectRefs?.outgoingInvitesListEl ||
+      !this.connectRefs?.conversationsListEl
+    ) {
+      return;
+    }
 
-    // 1. Convites recebidos — formato compacto com CTA sólido primário (em Chats e Convites)
-    this.incomingInvitesListEl.innerHTML = '';
-    if (this.chatsIncomingListEl) this.chatsIncomingListEl.innerHTML = '';
+    this.connectRefs.incomingInvitesListEl.innerHTML = '';
+    if (this.connectRefs.chatsIncomingListEl) this.connectRefs.chatsIncomingListEl.innerHTML = '';
     if (data.incoming.length === 0) {
-      if (this.incomingSectionCardEl) {
-        this.incomingSectionCardEl.style.display = 'none';
+      if (this.connectRefs.incomingSectionCardEl) {
+        this.connectRefs.incomingSectionCardEl.style.display = 'none';
       }
-      if (this.chatsIncomingSectionEl) {
-        this.chatsIncomingSectionEl.style.display = 'none';
+      if (this.connectRefs.chatsIncomingSectionEl) {
+        this.connectRefs.chatsIncomingSectionEl.style.display = 'none';
       }
     } else {
-      if (this.incomingSectionCardEl) {
-        this.incomingSectionCardEl.style.display = 'flex';
+      if (this.connectRefs.incomingSectionCardEl) {
+        this.connectRefs.incomingSectionCardEl.style.display = 'flex';
       }
-      if (this.chatsIncomingSectionEl) {
-        this.chatsIncomingSectionEl.style.display = 'flex';
+      if (this.connectRefs.chatsIncomingSectionEl) {
+        this.connectRefs.chatsIncomingSectionEl.style.display = 'flex';
       }
       data.incoming.forEach((inv) => {
-        this.incomingInvitesListEl.appendChild(this.createIncomingInviteCard(inv));
-        if (this.chatsIncomingListEl) {
-          this.chatsIncomingListEl.appendChild(this.createIncomingInviteCard(inv));
+        const makeCard = () =>
+          createIncomingInviteCardDom({
+            inv,
+            resolveAvatarPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
+            onInspectProfile: (target) => this.openUniversalProfileSheet(target),
+            onAcceptInvite: this.events.onAcceptInvite,
+            onDeclineInvite: this.events.onDeclineInvite,
+            onError: (err) => this.showConnectFeedback(this.extractReadableError(err), true),
+          });
+        this.connectRefs.incomingInvitesListEl.appendChild(makeCard());
+        if (this.connectRefs.chatsIncomingListEl) {
+          this.connectRefs.chatsIncomingListEl.appendChild(makeCard());
         }
       });
     }
 
-    // 2. Convites enviados (sem expor TM-XXXX-XXXX)
-    this.outgoingInvitesListEl.innerHTML = '';
+    this.connectRefs.outgoingInvitesListEl.innerHTML = '';
     const pendingOutgoing = data.outgoing.filter((i) => i.status === 'pending');
     if (pendingOutgoing.length === 0) {
-      if (this.outgoingSectionCardEl) {
-        this.outgoingSectionCardEl.style.display = 'none';
+      if (this.connectRefs.outgoingSectionCardEl) {
+        this.connectRefs.outgoingSectionCardEl.style.display = 'none';
       }
     } else {
-      if (this.outgoingSectionCardEl) {
-        this.outgoingSectionCardEl.style.display = 'flex';
+      if (this.connectRefs.outgoingSectionCardEl) {
+        this.connectRefs.outgoingSectionCardEl.style.display = 'flex';
       }
       pendingOutgoing.forEach((inv) => {
         const item = document.createElement('div');
@@ -6062,12 +2559,12 @@ export class ChatUI {
         actions.appendChild(cancelBtn);
         item.appendChild(meta);
         item.appendChild(actions);
-        this.outgoingInvitesListEl.appendChild(item);
+        this.connectRefs.outgoingInvitesListEl.appendChild(item);
       });
     }
 
-    if (this.requestsEmptyCardEl) {
-      this.requestsEmptyCardEl.style.display =
+    if (this.connectRefs.requestsEmptyCardEl) {
+      this.connectRefs.requestsEmptyCardEl.style.display =
         data.incoming.length === 0 &&
         pendingOutgoing.length === 0 &&
         this.incomingMediaRequests.length === 0
@@ -6075,10 +2572,9 @@ export class ChatUI {
           : 'none';
     }
 
-    // 3. Conversas Bilaterais Ativas (lista pesquisável, linha clicável)
     this.renderConversationsList();
 
-    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+    if (this.activeProfileTarget && this.publicProfileModalRefs?.modalEl.style.display === 'flex') {
       this.renderUniversalProfileSheet();
     }
   }
@@ -6086,35 +2582,35 @@ export class ChatUI {
   private setInviteSearchMode(mode: 'username' | 'phone'): void {
     this.inviteMode = mode;
     const isUsername = mode === 'username';
-    this.inviteModeUsernameBtnEl?.classList.toggle('is-active', isUsername);
-    this.inviteModePhoneBtnEl?.classList.toggle('is-active', !isUsername);
-    if (this.connectUsernameWrapEl) {
-      this.connectUsernameWrapEl.style.display = isUsername ? 'flex' : 'none';
+    this.connectRefs.inviteModeUsernameBtnEl?.classList.toggle('is-active', isUsername);
+    this.connectRefs.inviteModePhoneBtnEl?.classList.toggle('is-active', !isUsername);
+    if (this.connectRefs.connectUsernameWrapEl) {
+      this.connectRefs.connectUsernameWrapEl.style.display = isUsername ? 'flex' : 'none';
     }
-    if (this.connectUsernameHintEl) {
-      this.connectUsernameHintEl.style.display = isUsername ? 'block' : 'none';
+    if (this.connectRefs.connectUsernameHintEl) {
+      this.connectRefs.connectUsernameHintEl.style.display = isUsername ? 'block' : 'none';
     }
-    if (this.connectPhoneWrapEl) {
-      this.connectPhoneWrapEl.style.display = isUsername ? 'none' : 'flex';
+    if (this.connectRefs.connectPhoneWrapEl) {
+      this.connectRefs.connectPhoneWrapEl.style.display = isUsername ? 'none' : 'flex';
     }
-    if (this.connectTargetPreviewEl) {
-      this.connectTargetPreviewEl.style.display = isUsername ? 'none' : 'block';
+    if (this.connectRefs.connectTargetPreviewEl) {
+      this.connectRefs.connectTargetPreviewEl.style.display = isUsername ? 'none' : 'block';
     }
   }
 
   private async submitDirectUsernameInvite(username: string): Promise<void> {
     if (!this.events.onSendInvite) return;
-    this.pendingDirectInviteBtnEl.disabled = true;
-    this.pendingDirectInviteBtnEl.textContent = t('connect.invitingBtn');
+    this.connectRefs.pendingDirectInviteBtnEl.disabled = true;
+    this.connectRefs.pendingDirectInviteBtnEl.textContent = t('connect.invitingBtn');
     this.showConnectFeedback('');
     try {
       await this.events.onSendInvite({ mode: 'username', value: username });
       this.setPendingDirectInviteUsername(null);
-    } catch (err: any) {
+    } catch (err) {
       this.showConnectFeedback(this.extractReadableError(err), true);
     } finally {
-      this.pendingDirectInviteBtnEl.disabled = false;
-      this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
+      this.connectRefs.pendingDirectInviteBtnEl.disabled = false;
+      this.connectRefs.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
     }
   }
 
@@ -6124,17 +2620,17 @@ export class ChatUI {
   ): void {
     const clean = (username || '').trim().replace(/^@+/, '');
     this.pendingDirectInviteUsername = clean || null;
-    if (!this.pendingDirectInviteBannerEl) return;
+    if (!this.connectRefs?.pendingDirectInviteBannerEl) return;
     if (!clean) {
-      this.pendingDirectInviteBannerEl.style.display = 'none';
-      this.pendingDirectInviteTextEl.textContent = '';
+      this.connectRefs.pendingDirectInviteBannerEl.style.display = 'none';
+      this.connectRefs.pendingDirectInviteTextEl.textContent = '';
       return;
     }
-    this.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', { username: clean });
-    this.pendingDirectInviteBannerEl.style.display = 'flex';
+    this.connectRefs.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', { username: clean });
+    this.connectRefs.pendingDirectInviteBannerEl.style.display = 'flex';
     this.setInviteSearchMode('username');
-    if (this.connectUsernameInputEl) {
-      this.connectUsernameInputEl.value = `@${clean}`;
+    if (this.connectRefs.connectUsernameInputEl) {
+      this.connectRefs.connectUsernameInputEl.value = `@${clean}`;
     }
     if (opts?.switchToConnections) {
       this.setHubDestination('connections');
@@ -6144,95 +2640,61 @@ export class ChatUI {
 
   public updateDirectProfileLink(url: string | null): void {
     this.directProfileUrl = url && url.trim() ? url.trim() : null;
-    if (!this.directLinkBoxEl) return;
+    if (!this.connectRefs?.directLinkBoxEl) return;
     if (!this.directProfileUrl) {
-      this.directLinkBoxEl.style.display = 'none';
-      this.directLinkUrlEl.textContent = '—';
+      this.connectRefs.directLinkBoxEl.style.display = 'none';
+      this.connectRefs.directLinkUrlEl.textContent = '—';
       return;
     }
-    this.directLinkUrlEl.textContent = this.directProfileUrl;
-    this.directLinkBoxEl.style.display = 'flex';
-  }
-
-  private syncPrivacyDisclosurePlacement(isLegacyOverride?: boolean): void {
-    if (!this.privacyDisclosureSubEl) return;
-    const selectedLevel: AccountVisibilityLevel = this.privacyVisibilityRadios.private?.checked
-      ? 'private'
-      : this.privacyVisibilityRadios.username?.checked
-        ? 'username'
-        : 'public';
-
-    (['public', 'username', 'private'] as AccountVisibilityLevel[]).forEach((lvl) => {
-      const wrap = this.privacyLevelWrappers[lvl];
-      if (wrap) {
-        wrap.classList.toggle('is-active-level', lvl === selectedLevel);
-      }
-    });
-
-    const activeWrap = this.privacyLevelWrappers[selectedLevel];
-    if (activeWrap && this.privacyDisclosureSubEl.parentElement !== activeWrap) {
-      activeWrap.appendChild(this.privacyDisclosureSubEl);
-    }
-
-    const isLegacy =
-      typeof isLegacyOverride === 'boolean' ? isLegacyOverride : false;
-    const disableDisclosure = isLegacy || selectedLevel === 'private';
-
-    this.privacyDisclosureSubEl.classList.toggle('is-disabled', disableDisclosure);
-    if (this.privacyShowUsernameCheckEl) {
-      this.privacyShowUsernameCheckEl.disabled = disableDisclosure;
-    }
-    if (this.privacyShowPhotoCheckEl) {
-      this.privacyShowPhotoCheckEl.disabled = disableDisclosure;
-    }
-    if (this.privacyNoteInputEl) {
-      this.privacyNoteInputEl.disabled = disableDisclosure;
-    }
-    if (this.privacyPrivateBlockedHintEl) {
-      this.privacyPrivateBlockedHintEl.style.display =
-        !isLegacy && selectedLevel === 'private' ? 'block' : 'none';
-    }
+    this.connectRefs.directLinkUrlEl.textContent = this.directProfileUrl;
+    this.connectRefs.directLinkBoxEl.style.display = 'flex';
   }
 
   public updateAccountPrivacyState(privacy: UserPrivacySettings): void {
     this.currentPrivacyState = privacy;
-    if (!this.privacyCardEl) return;
+    if (!this.connectRefs?.privacyCardEl) return;
     const isLegacy = false;
 
     (['public', 'username', 'private'] as AccountVisibilityLevel[]).forEach((lvl) => {
-      const radio = this.privacyVisibilityRadios[lvl];
+      const radio = this.connectRefs.privacyVisibilityRadios[lvl];
       if (radio) {
         radio.checked = privacy.visibility === lvl;
         radio.disabled = isLegacy;
       }
     });
-    if (this.privacyShowUsernameCheckEl) {
-      this.privacyShowUsernameCheckEl.checked = privacy.showUsername;
+    if (this.connectRefs.privacyShowUsernameCheckEl) {
+      this.connectRefs.privacyShowUsernameCheckEl.checked = privacy.showUsername;
     }
-    if (this.privacyShowPhotoCheckEl) {
-      this.privacyShowPhotoCheckEl.checked = privacy.showPhoto;
+    if (this.connectRefs.privacyShowPhotoCheckEl) {
+      this.connectRefs.privacyShowPhotoCheckEl.checked = privacy.showPhoto;
     }
-    if (this.privacyNoteInputEl) {
-      this.privacyNoteInputEl.value = privacy.publicNote || '';
+    if (this.connectRefs.privacyNoteInputEl) {
+      this.connectRefs.privacyNoteInputEl.value = privacy.publicNote || '';
     }
-    this.syncPrivacyDisclosurePlacement(isLegacy);
-    if (this.privacySaveBtnEl) {
-      this.privacySaveBtnEl.disabled = isLegacy;
-      this.privacySaveBtnEl.style.display = isLegacy ? 'none' : '';
-      this.privacySaveBtnEl.classList.remove('is-dirty');
+    syncPrivacyDisclosurePlacementDom({
+      disclosureSubEl: this.connectRefs.privacyDisclosureSubEl,
+      levelWrappers: this.connectRefs.privacyLevelWrappers,
+      visibilityRadios: this.connectRefs.privacyVisibilityRadios,
+      showUsernameCheckEl: this.connectRefs.privacyShowUsernameCheckEl,
+      showPhotoCheckEl: this.connectRefs.privacyShowPhotoCheckEl,
+      noteInputEl: this.connectRefs.privacyNoteInputEl,
+      privateBlockedHintEl: this.connectRefs.privacyPrivateBlockedHintEl,
+      isLegacyOverride: isLegacy,
+    });
+    if (this.connectRefs.privacySaveBtnEl) {
+      this.connectRefs.privacySaveBtnEl.disabled = isLegacy;
+      this.connectRefs.privacySaveBtnEl.style.display = isLegacy ? 'none' : '';
+      this.connectRefs.privacySaveBtnEl.classList.remove('is-dirty');
     }
-    if (this.privacyLegacyHintEl) {
-      this.privacyLegacyHintEl.style.display = isLegacy ? 'block' : 'none';
+    if (this.connectRefs.privacyLegacyHintEl) {
+      this.connectRefs.privacyLegacyHintEl.style.display = isLegacy ? 'block' : 'none';
     }
   }
 
   public filterBlockedFromPublicDirectory(blockedUids: ReadonlySet<string>): void {
     if (!blockedUids || blockedUids.size === 0) return;
     this.datingPanel?.filterBlockedCandidates(blockedUids);
-    if (
-      this.activeProfileTarget &&
-      blockedUids.has(this.activeProfileTarget.uid)
-    ) {
+    if (this.activeProfileTarget && blockedUids.has(this.activeProfileTarget.uid)) {
       this.closePublicProfileModal();
     }
   }
@@ -6304,12 +2766,6 @@ export class ChatUI {
     return { status: 'idle' };
   }
 
-  private formatProfileIntentLabel(intent: DatingIntent): string {
-    if (intent === 'serious') return t('dating.intentSerious');
-    if (intent === 'chat') return t('dating.intentChat');
-    return t('dating.intentMeetPeople');
-  }
-
   private findActiveMatchForPeer(peerUid: string): DatingMatch | null {
     const myUid = this.currentSession?.userId || '';
     if (!peerUid || !myUid) return null;
@@ -6322,472 +2778,34 @@ export class ChatUI {
     );
   }
 
-  private buildPublicProfileModal(): void {
-    this.publicProfileModalEl = document.createElement('div');
-    this.publicProfileModalEl.id = 'ttm-public-profile-modal';
-    this.publicProfileModalEl.className = 'ttm-modal-backdrop ttm-profile-drawer-backdrop';
-    this.publicProfileModalEl.style.display = 'none';
-    this.publicProfileModalEl.addEventListener('click', (e) => {
-      if (e.target === this.publicProfileModalEl) {
-        this.closePublicProfileModal();
-      }
-    });
-
-    this.publicProfileBoxEl = document.createElement('div');
-    this.publicProfileBoxEl.className =
-      'ttm-modal-box ttm-public-profile-box ttm-profile-drawer';
-    this.publicProfileBoxEl.setAttribute('role', 'dialog');
-    this.publicProfileBoxEl.setAttribute('aria-modal', 'true');
-    this.publicProfileBoxEl.addEventListener('click', (e) => {
-      if (
-        this.isPublicProfileMoreOpen &&
-        this.publicProfileMoreWrapEl &&
-        !this.publicProfileMoreWrapEl.contains(e.target as Node)
-      ) {
-        this.isPublicProfileMoreOpen = false;
-        this.resetPublicProfileBlockConfirmState();
-        this.syncPublicProfileMoreMenuUI();
-      }
-    });
-
-    const drawerTopActions = document.createElement('div');
-    drawerTopActions.className = 'ttm-drawer-top-actions';
-
-    this.publicProfileMoreWrapEl = document.createElement('div');
-    this.publicProfileMoreWrapEl.className = 'ttm-drawer-more-wrap';
-
-    this.publicProfileMoreBtnEl = document.createElement('button');
-    this.publicProfileMoreBtnEl.type = 'button';
-    this.publicProfileMoreBtnEl.className = 'ttm-drawer-more-btn';
-    this.publicProfileMoreBtnEl.setAttribute('aria-label', t('dating.moreActionsAria'));
-    this.publicProfileMoreBtnEl.setAttribute('aria-expanded', 'false');
-    this.publicProfileMoreBtnEl.innerHTML =
-      '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
-    this.publicProfileMoreBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.isPublicProfileMoreOpen = !this.isPublicProfileMoreOpen;
-      if (!this.isPublicProfileMoreOpen) {
-        this.resetPublicProfileBlockConfirmState();
-      }
-      this.syncPublicProfileMoreMenuUI();
-    });
-
-    this.publicProfileMoreMenuEl = document.createElement('div');
-    this.publicProfileMoreMenuEl.className = 'ttm-more-menu ttm-drawer-more-menu';
-    this.publicProfileMoreMenuEl.style.display = 'none';
-
-    this.publicProfileTopCloseBtnEl = document.createElement('button');
-    this.publicProfileTopCloseBtnEl.type = 'button';
-    this.publicProfileTopCloseBtnEl.className = 'ttm-drawer-close-btn';
-    this.publicProfileTopCloseBtnEl.setAttribute('aria-label', t('common.close'));
-    this.publicProfileTopCloseBtnEl.innerHTML =
-      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    this.publicProfileTopCloseBtnEl.addEventListener('click', () => {
-      this.closePublicProfileModal();
-    });
-
-    this.publicProfileHeroWrapEl = document.createElement('div');
-    this.publicProfileHeroWrapEl.className = 'ttm-profile-sheet-hero';
-    this.publicProfileHeroWrapEl.style.display = 'none';
-
-    this.publicProfilePhotoEl = document.createElement('img');
-    this.publicProfilePhotoEl.className = 'ttm-profile-sheet-photo';
-    this.publicProfilePhotoEl.loading = 'eager';
-    this.publicProfilePhotoEl.decoding = 'async';
-    this.publicProfilePhotoEl.referrerPolicy = 'no-referrer';
-    this.publicProfilePhotoEl.addEventListener('error', () => {
-      this.publicProfileHeroWrapEl.style.display = 'none';
-      this.publicProfileBoxEl.classList.add('is-no-photo');
-      this.publicProfileAvatarSlotEl.style.display = 'flex';
-      if (this.publicProfileAvatarSlotEl.childElementCount === 0 && this.activeProfileTarget) {
-        const avatar = createMonogramAvatar(
-          this.activeProfileTarget.displayName,
-          this.activeProfileTarget.uid,
-          'lg'
-        );
-        avatar.classList.add('is-neutral-monogram');
-        this.publicProfileAvatarSlotEl.appendChild(avatar);
-      }
-    });
-
-    this.publicProfilePhotoExpandBtnEl = document.createElement('button');
-    this.publicProfilePhotoExpandBtnEl.type = 'button';
-    this.publicProfilePhotoExpandBtnEl.className = 'ttm-profile-sheet-expand-btn';
-    this.publicProfilePhotoExpandBtnEl.textContent = t('explore.openPhotoHint');
-    this.publicProfilePhotoExpandBtnEl.addEventListener('click', () => {
-      this.isProfilePhotoExpanded = !this.isProfilePhotoExpanded;
-      this.publicProfileHeroWrapEl.classList.toggle('is-expanded', this.isProfilePhotoExpanded);
-      this.publicProfilePhotoExpandBtnEl.textContent = this.isProfilePhotoExpanded
-        ? t('explore.closePhotoHint')
-        : t('explore.openPhotoHint');
-    });
-
-    this.publicProfileHeroWrapEl.appendChild(this.publicProfilePhotoEl);
-    this.publicProfileHeroWrapEl.appendChild(this.publicProfilePhotoExpandBtnEl);
-
-    this.publicProfileAvatarSlotEl = document.createElement('div');
-    this.publicProfileAvatarSlotEl.className = 'ttm-public-profile-avatar-slot';
-
-    this.publicProfileNameEl = document.createElement('div');
-    this.publicProfileNameEl.className = 'ttm-sheet-title ttm-profile-sheet-name';
-
-    this.publicProfileStatusEl = document.createElement('div');
-    this.publicProfileStatusEl.className = 'ttm-profile-status-pill';
-    this.publicProfileStatusEl.style.display = 'none';
-
-    this.publicProfileUsernameEl = document.createElement('div');
-    this.publicProfileUsernameEl.className = 'ttm-explore-username ttm-public-profile-username';
-
-    this.publicProfileMetaEl = document.createElement('div');
-    this.publicProfileMetaEl.className = 'ttm-profile-sheet-meta';
-    this.publicProfileMetaEl.style.display = 'none';
-
-    this.publicProfileLoadingEl = document.createElement('div');
-    this.publicProfileLoadingEl.className = 'ttm-field-hint ttm-profile-sheet-loading';
-    this.publicProfileLoadingEl.textContent = t('explore.loadingDetails');
-    this.publicProfileLoadingEl.style.display = 'none';
-
-    this.publicProfileBioWrapEl = document.createElement('div');
-    this.publicProfileBioWrapEl.className = 'ttm-public-profile-note-wrap';
-    this.publicProfileBioLabelEl = document.createElement('div');
-    this.publicProfileBioLabelEl.className = 'ttm-public-profile-note-label';
-    this.publicProfileBioEl = document.createElement('div');
-    this.publicProfileBioEl.className = 'ttm-public-profile-note-text';
-    this.publicProfileBioWrapEl.appendChild(this.publicProfileBioLabelEl);
-    this.publicProfileBioWrapEl.appendChild(this.publicProfileBioEl);
-    this.publicProfileBioWrapEl.style.display = 'none';
-
-    this.publicProfileNoteWrapEl = document.createElement('div');
-    this.publicProfileNoteWrapEl.className = 'ttm-public-profile-note-wrap';
-    this.publicProfileNoteLabelEl = document.createElement('div');
-    this.publicProfileNoteLabelEl.className = 'ttm-public-profile-note-label';
-    this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
-    this.publicProfileNoteEl = document.createElement('div');
-    this.publicProfileNoteEl.className = 'ttm-public-profile-note-text';
-    this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteLabelEl);
-    this.publicProfileNoteWrapEl.appendChild(this.publicProfileNoteEl);
-
-    this.publicProfileIcebreakersWrapEl = document.createElement('div');
-    this.publicProfileIcebreakersWrapEl.className = 'ttm-profile-icebreakers-wrap';
-    this.publicProfileIcebreakersWrapEl.style.display = 'none';
-    this.publicProfileIcebreakersTitleEl = document.createElement('div');
-    this.publicProfileIcebreakersTitleEl.className = 'ttm-public-profile-note-label';
-    this.publicProfileIcebreakersListEl = document.createElement('div');
-    this.publicProfileIcebreakersListEl.className = 'ttm-profile-icebreakers-list';
-    this.publicProfileIcebreakersWrapEl.appendChild(this.publicProfileIcebreakersTitleEl);
-    this.publicProfileIcebreakersWrapEl.appendChild(this.publicProfileIcebreakersListEl);
-
-    this.publicProfileHintEl = document.createElement('div');
-    this.publicProfileHintEl.className = 'ttm-field-hint ttm-public-profile-hint';
-    this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
-
-    const actions = document.createElement('div');
-    actions.className = 'ttm-sheet-actions ttm-profile-drawer-footer';
-
-    const primaryRow = document.createElement('div');
-    primaryRow.className = 'ttm-profile-sheet-primary-row';
-
-    this.publicProfilePrimaryBtnEl = document.createElement('button');
-    this.publicProfilePrimaryBtnEl.type = 'button';
-    this.publicProfilePrimaryBtnEl.className = 'ttm-btn ttm-btn-primary';
-
-    this.publicProfileSecondaryBtnEl = document.createElement('button');
-    this.publicProfileSecondaryBtnEl.type = 'button';
-    this.publicProfileSecondaryBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.publicProfileSecondaryBtnEl.style.display = 'none';
-
-    this.publicProfileInviteBtnEl = document.createElement('button');
-    this.publicProfileInviteBtnEl.type = 'button';
-    this.publicProfileInviteBtnEl.className = 'ttm-btn ttm-btn-secondary';
-    this.publicProfileInviteBtnEl.style.display = 'none';
-
-    primaryRow.appendChild(this.publicProfilePrimaryBtnEl);
-    primaryRow.appendChild(this.publicProfileSecondaryBtnEl);
-    primaryRow.appendChild(this.publicProfileInviteBtnEl);
-
-    this.publicProfileReportBtnEl = document.createElement('button');
-    this.publicProfileReportBtnEl.type = 'button';
-    this.publicProfileReportBtnEl.className = 'ttm-more-menu-item';
-    this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
-    this.publicProfileReportBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const target = this.activeProfileTarget;
-      if (!target) return;
-      this.closePublicProfileModal();
-      this.openReportModal({
-        targetUid: target.uid,
-        targetTalk2tmId: target.talk2tmId,
-        targetDisplayName: target.displayName,
-        sourceType: target.source === 'dating' ? 'dating_profile' : target.source === 'match' ? 'dating_match' : 'connection',
-        channelId: target.conversationId,
-        itemRefId: target.matchId || target.uid,
-        evidenceSnapshot: `${target.displayName}${target.username ? ` (@${target.username})` : ''}${target.bio ? `: ${target.bio}` : target.publicNote ? `: ${target.publicNote}` : ''}`,
-      });
-    });
-
-    this.publicProfileBlockBtnEl = document.createElement('button');
-    this.publicProfileBlockBtnEl.type = 'button';
-    this.publicProfileBlockBtnEl.className = 'ttm-more-menu-item is-danger';
-    this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
-    this.publicProfileBlockBtnEl.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const target = this.activeProfileTarget;
-      if (!target || !this.events.onBlockUser) return;
-      if (!this.isPublicProfileBlockConfirmPending) {
-        this.isPublicProfileBlockConfirmPending = true;
-        this.publicProfileBlockBtnEl.classList.add('is-confirming');
-        this.publicProfileBlockBtnEl.textContent = t('dating.blockConfirmBtn');
-        if (this.publicProfileBlockConfirmTimerId) {
-          clearTimeout(this.publicProfileBlockConfirmTimerId);
-        }
-        this.publicProfileBlockConfirmTimerId = setTimeout(() => {
-          this.resetPublicProfileBlockConfirmState();
-        }, 4000);
-        return;
-      }
-      this.resetPublicProfileBlockConfirmState();
-      this.publicProfileBlockBtnEl.disabled = true;
-      try {
-        await this.events.onBlockUser(target.uid, target.displayName);
-        this.closePublicProfileModal();
-        this.openBlockedDoneModal(target.displayName);
-      } catch (err) {
-        this.showTemporaryNotice(this.extractReadableError(err));
-      } finally {
-        this.publicProfileBlockBtnEl.disabled = false;
-      }
-    });
-
-    this.publicProfileMoreMenuEl.appendChild(this.publicProfileReportBtnEl);
-    this.publicProfileMoreMenuEl.appendChild(this.publicProfileBlockBtnEl);
-    this.publicProfileMoreWrapEl.appendChild(this.publicProfileMoreBtnEl);
-    this.publicProfileMoreWrapEl.appendChild(this.publicProfileMoreMenuEl);
-    drawerTopActions.appendChild(this.publicProfileMoreWrapEl);
-    drawerTopActions.appendChild(this.publicProfileTopCloseBtnEl);
-
-    this.publicProfileCloseBtnEl = document.createElement('button');
-    this.publicProfileCloseBtnEl.type = 'button';
-    this.publicProfileCloseBtnEl.className = 'ttm-btn ttm-btn-secondary ttm-profile-footer-dismiss';
-    this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
-    this.publicProfileCloseBtnEl.addEventListener('click', () => {
-      this.closePublicProfileModal();
-    });
-
-    actions.appendChild(primaryRow);
-    actions.appendChild(this.publicProfileCloseBtnEl);
-
-    this.profileContextSectionEl = document.createElement('div');
-    this.profileContextSectionEl.className = 'ttm-profile-context-section';
-    this.profileContextSectionEl.style.display = 'none';
-    this.profileContextTitleEl = document.createElement('div');
-    this.profileContextTitleEl.className = 'ttm-public-profile-note-label';
-    this.profileContextTitleEl.textContent = t('media.preMatchTitle');
-    this.profileContextRequestRowEl = document.createElement('div');
-    this.profileContextRequestRowEl.className = 'ttm-profile-context-request-row';
-    this.profileContextVaultListEl = document.createElement('div');
-    this.profileContextVaultListEl.className = 'ttm-profile-context-vault-list';
-    this.profileContextSectionEl.appendChild(this.profileContextTitleEl);
-    this.profileContextSectionEl.appendChild(this.profileContextRequestRowEl);
-    this.profileContextSectionEl.appendChild(this.profileContextVaultListEl);
-
-    this.profileActivityBoxEl = document.createElement('div');
-    this.profileActivityBoxEl.className = 'ttm-profile-activity-box';
-    this.profileActivityBoxEl.style.display = 'none';
-
-    // Contentor preparado para futuras interações em grupo
-    this.profileGroupSlotEl = document.createElement('div');
-    this.profileGroupSlotEl.className = 'ttm-profile-group-slot';
-    this.profileGroupSlotEl.setAttribute('data-slot', 'group-actions');
-    this.profileGroupSlotEl.style.display = 'none';
-
-    this.publicProfileScrollEl = document.createElement('div');
-    this.publicProfileScrollEl.className = 'ttm-profile-drawer-scroll';
-
-    const identityHeader = document.createElement('div');
-    identityHeader.className = 'ttm-profile-identity-header';
-
-    const identityText = document.createElement('div');
-    identityText.className = 'ttm-profile-identity-text';
-
-    const identitySubrow = document.createElement('div');
-    identitySubrow.className = 'ttm-profile-identity-subrow';
-    identitySubrow.appendChild(this.publicProfileUsernameEl);
-    identitySubrow.appendChild(this.publicProfileStatusEl);
-
-    identityText.appendChild(this.publicProfileNameEl);
-    identityText.appendChild(identitySubrow);
-    identityText.appendChild(this.publicProfileMetaEl);
-
-    identityHeader.appendChild(this.publicProfileAvatarSlotEl);
-    identityHeader.appendChild(identityText);
-
-    const drawerBody = document.createElement('div');
-    drawerBody.className = 'ttm-profile-drawer-body';
-    drawerBody.appendChild(this.publicProfileLoadingEl);
-    drawerBody.appendChild(this.publicProfileBioWrapEl);
-    drawerBody.appendChild(this.publicProfileNoteWrapEl);
-    drawerBody.appendChild(this.publicProfileIcebreakersWrapEl);
-    drawerBody.appendChild(this.profileActivityBoxEl);
-    drawerBody.appendChild(this.profileContextSectionEl);
-    drawerBody.appendChild(this.profileGroupSlotEl);
-    drawerBody.appendChild(this.publicProfileHintEl);
-
-    this.publicProfileScrollEl.appendChild(this.publicProfileHeroWrapEl);
-    this.publicProfileScrollEl.appendChild(identityHeader);
-    this.publicProfileScrollEl.appendChild(drawerBody);
-
-    this.publicProfileBoxEl.appendChild(drawerTopActions);
-    this.publicProfileBoxEl.appendChild(this.publicProfileScrollEl);
-    this.publicProfileBoxEl.appendChild(actions);
-    this.publicProfileModalEl.appendChild(this.publicProfileBoxEl);
-  }
+  // ====================================================================
+  // FOLHA UNIVERSAL DE PERFIL (LAZY)
+  // ====================================================================
 
   private renderUniversalProfileSheet(): void {
     const target = this.activeProfileTarget;
-    if (!target || !this.publicProfileModalEl) return;
+    const refs = this.publicProfileModalRefs;
+    if (!target || !refs) return;
 
     const myUid = this.currentSession?.userId || '';
     const isSelf = Boolean(myUid && target.uid === myUid);
     const isLegacyTarget = false;
-    const hasExplicitNoPhoto =
-      target.photoUrl === null && Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
-    const resolvedPhoto = hasExplicitNoPhoto
-      ? null
-      : target.photoUrl || this.resolveAccountAvatarPhoto(target.uid) || null;
 
-    if (resolvedPhoto) {
-      this.publicProfileBoxEl.classList.remove('is-no-photo');
-      this.publicProfileHeroWrapEl.style.display = 'block';
-      this.publicProfileHeroWrapEl.classList.toggle('is-expanded', this.isProfilePhotoExpanded);
-      this.publicProfilePhotoEl.src = resolvedPhoto;
-      this.publicProfilePhotoEl.alt = target.displayName;
-      this.publicProfilePhotoExpandBtnEl.textContent = this.isProfilePhotoExpanded
-        ? t('explore.closePhotoHint')
-        : t('explore.openPhotoHint');
-      this.publicProfileAvatarSlotEl.style.display = 'none';
-      this.publicProfileAvatarSlotEl.innerHTML = '';
-    } else {
-      this.publicProfileBoxEl.classList.add('is-no-photo');
-      this.publicProfileHeroWrapEl.style.display = 'none';
-      this.publicProfilePhotoEl.removeAttribute('src');
-      this.publicProfileAvatarSlotEl.style.display = 'flex';
-      this.publicProfileAvatarSlotEl.innerHTML = '';
-      const avatar = createMonogramAvatar(target.displayName, target.uid, 'lg');
-      avatar.classList.add('is-neutral-monogram');
-      this.publicProfileAvatarSlotEl.appendChild(avatar);
-    }
+    renderPublicProfileDrawerHeaderAndBio({
+      refs,
+      target,
+      myUid,
+      isSelf,
+      isLegacyTarget,
+      isPhotoExpanded: this.isProfilePhotoExpanded,
+      isBlockConfirmPending: this.isPublicProfileBlockConfirmPending,
+      activities: this.activities,
+      resolveAccountPhoto: (uid) => this.resolveAccountAvatarPhoto(uid),
+    });
 
-    this.publicProfileNameEl.textContent =
-      typeof target.age === 'number' && target.age >= 18
-        ? `${target.displayName}, ${target.age}`
-        : target.displayName;
-
-    if (target.recentActivityLabel) {
-      this.publicProfileStatusEl.innerHTML = '';
-      const txt = document.createElement('span');
-      txt.textContent = target.recentActivityLabel;
-      this.publicProfileStatusEl.appendChild(txt);
-      this.publicProfileStatusEl.classList.remove('is-online');
-      this.publicProfileStatusEl.classList.toggle('has-username-before', Boolean(target.username));
-      this.publicProfileStatusEl.style.display = 'inline-flex';
-    } else {
-      this.publicProfileStatusEl.innerHTML = '';
-      this.publicProfileStatusEl.classList.remove('has-username-before');
-      this.publicProfileStatusEl.style.display = 'none';
-    }
-
-    if (target.username) {
-      this.publicProfileUsernameEl.textContent = `@${target.username}`;
-      this.publicProfileUsernameEl.style.display = 'block';
-    } else {
-      this.publicProfileUsernameEl.textContent = '';
-      this.publicProfileUsernameEl.style.display = 'none';
-    }
-
-    const metaParts: string[] = [];
-    if (target.countryCode || target.city) {
-      const country = target.countryCode ? getCountryByIso(target.countryCode) : null;
-      const countryLabel = country ? getCountryDisplayName(country) : '';
-      const cityText = (target.city || '').trim();
-      if (country && cityText && cityText.toLowerCase() !== countryLabel.trim().toLowerCase()) {
-        metaParts.push(`${cityText}, ${countryLabel}`);
-      } else if (country) {
-        metaParts.push(`${countryLabel}`);
-      } else if (cityText) {
-        metaParts.push(cityText);
-      }
-    }
-    if (target.intent) {
-      metaParts.push(this.formatProfileIntentLabel(target.intent));
-    }
-
-    this.publicProfileMetaEl.innerHTML = '';
-    const mutualVerifiedCount = isSelf
-      ? countOwnMutualCheckIns(this.activities, myUid)
-      : countMutualCheckInsForPeer(this.activities, myUid, target.uid);
-    const showVerifiedPresence = hasVerifiedPresenceBadge(mutualVerifiedCount);
-
-    if (metaParts.length > 0 || showVerifiedPresence) {
-      metaParts.forEach((part, idx) => {
-        if (idx > 0) {
-          const sep = document.createElement('span');
-          sep.className = 'ttm-meta-sep';
-          sep.setAttribute('aria-hidden', 'true');
-          sep.textContent = '·';
-          this.publicProfileMetaEl.appendChild(sep);
-        }
-        const span = document.createElement('span');
-        span.textContent = part;
-        this.publicProfileMetaEl.appendChild(span);
-      });
-      if (showVerifiedPresence) {
-        const verifiedBadge = document.createElement('span');
-        verifiedBadge.className = 'ttm-verified-presence-badge';
-        verifiedBadge.title = t('activities.verifiedPresenceCount', { count: mutualVerifiedCount });
-        verifiedBadge.innerHTML =
-          '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
-        const txt = document.createElement('span');
-        txt.textContent = t('activities.verifiedPresenceBadge');
-        verifiedBadge.appendChild(txt);
-        this.publicProfileMetaEl.appendChild(verifiedBadge);
-      }
-      this.publicProfileMetaEl.style.display = 'flex';
-    } else {
-      this.publicProfileMetaEl.style.display = 'none';
-    }
-
-    const cleanBio = sanitizeVisibleDatingBio(target.bio);
-    if (cleanBio) {
-      this.publicProfileBioLabelEl.textContent = t('explore.bioLabel');
-      this.publicProfileBioEl.textContent = cleanBio;
-      this.publicProfileBioWrapEl.style.display = 'flex';
-    } else {
-      this.publicProfileBioEl.textContent = '';
-      this.publicProfileBioWrapEl.style.display = 'none';
-    }
-
-    if (target.publicNote && target.publicNote !== cleanBio) {
-      this.publicProfileNoteLabelEl.textContent = t('explore.profileModalNoteLabel');
-      this.publicProfileNoteEl.textContent = target.publicNote;
-      this.publicProfileNoteWrapEl.style.display = 'flex';
-    } else {
-      this.publicProfileNoteEl.textContent = '';
-      this.publicProfileNoteWrapEl.style.display = 'none';
-    }
-
-    this.publicProfileHintEl.textContent = t('explore.profileOnlyAuthorizedHint');
-    this.publicProfileMoreBtnEl.setAttribute('aria-label', t('dating.moreActionsAria'));
-    this.publicProfileReportBtnEl.textContent = t('dating.reportBtn');
-    this.publicProfileBlockBtnEl.textContent = this.isPublicProfileBlockConfirmPending
-      ? t('dating.blockConfirmBtn')
-      : t('dating.blockBtn');
-    this.publicProfileCloseBtnEl.textContent = t('explore.profileCloseBtn');
-    this.publicProfileTopCloseBtnEl.setAttribute('aria-label', t('common.close'));
     this.isPublicProfileMoreOpen = false;
     this.resetPublicProfileBlockConfirmState();
     this.syncPublicProfileMoreMenuUI();
-    this.publicProfileMoreWrapEl.style.display =
-      !isSelf && !isLegacyTarget ? 'inline-flex' : 'none';
 
     this.syncUniversalProfileActions(target, isSelf, isLegacyTarget);
     this.renderProfileActivitySection(target, isSelf, isLegacyTarget);
@@ -6800,21 +2818,21 @@ export class ChatUI {
       this.publicProfileBlockConfirmTimerId = null;
     }
     this.isPublicProfileBlockConfirmPending = false;
-    if (this.publicProfileBlockBtnEl) {
-      this.publicProfileBlockBtnEl.classList.remove('is-confirming');
-      this.publicProfileBlockBtnEl.textContent = t('dating.blockBtn');
+    if (this.publicProfileModalRefs?.blockBtnEl) {
+      this.publicProfileModalRefs.blockBtnEl.classList.remove('is-confirming');
+      this.publicProfileModalRefs.blockBtnEl.textContent = t('dating.blockBtn');
     }
   }
 
   private syncPublicProfileMoreMenuUI(): void {
-    if (this.publicProfileMoreBtnEl) {
-      this.publicProfileMoreBtnEl.setAttribute(
+    if (this.publicProfileModalRefs?.moreBtnEl) {
+      this.publicProfileModalRefs.moreBtnEl.setAttribute(
         'aria-expanded',
         this.isPublicProfileMoreOpen ? 'true' : 'false'
       );
     }
-    if (this.publicProfileMoreMenuEl) {
-      this.publicProfileMoreMenuEl.style.display = this.isPublicProfileMoreOpen ? 'flex' : 'none';
+    if (this.publicProfileModalRefs?.moreMenuEl) {
+      this.publicProfileModalRefs.moreMenuEl.style.display = this.isPublicProfileMoreOpen ? 'flex' : 'none';
     }
   }
 
@@ -6823,9 +2841,11 @@ export class ChatUI {
     isSelf: boolean,
     isLegacyTarget: boolean
   ): void {
-    const primaryBtn = this.publicProfilePrimaryBtnEl;
-    const secondaryBtn = this.publicProfileSecondaryBtnEl;
-    const inviteBtn = this.publicProfileInviteBtnEl;
+    const refs = this.publicProfileModalRefs;
+    if (!refs) return;
+    const primaryBtn = refs.primaryBtnEl;
+    const secondaryBtn = refs.secondaryBtnEl;
+    const inviteBtn = refs.inviteBtnEl;
     primaryBtn.disabled = false;
     secondaryBtn.disabled = false;
     inviteBtn.disabled = false;
@@ -6835,8 +2855,8 @@ export class ChatUI {
     primaryBtn.style.display = 'inline-flex';
     secondaryBtn.style.display = 'none';
     inviteBtn.style.display = 'none';
-    this.publicProfileIcebreakersWrapEl.style.display = 'none';
-    this.publicProfileIcebreakersListEl.innerHTML = '';
+    refs.icebreakersWrapEl.style.display = 'none';
+    refs.icebreakersListEl.innerHTML = '';
 
     if (isSelf) {
       primaryBtn.textContent = t('explore.editMyProfileAction');
@@ -6886,7 +2906,7 @@ export class ChatUI {
           },
         });
         if (icebreakers.length > 0) {
-          this.publicProfileIcebreakersTitleEl.textContent = t('explore.icebreakerTitle');
+          refs.icebreakersTitleEl.textContent = t('explore.icebreakerTitle');
           icebreakers.forEach((prompt) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -6902,9 +2922,9 @@ export class ChatUI {
                 btn.disabled = false;
               }
             });
-            this.publicProfileIcebreakersListEl.appendChild(btn);
+            refs.icebreakersListEl.appendChild(btn);
           });
-          this.publicProfileIcebreakersWrapEl.style.display = 'flex';
+          refs.icebreakersWrapEl.style.display = 'flex';
         }
       }
       return;
@@ -7033,11 +3053,13 @@ export class ChatUI {
   }
 
   public openUniversalProfileSheet(target: ExplorableProfileTarget): void {
-    if (!this.publicProfileModalEl || !target?.uid) return;
+    if (!target?.uid) return;
+    const refs = this.ensurePublicProfileModal();
     const fetchNonce = ++this.activeProfileFetchNonce;
     this.isProfilePhotoExpanded = false;
     const hasExplicitNoPhoto =
-      target.photoUrl === null && Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
+      target.photoUrl === null &&
+      Boolean(target.datingLoaded || target.publicLoaded || target.source === 'people');
     this.activeProfileTarget = {
       ...target,
       photoUrl: hasExplicitNoPhoto
@@ -7046,17 +3068,14 @@ export class ChatUI {
     };
 
     const needsBackgroundFetch = Boolean(
-      this.events.onFetchExplorableProfile &&
-        (!target.datingLoaded || !target.publicLoaded)
+      this.events.onFetchExplorableProfile && (!target.datingLoaded || !target.publicLoaded)
     );
-    this.publicProfileLoadingEl.textContent = t('explore.loadingDetails');
-    this.publicProfileLoadingEl.style.display = needsBackgroundFetch ? 'block' : 'none';
+    refs.loadingEl.textContent = t('explore.loadingDetails');
+    refs.loadingEl.style.display = needsBackgroundFetch ? 'block' : 'none';
 
     this.renderUniversalProfileSheet();
-    if (this.publicProfileScrollEl) {
-      this.publicProfileScrollEl.scrollTop = 0;
-    }
-    this.publicProfileModalEl.style.display = 'flex';
+    refs.scrollEl.scrollTop = 0;
+    refs.modalEl.style.display = 'flex';
 
     if (needsBackgroundFetch && this.events.onFetchExplorableProfile) {
       void this.events
@@ -7066,11 +3085,11 @@ export class ChatUI {
             this.activeProfileFetchNonce !== fetchNonce ||
             !this.activeProfileTarget ||
             this.activeProfileTarget.uid !== target.uid ||
-            this.publicProfileModalEl.style.display !== 'flex'
+            this.publicProfileModalRefs?.modalEl.style.display !== 'flex'
           ) {
             return;
           }
-          this.publicProfileLoadingEl.style.display = 'none';
+          refs.loadingEl.style.display = 'none';
           if (enriched) {
             this.activeProfileTarget = mergeExplorableProfileTarget(
               this.activeProfileTarget,
@@ -7080,8 +3099,8 @@ export class ChatUI {
           }
         })
         .catch(() => {
-          if (this.activeProfileFetchNonce === fetchNonce && this.publicProfileLoadingEl) {
-            this.publicProfileLoadingEl.style.display = 'none';
+          if (this.activeProfileFetchNonce === fetchNonce && this.publicProfileModalRefs?.loadingEl) {
+            this.publicProfileModalRefs.loadingEl.style.display = 'none';
           }
         });
     }
@@ -7095,22 +3114,19 @@ export class ChatUI {
     this.isPublicProfileMoreOpen = false;
     this.resetPublicProfileBlockConfirmState();
     this.syncPublicProfileMoreMenuUI();
-    if (this.publicProfileLoadingEl) {
-      this.publicProfileLoadingEl.style.display = 'none';
-    }
-    if (this.profileContextSectionEl) {
-      this.profileContextSectionEl.style.display = 'none';
-    }
-    if (this.profileActivityBoxEl) {
-      this.profileActivityBoxEl.style.display = 'none';
-    }
-    if (this.publicProfileModalEl) {
-      this.publicProfileModalEl.style.display = 'none';
-    }
+    if (!this.publicProfileModalRefs) return;
+    this.publicProfileModalRefs.loadingEl.style.display = 'none';
+    this.publicProfileModalRefs.contextSectionEl.style.display = 'none';
+    this.publicProfileModalRefs.activityBoxEl.style.display = 'none';
+    this.publicProfileModalRefs.modalEl.style.display = 'none';
   }
 
+  // ====================================================================
+  // CHAT, MENSAGENS, SELEÇÃO & MÍDIA
+  // ====================================================================
+
   public isChatActive(): boolean {
-    return this.chatViewEl ? this.chatViewEl.style.display === 'flex' : false;
+    return this.chatRefs?.chatViewEl ? this.chatRefs.chatViewEl.style.display === 'flex' : false;
   }
 
   public setCalculatorUnreadDot(active: boolean): void {
@@ -7127,8 +3143,8 @@ export class ChatUI {
     this.selectedMessageIds.clear();
     this.renderedVaultMedia.clear();
     this.chatMediaTransferProgress.clear();
-    if (this.msgListEl) {
-      this.msgListEl.innerHTML = '';
+    if (this.chatRefs?.msgListEl) {
+      this.chatRefs.msgListEl.innerHTML = '';
     }
   }
 
@@ -7141,25 +3157,25 @@ export class ChatUI {
     this.setChatBlockedState(false);
     this.currentChatPartnerUid = null;
     this.currentChatPartnerName = '';
-    if (this.chatProposeActivityBtnEl) {
-      this.chatProposeActivityBtnEl.style.display = 'none';
+    if (this.chatRefs.chatProposeActivityBtnEl) {
+      this.chatRefs.chatProposeActivityBtnEl.style.display = 'none';
     }
-    if (this.chatMissionCardEl) {
-      this.chatMissionCardEl.style.display = 'none';
+    if (this.chatRefs.chatMissionCardEl) {
+      this.chatRefs.chatMissionCardEl.style.display = 'none';
     }
-    if (this.mediaAttachBtnEl) {
-      this.mediaAttachBtnEl.style.display =
+    if (this.chatRefs.mediaAttachBtnEl) {
+      this.chatRefs.mediaAttachBtnEl.style.display =
         session.talk2tmId && session.conversationId ? 'inline-flex' : 'none';
     }
     this.lockScreen.hide();
-    this.passViewEl.style.display = 'none';
-    if (this.landingViewEl) this.landingViewEl.style.display = 'none';
-    this.onboardingViewEl.style.display = 'none';
-    this.recoveryViewEl.style.display = 'none';
-    this.connectViewEl.style.display = 'none';
+    this.passRefs.viewEl.style.display = 'none';
+    if (this.landingRefs?.viewEl) this.landingRefs.viewEl.style.display = 'none';
+    this.onboardingRefs.viewEl.style.display = 'none';
+    this.recoveryRefs.viewEl.style.display = 'none';
+    this.connectRefs.connectViewEl.style.display = 'none';
     this.headerEl.style.display = 'flex';
     this.connectionsBtnEl.style.display = session.talk2tmId ? 'inline-flex' : 'none';
-    this.chatViewEl.style.display = 'flex';
+    this.chatRefs.chatViewEl.style.display = 'flex';
     if (session.talk2tmId && session.conversationId) {
       this.activeChatConvId = session.conversationId;
       this.appWrapper.classList.add('is-desktop-split');
@@ -7194,21 +3210,21 @@ export class ChatUI {
     const activeChannelId = session.conversationId || session.roomId || room?.roomId || '';
     const restoredDraft =
       activeChannelId && session.userId ? loadReloadDraft(activeChannelId, session.userId) : null;
-    if (this.msgInputEl) {
-      this.msgInputEl.value = restoredDraft || '';
-      if (this.charCountEl) {
-        this.charCountEl.textContent = `${this.msgInputEl.value.length}/2000`;
+    if (this.chatRefs.msgInputEl) {
+      this.chatRefs.msgInputEl.value = restoredDraft || '';
+      if (this.chatRefs.charCountEl) {
+        this.chatRefs.charCountEl.textContent = `${this.chatRefs.msgInputEl.value.length}/2000`;
       }
     }
     setTimeout(() => {
       if (!this.isChatBlocked) {
-        this.msgInputEl.focus();
+        this.chatRefs.msgInputEl.focus();
       }
     }, 100);
   }
 
   public persistUnsentDraftBeforeReload(): void {
-    if (!this.currentSession || !this.msgInputEl) return;
+    if (!this.currentSession || !this.chatRefs?.msgInputEl) return;
     const channelId =
       this.currentSession.conversationId ||
       this.currentSession.roomId ||
@@ -7219,7 +3235,7 @@ export class ChatUI {
     saveReloadDraft({
       channelId,
       uid,
-      text: this.msgInputEl.value,
+      text: this.chatRefs.msgInputEl.value,
     });
   }
 
@@ -7265,12 +3281,12 @@ export class ChatUI {
   }
 
   public prefillChatMessage(draftText: string): void {
-    if (!this.msgInputEl) return;
+    if (!this.chatRefs?.msgInputEl) return;
     const cleaned = draftText.trim();
     if (!cleaned) return;
-    this.msgInputEl.value = cleaned;
-    if (this.charCountEl) {
-      this.charCountEl.textContent = `${this.msgInputEl.value.length}/2000`;
+    this.chatRefs.msgInputEl.value = cleaned;
+    if (this.chatRefs.charCountEl) {
+      this.chatRefs.charCountEl.textContent = `${this.chatRefs.msgInputEl.value.length}/2000`;
     }
     const activeChannelId = this.currentSession?.conversationId || this.currentSession?.roomId || '';
     if (activeChannelId && this.currentSession?.userId) {
@@ -7281,11 +3297,11 @@ export class ChatUI {
       });
     }
     setTimeout(() => {
-      if (!this.isChatBlocked && this.msgInputEl) {
-        this.msgInputEl.focus();
-        const len = this.msgInputEl.value.length;
+      if (!this.isChatBlocked && this.chatRefs?.msgInputEl) {
+        this.chatRefs.msgInputEl.focus();
+        const len = this.chatRefs.msgInputEl.value.length;
         try {
-          this.msgInputEl.setSelectionRange(len, len);
+          this.chatRefs.msgInputEl.setSelectionRange(len, len);
         } catch {
           // Ignore selection errors on unsupported inputs
         }
@@ -7370,9 +3386,10 @@ export class ChatUI {
         partnerName = room.participantAName || '';
         partnerUid = room.participantA || null;
       } else {
-        partnerName = room.participantAName === session.displayName
-          ? (room.participantBName || '')
-          : (room.participantAName || '');
+        partnerName =
+          room.participantAName === session.displayName
+            ? room.participantBName || ''
+            : room.participantAName || '';
       }
     } else {
       const isTruman = session.displayName === 'Truman';
@@ -7381,21 +3398,21 @@ export class ChatUI {
 
     this.currentChatPartnerUid = partnerUid;
     this.currentChatPartnerName = partnerName;
-    if (this.chatProposeActivityBtnEl) {
-      this.chatProposeActivityBtnEl.style.display =
+    if (this.chatRefs.chatProposeActivityBtnEl) {
+      this.chatRefs.chatProposeActivityBtnEl.style.display =
         session.talk2tmId && session.conversationId && partnerUid && !this.isChatBlocked
           ? 'inline-block'
           : 'none';
     }
-    if (this.mediaAttachBtnEl) {
-      this.mediaAttachBtnEl.style.display =
+    if (this.chatRefs.mediaAttachBtnEl) {
+      this.chatRefs.mediaAttachBtnEl.style.display =
         session.talk2tmId && session.conversationId && partnerUid ? 'inline-flex' : 'none';
     }
     this.renderChatMissionCard();
 
     const isConnected = Boolean(room.participantB && room.participantB !== '');
     const primaryText = isConnected
-      ? (partnerName || t('chat.roomDefaultPartner'))
+      ? partnerName || t('chat.roomDefaultPartner')
       : t('chat.roomWaiting');
     const secondaryText = t('chat.selfTag', { name: session.displayName });
 
@@ -7433,7 +3450,7 @@ export class ChatUI {
   }
 
   public setHasOlderMessages(hasOlder: boolean): void {
-    this.loadOlderBtn.style.display = hasOlder ? 'inline-block' : 'none';
+    this.chatRefs.loadOlderBtn.style.display = hasOlder ? 'inline-block' : 'none';
   }
 
   public getPartnerLastReadTime(): string | null {
@@ -7526,75 +3543,20 @@ export class ChatUI {
       return;
     }
 
-    const rowEl = document.createElement('div');
-    rowEl.id = `ttm-msg-${msg.messageId}`;
-    rowEl.className = 'ttm-msg-row';
-    rowEl.setAttribute('data-created-at', msg.createdAt);
-    rowEl.setAttribute('data-date-key', getLocalDateKey(msg.createdAt));
-    if (isSelf) {
-      rowEl.classList.add('ttm-msg-self');
-    }
-    if (msg.sender === 'Truman') {
-      rowEl.classList.add('ttm-msg-truman');
-    } else if (msg.sender === 'Mãezinha') {
-      rowEl.classList.add('ttm-msg-maezinha');
-    }
-
-    if (this.isSelectionMode && this.selectedMessageIds.has(msg.messageId)) {
-      rowEl.classList.add('ttm-msg-selected');
-    }
-
-    const checkSpan = document.createElement('span');
-    checkSpan.className = 'msg-check';
-    checkSpan.textContent = '✓ ';
-
-    const fullDt = formatFullDateTime(msg.createdAt);
-    if (fullDt) rowEl.title = fullDt;
-
-    const senderSpan = document.createElement('span');
-    senderSpan.className = 'msg-sender';
-    senderSpan.textContent = `${msg.sender}: `;
-
-    const textSpan = document.createElement('span');
-    textSpan.className = 'msg-text';
-    textSpan.textContent = msg.text;
-
-    const statusSpan = document.createElement('span');
-    statusSpan.className = 'msg-status';
-    statusSpan.textContent = statusInfo.text;
-    statusSpan.setAttribute('data-status', statusInfo.dataStatus);
-    if (statusInfo.title) statusSpan.setAttribute('title', statusInfo.title);
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'ttm-msg-del';
-    deleteBtn.textContent = '×';
-    deleteBtn.title = t('chat.deleteSingleTitle');
-    deleteBtn.setAttribute('aria-label', t('chat.deleteSingleAria'));
-    deleteBtn.addEventListener('click', (e: MouseEvent) => {
-      e.stopPropagation();
-      e.preventDefault();
-      this.deleteSingleMessage(msg.messageId);
+    const rowEl = buildMessageRowDom({
+      msg,
+      isSelf,
+      statusInfo,
+      isSelected: this.isSelectionMode && this.selectedMessageIds.has(msg.messageId),
+      sessionConversationId: this.currentSession?.conversationId,
+      hasTalk2tmId: Boolean(this.currentSession?.talk2tmId),
+      onDeleteSingle: (id) => this.deleteSingleMessage(id),
+      onOpenReport: (ctx) => this.openReportModal(ctx),
+      attachSelectionHandlers: (el, id) => this.attachMessageSelectionHandlers(el, id),
     });
 
-    const reportBtn = this.createMessageReportButton(msg, isSelf);
-
-    rowEl.appendChild(checkSpan);
-    rowEl.appendChild(senderSpan);
-    rowEl.appendChild(textSpan);
-    if (isSelf) {
-      rowEl.appendChild(statusSpan);
-    }
-    if (reportBtn) {
-      rowEl.appendChild(reportBtn);
-    }
-    rowEl.appendChild(deleteBtn);
-
-    this.attachMessageSelectionHandlers(rowEl, msg.messageId);
-
-    // Inserção cronológica estável (ignora marcadores temporais nas extremidades)
     let insertBeforeNode: ChildNode | null = null;
-    const children = this.msgListEl.children;
+    const children = this.chatRefs.msgListEl.children;
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i] as HTMLElement;
       const childCreatedAt = child.getAttribute('data-created-at');
@@ -7607,11 +3569,11 @@ export class ChatUI {
     }
 
     if (insertBeforeNode) {
-      this.msgListEl.insertBefore(rowEl, insertBeforeNode);
-      this.syncConversationTimeBoundaries();
+      this.chatRefs.msgListEl.insertBefore(rowEl, insertBeforeNode);
+      syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
     } else {
-      this.msgListEl.appendChild(rowEl);
-      this.syncConversationTimeBoundaries();
+      this.chatRefs.msgListEl.appendChild(rowEl);
+      syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
       this.scrollToBottom();
     }
     this.renderedMessageIds.add(msg.messageId);
@@ -7620,7 +3582,7 @@ export class ChatUI {
   public prependMessages(messages: Message[], currentUserId: string, currentUserName?: string): void {
     if (messages.length === 0) return;
 
-    const previousHeight = this.msgListEl.scrollHeight;
+    const previousHeight = this.chatRefs.msgListEl.scrollHeight;
     const fragment = document.createDocumentFragment();
 
     messages.forEach((msg) => {
@@ -7632,157 +3594,27 @@ export class ChatUI {
       this.renderedMessages.set(msg.messageId, { msg, isSelf });
       const statusInfo = this.computeMessageStatus(msg, isSelf);
 
-      const rowEl = document.createElement('div');
-      rowEl.id = `ttm-msg-${msg.messageId}`;
-      rowEl.className = 'ttm-msg-row';
-      rowEl.setAttribute('data-created-at', msg.createdAt);
-      rowEl.setAttribute('data-date-key', getLocalDateKey(msg.createdAt));
-      if (isSelf) {
-        rowEl.classList.add('ttm-msg-self');
-      }
-      if (msg.sender === 'Truman') {
-        rowEl.classList.add('ttm-msg-truman');
-      } else if (msg.sender === 'Mãezinha') {
-        rowEl.classList.add('ttm-msg-maezinha');
-      }
-
-      if (this.isSelectionMode && this.selectedMessageIds.has(msg.messageId)) {
-        rowEl.classList.add('ttm-msg-selected');
-      }
-
-      const checkSpan = document.createElement('span');
-      checkSpan.className = 'msg-check';
-      checkSpan.textContent = '✓ ';
-
-      const fullDt = formatFullDateTime(msg.createdAt);
-      if (fullDt) rowEl.title = fullDt;
-
-      const senderSpan = document.createElement('span');
-      senderSpan.className = 'msg-sender';
-      senderSpan.textContent = `${msg.sender}: `;
-
-      const textSpan = document.createElement('span');
-      textSpan.className = 'msg-text';
-      textSpan.textContent = msg.text;
-
-      const statusSpan = document.createElement('span');
-      statusSpan.className = 'msg-status';
-      statusSpan.textContent = statusInfo.text;
-      statusSpan.setAttribute('data-status', statusInfo.dataStatus);
-      if (statusInfo.title) statusSpan.setAttribute('title', statusInfo.title);
-
-      const deleteBtn = document.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = 'ttm-msg-del';
-      deleteBtn.textContent = '×';
-      deleteBtn.title = t('chat.deleteSingleTitle');
-      deleteBtn.setAttribute('aria-label', t('chat.deleteSingleAria'));
-      deleteBtn.addEventListener('click', (e: MouseEvent) => {
-        e.stopPropagation();
-        e.preventDefault();
-        this.deleteSingleMessage(msg.messageId);
+      const rowEl = buildMessageRowDom({
+        msg,
+        isSelf,
+        statusInfo,
+        isSelected: this.isSelectionMode && this.selectedMessageIds.has(msg.messageId),
+        sessionConversationId: this.currentSession?.conversationId,
+        hasTalk2tmId: Boolean(this.currentSession?.talk2tmId),
+        onDeleteSingle: (id) => this.deleteSingleMessage(id),
+        onOpenReport: (ctx) => this.openReportModal(ctx),
+        attachSelectionHandlers: (el, id) => this.attachMessageSelectionHandlers(el, id),
       });
-
-      const reportBtn = this.createMessageReportButton(msg, isSelf);
-
-      rowEl.appendChild(checkSpan);
-      rowEl.appendChild(senderSpan);
-      rowEl.appendChild(textSpan);
-      if (isSelf) {
-        rowEl.appendChild(statusSpan);
-      }
-      if (reportBtn) {
-        rowEl.appendChild(reportBtn);
-      }
-      rowEl.appendChild(deleteBtn);
-
-      this.attachMessageSelectionHandlers(rowEl, msg.messageId);
 
       fragment.appendChild(rowEl);
       this.renderedMessageIds.add(msg.messageId);
     });
 
-    this.msgListEl.insertBefore(fragment, this.msgListEl.firstChild);
-    this.syncConversationTimeBoundaries();
-    this.msgListEl.scrollTop = this.msgListEl.scrollHeight - previousHeight;
+    this.chatRefs.msgListEl.insertBefore(fragment, this.chatRefs.msgListEl.firstChild);
+    syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
+    this.chatRefs.msgListEl.scrollTop = this.chatRefs.msgListEl.scrollHeight - previousHeight;
   }
 
-  private createMessageReportButton(msg: Message, isSelf: boolean): HTMLButtonElement | null {
-    const channelId = msg.conversationId || this.currentSession?.conversationId;
-    if (isSelf || !channelId || !this.currentSession?.talk2tmId || !msg.senderId) {
-      return null;
-    }
-    const reportBtn = document.createElement('button');
-    reportBtn.type = 'button';
-    reportBtn.className = 'ttm-msg-report';
-    reportBtn.textContent = '⚑';
-    reportBtn.title = t('safety.reportMsgTitle');
-    reportBtn.setAttribute('aria-label', t('safety.reportMsgAria'));
-    reportBtn.addEventListener('click', (e: MouseEvent) => {
-      e.stopPropagation();
-      e.preventDefault();
-      this.openReportModal({
-        targetUid: msg.senderId!,
-        targetTalk2tmId: msg.senderTalk2tmId,
-        targetDisplayName: msg.sender,
-        sourceType: 'chat_message',
-        channelId,
-        itemRefId: msg.messageId,
-        evidenceSnapshot: `${msg.sender}: ${msg.text}`,
-      });
-    });
-    return reportBtn;
-  }
-
-  private formatBoundaryDateTime(isoString: string, referenceNow: Date): string {
-    const dateLabel = formatDateSeparatorLabel(isoString, referenceNow);
-    const timeLabel = formatTime(isoString);
-    if (dateLabel && timeLabel) return `${dateLabel} · ${timeLabel}`;
-    return dateLabel || timeLabel || '';
-  }
-
-  /**
-   * Fixa data e hora exclusivamente no início (antes da 1.ª mensagem) e no fim (após a última mensagem)
-   * da conversa, evitando poluição visual no início de cada frase.
-   */
-  private syncConversationTimeBoundaries(): void {
-    if (!this.msgListEl) return;
-
-    const existingBoundaries = Array.from(
-      this.msgListEl.querySelectorAll('.ttm-conv-boundary-time')
-    ) as HTMLElement[];
-    existingBoundaries.forEach((el) => el.remove());
-
-    const rows = Array.from(this.msgListEl.querySelectorAll('.ttm-msg-row')) as HTMLElement[];
-    if (rows.length === 0) return;
-
-    const referenceNow = new Date();
-    const firstRow = rows[0];
-    const firstCreatedAt = firstRow.getAttribute('data-created-at') || '';
-    const startLabel = this.formatBoundaryDateTime(firstCreatedAt, referenceNow);
-    if (startLabel) {
-      const startEl = document.createElement('div');
-      startEl.className = 'ttm-conv-boundary-time is-start';
-      startEl.textContent = startLabel;
-      this.msgListEl.insertBefore(startEl, firstRow);
-    }
-
-    if (rows.length >= 2) {
-      const lastRow = rows[rows.length - 1];
-      const lastCreatedAt = lastRow.getAttribute('data-created-at') || '';
-      const endLabel = this.formatBoundaryDateTime(lastCreatedAt, referenceNow);
-      if (endLabel) {
-        const endEl = document.createElement('div');
-        endEl.className = 'ttm-conv-boundary-time is-end';
-        endEl.textContent = endLabel;
-        this.msgListEl.appendChild(endEl);
-      }
-    }
-  }
-
-  /**
-   * Vincula detecção de long-press (~500ms) e alternância de seleção
-   */
   private attachMessageSelectionHandlers(rowEl: HTMLElement, messageId: string): void {
     let touchStartTime = 0;
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7796,7 +3628,6 @@ export class ChatUI {
       }
     };
 
-    // Mobile touch
     let wasLongPressTriggered = false;
 
     rowEl.addEventListener(
@@ -7822,7 +3653,7 @@ export class ChatUI {
                 navigator.vibrate(40);
               }
             } catch {
-              // Silencioso se vibração não permitida
+              // Silencioso
             }
           }, 500);
         }
@@ -7838,7 +3669,6 @@ export class ChatUI {
         const dx = Math.abs(touch.clientX - touchStartX);
         const dy = Math.abs(touch.clientY - touchStartY);
         if (dx > 10 || dy > 10) {
-          // Deslocamento de scroll: cancela long-press para não atrapalhar a rolagem
           cancelTimer();
         }
       },
@@ -7848,12 +3678,10 @@ export class ChatUI {
     rowEl.addEventListener('touchend', () => {
       cancelTimer();
       if (wasLongPressTriggered) {
-        // Já entrou no modo seleção com esta mensagem selecionada, não faz toggle no touchend
         wasLongPressTriggered = false;
         return;
       }
       if (this.isSelectionMode) {
-        // No modo de seleção, tocar na mensagem faz toggle
         this.toggleMessageSelection(messageId);
       }
     });
@@ -7863,7 +3691,6 @@ export class ChatUI {
       wasLongPressTriggered = false;
     });
 
-    // Desktop mouse
     let mouseStartX = 0;
     let mouseStartY = 0;
     let wasMouseLongPressTriggered = false;
@@ -7907,7 +3734,6 @@ export class ChatUI {
       }
     });
 
-    // Evita menu contextual nativo durante toque longo
     rowEl.addEventListener('contextmenu', (e: MouseEvent) => {
       if (this.isSelectionMode || Date.now() - touchStartTime < 800) {
         e.preventDefault();
@@ -7920,23 +3746,18 @@ export class ChatUI {
     this.selectedMessageIds.clear();
     this.selectedMessageIds.add(initialMessageId);
 
-    this.msgListEl.classList.add('ttm-selecting-mode');
-
-    // Marca linha inicial
+    this.chatRefs.msgListEl.classList.add('ttm-selecting-mode');
     const row = document.getElementById(`ttm-msg-${initialMessageId}`);
     if (row) {
       row.classList.add('ttm-msg-selected');
     }
 
-    this.sendFormEl.style.display = 'none';
-    this.selectionBarEl.style.display = 'flex';
+    this.chatRefs.sendFormEl.style.display = 'none';
+    this.chatRefs.selectionBarEl.style.display = 'flex';
     this.resetDeleteButtonState();
     this.updateSelectionUI();
   }
 
-  /**
-   * Seleciona todas as mensagens renderizadas na tela para exclusão
-   */
   public selectAllMessages(): void {
     if (this.renderedMessageIds.size === 0) return;
 
@@ -7944,9 +3765,7 @@ export class ChatUI {
     this.selectedMessageIds.clear();
     this.renderedMessageIds.forEach((id) => this.selectedMessageIds.add(id));
 
-    this.msgListEl.classList.add('ttm-selecting-mode');
-
-    // Destaca todas as linhas renderizadas
+    this.chatRefs.msgListEl.classList.add('ttm-selecting-mode');
     this.renderedMessageIds.forEach((id) => {
       const row = document.getElementById(`ttm-msg-${id}`);
       if (row) {
@@ -7954,15 +3773,12 @@ export class ChatUI {
       }
     });
 
-    this.sendFormEl.style.display = 'none';
-    this.selectionBarEl.style.display = 'flex';
+    this.chatRefs.sendFormEl.style.display = 'none';
+    this.chatRefs.selectionBarEl.style.display = 'flex';
     this.resetDeleteButtonState();
     this.updateSelectionUI();
   }
 
-  /**
-   * Alterna entre selecionar todas e desmarcar tudo
-   */
   public toggleSelectAll(): void {
     const total = this.renderedMessageIds.size;
     const isAllSelected = total > 0 && this.selectedMessageIds.size === total;
@@ -7982,14 +3798,9 @@ export class ChatUI {
 
     const row = document.getElementById(`ttm-msg-${messageId}`);
     if (row) {
-      if (this.selectedMessageIds.has(messageId)) {
-        row.classList.add('ttm-msg-selected');
-      } else {
-        row.classList.remove('ttm-msg-selected');
-      }
+      row.classList.toggle('ttm-msg-selected', this.selectedMessageIds.has(messageId));
     }
 
-    // Se o usuário desmarcou tudo, sai automaticamente do modo de seleção
     if (this.selectedMessageIds.size === 0) {
       this.exitSelectionMode();
       return;
@@ -8014,18 +3825,18 @@ export class ChatUI {
       'selection'
     );
 
-    if (this.selectAllBtnEl) {
-      this.selectAllBtnEl.textContent = isAll ? t('chat.deselectAll') : t('chat.selectAll');
+    if (this.chatRefs.selectAllBtnEl) {
+      this.chatRefs.selectAllBtnEl.textContent = isAll ? t('chat.deselectAll') : t('chat.selectAll');
     }
 
-    if (this.selectModeBtn) {
-      this.selectModeBtn.textContent = this.isSelectionMode
+    if (this.chatRefs.selectModeBtn) {
+      this.chatRefs.selectModeBtn.textContent = this.isSelectionMode
         ? t('chat.exitSelection')
         : t('chat.selectAll');
     }
 
     if (!this.isConfirmPending) {
-      this.deleteBtnEl.textContent =
+      this.chatRefs.deleteBtnEl.textContent =
         count > 1 ? t('chat.deleteCount', { count }) : t('chat.delete');
     }
   }
@@ -8036,9 +3847,9 @@ export class ChatUI {
       this.confirmTimerId = null;
     }
     this.isConfirmPending = false;
-    this.deleteBtnEl.classList.remove('ttm-btn-confirm-state');
+    this.chatRefs.deleteBtnEl.classList.remove('ttm-btn-confirm-state');
     const count = this.selectedMessageIds.size;
-    this.deleteBtnEl.textContent =
+    this.chatRefs.deleteBtnEl.textContent =
       count > 1 ? t('chat.deleteCount', { count }) : t('chat.delete');
   }
 
@@ -8050,13 +3861,11 @@ export class ChatUI {
     }
 
     if (!this.isConfirmPending) {
-      // Primeiro clique: solicita confirmação discreta sem modal nem botões extras
       this.isConfirmPending = true;
-      this.deleteBtnEl.classList.add('ttm-btn-confirm-state');
-      this.deleteBtnEl.textContent =
+      this.chatRefs.deleteBtnEl.classList.add('ttm-btn-confirm-state');
+      this.chatRefs.deleteBtnEl.textContent =
         count > 1 ? t('chat.confirmCount', { count }) : t('chat.confirm');
 
-      // Auto-reverte para 'Apagar' após 3.5 segundos de inatividade
       if (this.confirmTimerId) clearTimeout(this.confirmTimerId);
       this.confirmTimerId = setTimeout(() => {
         if (this.isSelectionMode && this.isConfirmPending) {
@@ -8064,7 +3873,6 @@ export class ChatUI {
         }
       }, 3500);
     } else {
-      // Segundo clique: executa exclusão local imediata
       this.confirmDeleteSelected();
     }
   }
@@ -8089,17 +3897,15 @@ export class ChatUI {
     this.selectedMessageIds.clear();
     this.resetDeleteButtonState();
 
-    this.msgListEl.classList.remove('ttm-selecting-mode');
-
-    // Remove classes visuais
-    const selectedRows = this.msgListEl.querySelectorAll('.ttm-msg-selected');
+    this.chatRefs.msgListEl.classList.remove('ttm-selecting-mode');
+    const selectedRows = this.chatRefs.msgListEl.querySelectorAll('.ttm-msg-selected');
     selectedRows.forEach((el) => el.classList.remove('ttm-msg-selected'));
 
-    this.selectionBarEl.style.display = 'none';
-    this.sendFormEl.style.display = 'block';
+    this.chatRefs.selectionBarEl.style.display = 'none';
+    this.chatRefs.sendFormEl.style.display = 'block';
 
-    if (this.selectModeBtn) {
-      this.selectModeBtn.textContent = t('chat.selectAll');
+    if (this.chatRefs.selectModeBtn) {
+      this.chatRefs.selectModeBtn.textContent = t('chat.selectAll');
     }
 
     if (this.currentSession) {
@@ -8117,15 +3923,10 @@ export class ChatUI {
     }
   }
 
-  /**
-   * Atualiza toda a interface visível após alteração de idioma no dispositivo
-   * sem descartar sessão, mensagens renderizadas ou entradas em curso.
-   */
   public refreshLocale(): void {
     this.pwaPromptBar?.refreshLocale();
     this.lockScreen?.refreshLocale();
 
-    // Cabeçalho
     if (this.headerBackBtnEl) {
       this.headerBackBtnEl.title = t('common.back');
       this.headerBackBtnEl.setAttribute('aria-label', t('common.back'));
@@ -8140,213 +3941,200 @@ export class ChatUI {
     }
     this.updateConnectionState(this.lastConnectionState);
 
-    // Tela manual de PIN
     const hasSavedVault = getAllLocalIdentities().length > 0;
-    this.passSubtitleEl.textContent = hasSavedVault
+    this.passRefs.subtitleEl.textContent = hasSavedVault
       ? t('pass.subtitleWithVault')
       : t('pass.subtitleNoVault');
-    this.singlePassInput.placeholder = t('pass.pinPlaceholder');
-    this.passPinToggleBtnEl.textContent =
-      this.singlePassInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.passPinToggleBtnEl.setAttribute('aria-label', t('pass.pinVisToggleAria'));
-    this.passEnterBtnEl.textContent = t('pass.signInBtn');
-    this.passCreateBtnEl.textContent = t('pass.createBtn');
-    this.passRecoverBtnEl.textContent = t('pass.recoverBtn');
-    this.passLoginBtnEl.textContent = t('login.useLoginLink');
-    this.backToLockBtnEl.textContent = t('pass.backToLock');
+    this.passRefs.singlePassInput.placeholder = t('pass.pinPlaceholder');
+    this.passRefs.pinToggleBtnEl.textContent =
+      this.passRefs.singlePassInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.passRefs.pinToggleBtnEl.setAttribute('aria-label', t('pass.pinVisToggleAria'));
+    this.passRefs.enterBtnEl.textContent = t('pass.signInBtn');
+    this.passRefs.createBtnEl.textContent = t('pass.createBtn');
+    this.passRefs.recoverBtnEl.textContent = t('pass.recoverBtn');
+    this.passRefs.loginBtnEl.textContent = t('login.useLoginLink');
+    this.passRefs.backToLockBtnEl.textContent = t('pass.backToLock');
 
-    // Cadastro e Ativação
-    this.onboardingTitleEl.textContent = t('onboarding.title');
-    this.onboardingSubtitleEl.textContent = t('onboarding.subtitle');
-    this.onboardingNameInput.placeholder = t('onboarding.namePlaceholder');
-    this.onboardingPhoneField.input.placeholder = t('onboarding.phonePlaceholder');
-    this.onboardingPhoneField.refreshLocale();
-    this.onboardingEmailInput.placeholder = t('onboarding.emailPlaceholder');
-    if (!this.onboardingEmailInput.value.trim()) {
-      this.onboardingEmailHintEl.textContent = '';
-      this.onboardingEmailHintEl.style.display = 'none';
+    this.onboardingRefs.titleEl.textContent = t('onboarding.title');
+    this.onboardingRefs.subtitleEl.textContent = t('onboarding.subtitle');
+    this.onboardingRefs.nameInput.placeholder = t('onboarding.namePlaceholder');
+    this.onboardingRefs.phoneField.input.placeholder = t('onboarding.phonePlaceholder');
+    this.onboardingRefs.phoneField.refreshLocale();
+    this.onboardingRefs.emailInput.placeholder = t('onboarding.emailPlaceholder');
+    if (!this.onboardingRefs.emailInput.value.trim()) {
+      this.onboardingRefs.emailHintEl.textContent = '';
+      this.onboardingRefs.emailHintEl.style.display = 'none';
     }
-    this.onboardingPinInput.placeholder = t('onboarding.pinPlaceholder');
-    this.onboardingPinToggleBtn1El.textContent =
-      this.onboardingPinInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.onboardingPinToggleBtn1El.setAttribute('aria-label', t('pass.pinVisToggleAria'));
-    this.onboardingSubmitBtn.textContent = t('onboarding.createEnterBtn');
-    this.onboardingBackBtnEl.textContent = t('common.back');
-    this.pendingActivationTitleEl.textContent = t('activation.title');
+    this.onboardingRefs.pinInput.placeholder = t('onboarding.pinPlaceholder');
+    this.onboardingRefs.pinToggleBtn1El.textContent =
+      this.onboardingRefs.pinInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.onboardingRefs.pinToggleBtn1El.setAttribute('aria-label', t('pass.pinVisToggleAria'));
+    this.onboardingRefs.submitBtn.textContent = t('onboarding.createEnterBtn');
+    this.onboardingRefs.backBtnEl.textContent = t('common.back');
+    this.onboardingRefs.pendingTitleEl.textContent = t('activation.title');
     if (this.pendingActivationEmail) {
-      this.pendingActivationDescEl.textContent = t('activation.desc', {
+      this.onboardingRefs.pendingDescEl.textContent = t('activation.desc', {
         email: this.pendingActivationEmail,
       });
     }
-    this.pendingActivationCheckBtn.textContent = t('activation.checkBtn');
-    this.pendingActivationResendBtn.textContent = t('activation.resendBtn');
-    this.pendingActivationBackBtn.textContent = t('common.back');
+    this.onboardingRefs.pendingCheckBtn.textContent = t('activation.checkBtn');
+    this.onboardingRefs.pendingResendBtn.textContent = t('activation.resendBtn');
+    this.onboardingRefs.pendingBackBtn.textContent = t('common.back');
 
-    if (this.emailGateTitleEl) {
-      this.emailGateTitleEl.textContent = t('activation.gateTitle');
+    if (this.emailGateModalRefs) {
+      this.emailGateModalRefs.titleEl.textContent = t('activation.gateTitle');
       if (this.emailGateEmail) {
-        this.emailGateDescEl.textContent = t('activation.gateDesc', {
+        this.emailGateModalRefs.descEl.textContent = t('activation.gateDesc', {
           email: this.emailGateEmail,
         });
       }
-      this.emailGateCheckBtnEl.textContent = t('activation.checkBtn');
-      this.emailGateResendBtnEl.textContent = t('activation.resendBtn');
-      this.emailGateSwitchBtnEl.textContent = t('activation.switchAccountBtn');
+      this.emailGateModalRefs.checkBtnEl.textContent = t('activation.checkBtn');
+      this.emailGateModalRefs.resendBtnEl.textContent = t('activation.resendBtn');
+      this.emailGateModalRefs.switchBtnEl.textContent = t('activation.switchAccountBtn');
     }
 
-    // Recuperação
-    this.recoveryTitleEl.textContent = t('recovery.title');
-    this.recoverySubtitleEl.textContent = t('recovery.subtitle');
-    this.recoveryEmailInput.placeholder = t('recovery.emailPlaceholder');
-    this.recoveryEmailHintEl.textContent = t('recovery.emailHint');
-    this.recoverySubmitBtn.textContent = t('recovery.resetSendBtn');
-    this.recoveryBackBtnEl.textContent = t('common.back');
-    this.recoveryOobTitleEl.textContent = t('recovery.oobTitle');
-    this.recoveryOobEmailLabelEl.textContent = this.activeOobEmail
+    this.recoveryRefs.titleEl.textContent = t('recovery.title');
+    this.recoveryRefs.subtitleEl.textContent = t('recovery.subtitle');
+    this.recoveryRefs.emailInput.placeholder = t('recovery.emailPlaceholder');
+    this.recoveryRefs.emailHintEl.textContent = t('recovery.emailHint');
+    this.recoveryRefs.submitBtn.textContent = t('recovery.resetSendBtn');
+    this.recoveryRefs.backBtnEl.textContent = t('common.back');
+    this.recoveryRefs.oobTitleEl.textContent = t('recovery.oobTitle');
+    this.recoveryRefs.oobEmailLabelEl.textContent = this.activeOobEmail
       ? t('recovery.oobAccountDesc', { email: this.activeOobEmail })
       : t('recovery.oobDefaultDesc');
-    this.recoveryOobPinInput.placeholder = t('recovery.pinPlaceholder');
-    this.recoveryOobPinConfirmInput.placeholder = t('recovery.pinConfirmPlaceholder');
-    this.recoveryOobPinToggleBtn1El.textContent =
-      this.recoveryOobPinInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.recoveryOobPinToggleBtn2El.textContent =
-      this.recoveryOobPinConfirmInput.type === 'text' ? t('common.hide') : t('common.show');
-    this.recoveryOobSubmitBtn.textContent = t('recovery.oobSaveBtn');
-    this.recoveryOobCancelBtnEl.textContent = t('common.cancel');
+    this.recoveryRefs.oobPinInput.placeholder = t('recovery.pinPlaceholder');
+    this.recoveryRefs.oobPinConfirmInput.placeholder = t('recovery.pinConfirmPlaceholder');
+    this.recoveryRefs.oobPinToggleBtn1El.textContent =
+      this.recoveryRefs.oobPinInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.recoveryRefs.oobPinToggleBtn2El.textContent =
+      this.recoveryRefs.oobPinConfirmInput.type === 'text' ? t('common.hide') : t('common.show');
+    this.recoveryRefs.oobSubmitBtn.textContent = t('recovery.oobSaveBtn');
+    this.recoveryRefs.oobCancelBtnEl.textContent = t('common.cancel');
 
-    // Hub Bilateral & Descoberta
-    this.navDiscoverLabelEl.textContent = t('nav.discover');
-    this.navMatchesLabelEl.textContent = t('nav.matches');
-    this.navChatsLabelEl.textContent = t('nav.chats');
-    this.navAccountLabelEl.textContent = t('nav.account');
-    if (this.hubStoryLine1El) this.hubStoryLine1El.textContent = t('hub.storyLine1');
-    if (this.hubStoryLine2El) this.hubStoryLine2El.textContent = t('hub.storyLine2');
-    this.accountEditDatingBtnEl.textContent = t('account.myProfileBtn');
+    this.connectRefs.navDiscoverLabelEl.textContent = t('nav.discover');
+    this.connectRefs.navMatchesLabelEl.textContent = t('nav.matches');
+    this.connectRefs.navChatsLabelEl.textContent = t('nav.chats');
+    this.connectRefs.navAccountLabelEl.textContent = t('nav.account');
+    this.connectRefs.hubStoryLine1El.textContent = t('hub.storyLine1');
+    this.connectRefs.hubStoryLine2El.textContent = t('hub.storyLine2');
+    this.connectRefs.accountEditDatingBtnEl.textContent = t('account.myProfileBtn');
     this.syncDatingTabLabel();
     this.datingPanel.refreshLocale();
-    this.connectSelfTitleEl.textContent = t('account.sectionIdentity');
+    this.connectRefs.connectSelfTitleEl.textContent = t('account.sectionIdentity');
     this.syncIdentityStatusNode();
-    this.connectChangePinBtnEl.textContent = t('connect.changePinBtn');
-    this.connectCurPinInput.placeholder = t('connect.currentPinPlaceholder');
-    this.connectNextPinInput.placeholder = t('connect.newPinPlaceholder');
-    this.connectNextPinConfInput.placeholder = t('connect.confirmNewPinPlaceholder');
-    this.connectSavePinBtnEl.textContent = t('connect.savePinBtn');
-    this.accountDeleteSectionTitleEl.textContent = t('account.sectionManagement');
-    this.accountDeleteRowLabelEl.textContent = t('safety.deleteAccountTitle');
-    this.accountDeleteEphemeralHintEl.textContent = t('account.ephemeralManagementHint');
-    this.connectDeleteBtnEl.textContent = t('safety.deleteAccountBtn');
-    this.connectDeleteBtnEl.title = t('safety.deleteAccountTitle');
-    this.connectDeleteWarningEl.textContent = t('safety.deleteAccountWarning');
-    this.connectDeletePinInput.placeholder = t('safety.deleteAccountPinPlaceholder');
-    this.connectDeleteCheckLabelEl.textContent = t('safety.deleteAccountCheckLabel');
-    this.connectDeleteSubmitBtnEl.textContent = this.isDeleteConfirmPending
+    this.connectRefs.connectChangePinBtnEl.textContent = t('connect.changePinBtn');
+    this.connectRefs.connectCurPinInput.placeholder = t('connect.currentPinPlaceholder');
+    this.connectRefs.connectNextPinInput.placeholder = t('connect.newPinPlaceholder');
+    this.connectRefs.connectNextPinConfInput.placeholder = t('connect.confirmNewPinPlaceholder');
+    this.connectRefs.connectSavePinBtnEl.textContent = t('connect.savePinBtn');
+    this.connectRefs.accountDeleteSectionTitleEl.textContent = t('account.sectionManagement');
+    this.connectRefs.accountDeleteRowLabelEl.textContent = t('safety.deleteAccountTitle');
+    this.connectRefs.accountDeleteEphemeralHintEl.textContent = t('account.ephemeralManagementHint');
+    this.connectRefs.connectDeleteBtnEl.textContent = t('safety.deleteAccountBtn');
+    this.connectRefs.connectDeleteBtnEl.title = t('safety.deleteAccountTitle');
+    this.connectRefs.connectDeleteWarningEl.textContent = t('safety.deleteAccountWarning');
+    this.connectRefs.connectDeletePinInput.placeholder = t('safety.deleteAccountPinPlaceholder');
+    this.connectRefs.connectDeleteCheckLabelEl.textContent = t('safety.deleteAccountCheckLabel');
+    this.connectRefs.connectDeleteSubmitBtnEl.textContent = this.isDeleteConfirmPending
       ? t('safety.deleteAccountConfirmBtn')
       : t('safety.deleteAccountSubmitBtn');
     this.updateReferralLandingLocale();
     this.syncOnboardingReferralBanner();
-    this.connectRefTitleEl.textContent = t('account.sectionInviteReferrals');
-    this.connectRefPersonalLabelEl.textContent = t('account.personalReferralLabel');
-    this.connectRefDescEl.textContent = t('referral.cardDesc');
-    this.connectRefWhatsappLinkEl.textContent = t('referral.whatsappBtn');
-    this.connectRefCopyBtnEl.textContent = t('referral.copyLinkBtn');
-    this.shareSheetTitleEl.textContent = t('referral.sheetTitle');
-    this.shareSheetDescEl.textContent = t('referral.sheetDesc');
-    this.shareSheetWhatsappEl.textContent = t('referral.whatsappBtn');
-    this.shareSheetCopyBtnEl.textContent = t('referral.copyLinkBtn');
-    this.shareSheetDismissBtnEl.textContent = t('referral.notNowBtn');
-    this.blockedDoneTitleEl.textContent = t('safety.blockedModalTitle');
-    this.blockedDoneOkBtnEl.textContent = t('safety.blockedModalOkBtn');
-    if (this.lastBlockedName) {
-      this.blockedDoneDescEl.textContent = t('safety.blockedModalDesc', { name: this.lastBlockedName });
+    this.connectRefs.connectRefTitleEl.textContent = t('account.sectionInviteReferrals');
+    this.connectRefs.connectRefPersonalLabelEl.textContent = t('account.personalReferralLabel');
+    this.connectRefs.connectRefDescEl.textContent = t('referral.cardDesc');
+    this.connectRefs.connectRefWhatsappLinkEl.textContent = t('referral.whatsappBtn');
+    this.connectRefs.connectRefCopyBtnEl.textContent = t('referral.copyLinkBtn');
+
+    if (this.shareSheetModalRefs) {
+      this.shareSheetModalRefs.titleEl.textContent = t('referral.sheetTitle');
+      this.shareSheetModalRefs.descEl.textContent = t('referral.sheetDesc');
+      this.shareSheetModalRefs.whatsappEl.textContent = t('referral.whatsappBtn');
+      this.shareSheetModalRefs.copyBtnEl.textContent = t('referral.copyLinkBtn');
+      this.shareSheetModalRefs.dismissBtnEl.textContent = t('referral.notNowBtn');
+    }
+    if (this.blockedDoneModalRefs) {
+      this.blockedDoneModalRefs.titleEl.textContent = t('safety.blockedModalTitle');
+      this.blockedDoneModalRefs.okBtnEl.textContent = t('safety.blockedModalOkBtn');
+      if (this.lastBlockedName) {
+        this.blockedDoneModalRefs.descEl.textContent = t('safety.blockedModalDesc', {
+          name: this.lastBlockedName,
+        });
+      }
     }
     if (this.lastReferralSummary) {
       this.updateReferralMetrics(this.lastReferralSummary);
     } else {
-      this.connectRefStatsEl.textContent = t('referral.statsLine', {
+      this.connectRefs.connectRefStatsEl.textContent = t('referral.statsLine', {
         shared: 0,
         converted: 0,
         rate: 0,
       });
     }
-    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+    if (this.activeProfileTarget && this.publicProfileModalRefs?.modalEl.style.display === 'flex') {
       this.renderUniversalProfileSheet();
     }
 
-    this.privacyCardTitleEl.textContent = t('account.sectionPrivacy');
-    this.privacyCardDescEl.textContent = t('privacy.cardDesc');
-    this.privacyLegacyHintEl.textContent = t('privacy.legacyLockedHint');
-    this.privacyPrivateBlockedHintEl.textContent = t('account.privateBlockedDisclosure');
-    this.privacyOptionTitles.public.textContent = t('privacy.levelPublicTitle');
-    this.privacyOptionDescs.public.textContent = t('privacy.levelPublicDesc');
-    this.privacyOptionTitles.username.textContent = t('privacy.levelUsernameTitle');
-    this.privacyOptionDescs.username.textContent = t('privacy.levelUsernameDesc');
-    this.privacyOptionTitles.private.textContent = t('privacy.levelPrivateTitle');
-    this.privacyOptionDescs.private.textContent = t('privacy.levelPrivateDesc');
-    this.privacyDisclosureTitleEl.textContent = t('privacy.disclosureTitle');
-    this.privacyShowUsernameTextEl.textContent = t('privacy.showUsernameLabel');
-    this.privacyShowPhotoTextEl.textContent = t('privacy.showPhotoLabel');
-    this.privacyNoteLabelEl.textContent = t('privacy.publicNoteLabel');
-    this.privacyNoteInputEl.placeholder = t('privacy.publicNotePlaceholder');
-    this.privacySaveBtnEl.textContent = t('privacy.saveBtn');
+    this.connectRefs.privacyCardTitleEl.textContent = t('account.sectionPrivacy');
+    this.connectRefs.privacyCardDescEl.textContent = t('privacy.cardDesc');
+    this.connectRefs.privacyLegacyHintEl.textContent = t('privacy.legacyLockedHint');
+    this.connectRefs.privacyPrivateBlockedHintEl.textContent = t('account.privateBlockedDisclosure');
+    this.connectRefs.privacyOptionTitles.public.textContent = t('privacy.levelPublicTitle');
+    this.connectRefs.privacyOptionDescs.public.textContent = t('privacy.levelPublicDesc');
+    this.connectRefs.privacyOptionTitles.username.textContent = t('privacy.levelUsernameTitle');
+    this.connectRefs.privacyOptionDescs.username.textContent = t('privacy.levelUsernameDesc');
+    this.connectRefs.privacyOptionTitles.private.textContent = t('privacy.levelPrivateTitle');
+    this.connectRefs.privacyOptionDescs.private.textContent = t('privacy.levelPrivateDesc');
+    this.connectRefs.privacyDisclosureTitleEl.textContent = t('privacy.disclosureTitle');
+    this.connectRefs.privacyShowUsernameTextEl.textContent = t('privacy.showUsernameLabel');
+    this.connectRefs.privacyShowPhotoTextEl.textContent = t('privacy.showPhotoLabel');
+    this.connectRefs.privacyNoteLabelEl.textContent = t('privacy.publicNoteLabel');
+    this.connectRefs.privacyNoteInputEl.placeholder = t('privacy.publicNotePlaceholder');
+    this.connectRefs.privacySaveBtnEl.textContent = t('privacy.saveBtn');
 
-    this.directLinkLabelEl.textContent = t('privacy.directLinkLabel');
-    this.directLinkHintEl.textContent = t('account.directLinkHint');
-    this.directLinkCopyBtnEl.textContent = t('privacy.copyDirectLinkBtn');
+    this.connectRefs.directLinkLabelEl.textContent = t('privacy.directLinkLabel');
+    this.connectRefs.directLinkHintEl.textContent = t('account.directLinkHint');
+    this.connectRefs.directLinkCopyBtnEl.textContent = t('privacy.copyDirectLinkBtn');
 
     if (this.pendingDirectInviteUsername) {
-      this.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', {
+      this.connectRefs.pendingDirectInviteTextEl.textContent = t('connect.pendingDirectInvite', {
         username: this.pendingDirectInviteUsername,
       });
     }
-    this.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
-    this.inviteModeUsernameBtnEl.textContent = t('connect.inviteModeUsername');
-    this.inviteModePhoneBtnEl.textContent = t('connect.inviteModePhone');
-    this.connectUsernameInputEl.placeholder = t('connect.inviteUsernamePlaceholder');
-    this.connectUsernameHintEl.textContent = t('connect.inviteUsernameHint');
+    this.connectRefs.pendingDirectInviteBtnEl.textContent = t('connect.inviteBtn');
+    this.connectRefs.inviteModeUsernameBtnEl.textContent = t('connect.inviteModeUsername');
+    this.connectRefs.inviteModePhoneBtnEl.textContent = t('connect.inviteModePhone');
+    this.connectRefs.connectUsernameInputEl.placeholder = t('connect.inviteUsernamePlaceholder');
+    this.connectRefs.connectUsernameHintEl.textContent = t('connect.inviteUsernameHint');
 
-    this.connectInviteTitleEl.textContent = t('connect.inviteTitle');
-    this.connectTargetField.input.placeholder = t('connect.inviteTargetPlaceholder');
-    this.connectTargetField.refreshLocale();
-    this.connectInviteBtn.textContent = t('connect.inviteBtn');
-    this.connectIncomingTitleEl.textContent = t('connect.incomingTitle');
-    if (this.incomingMediaRequestsTitleEl) {
-      this.incomingMediaRequestsTitleEl.textContent = t('media.incomingRequestsTitle');
-    }
+    this.connectRefs.connectInviteTitleEl.textContent = t('connect.inviteTitle');
+    this.connectRefs.connectTargetField.input.placeholder = t('connect.inviteTargetPlaceholder');
+    this.connectRefs.connectTargetField.refreshLocale();
+    this.connectRefs.connectInviteBtn.textContent = t('connect.inviteBtn');
+    this.connectRefs.connectIncomingTitleEl.textContent = t('connect.incomingTitle');
+    this.connectRefs.incomingMediaRequestsTitleEl.textContent = t('media.incomingRequestsTitle');
     this.renderIncomingMediaRequests();
-    if (this.chatsIncomingTitleEl) {
-      this.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
-    }
-    this.connectOutgoingTitleEl.textContent = t('connect.outgoingTitle');
-    this.connectConvTitleEl.textContent = t('connect.conversationsTitle');
-    if (this.chatSearchInputEl) {
-      this.chatSearchInputEl.placeholder = t('connect.searchChatsPlaceholder');
-    }
-    if (this.chatsInviteShortcutBtnEl) {
-      this.chatsInviteShortcutBtnEl.textContent = t('connect.newInviteBtn');
-    }
-    if (this.requestsEmptyCardEl) {
-      this.requestsEmptyCardEl.textContent = t('connect.requestsEmptyHint');
-    }
+    this.connectRefs.chatsIncomingTitleEl.textContent = t('connect.incomingTitle');
+    this.connectRefs.connectOutgoingTitleEl.textContent = t('connect.outgoingTitle');
+    this.connectRefs.connectConvTitleEl.textContent = t('connect.conversationsTitle');
+    this.connectRefs.chatSearchInputEl.placeholder = t('connect.searchChatsPlaceholder');
+    this.connectRefs.chatsInviteShortcutBtnEl.textContent = t('connect.newInviteBtn');
+    this.connectRefs.requestsEmptyCardEl.textContent = t('connect.requestsEmptyHint');
     this.syncConnectSubtabLabels();
     this.mediaComposerModal?.refreshLocale();
     this.mediaLightboxModal?.refreshLocale();
-    if (this.mediaAttachBtnEl) {
-      this.mediaAttachBtnEl.title = t('media.attachBtnTitle');
-      this.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
-    }
-    if (this.chatProposeActivityBtnEl) {
-      this.chatProposeActivityBtnEl.textContent = t('activities.proposeShortBtn');
-      this.chatProposeActivityBtnEl.title = t('activities.proposeTitle');
-    }
+    this.chatRefs.mediaAttachBtnEl.title = t('media.attachBtnTitle');
+    this.chatRefs.mediaAttachBtnEl.setAttribute('aria-label', t('media.attachBtnTitle'));
+    this.chatRefs.chatProposeActivityBtnEl.textContent = t('activities.proposeShortBtn');
+    this.chatRefs.chatProposeActivityBtnEl.title = t('activities.proposeTitle');
     this.renderChatMissionCard();
-    this.accountDevicesSectionTitleEl.textContent = t('account.sectionDevices');
-    this.devicesCardTitleEl.textContent = t('devices.title');
-    this.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
-    this.devicesHintEl.textContent = t('devices.cloudSafeHint');
+    this.connectRefs.accountDevicesSectionTitleEl.textContent = t('account.sectionDevices');
+    this.connectRefs.devicesCardTitleEl.textContent = t('devices.title');
+    this.connectRefs.devicesAddLabelEl.textContent = t('devices.addAccountBtn');
+    this.connectRefs.devicesHintEl.textContent = t('devices.cloudSafeHint');
     this.renderDeviceAccountsCard();
-    if (this.accountBuildVersionEl) {
-      this.accountBuildVersionEl.textContent = this.formatBuildVersionText();
-    }
+    this.connectRefs.accountBuildVersionEl.textContent = this.formatBuildVersionText();
 
     if (this.currentSession) {
       if (this.isConnectViewActive()) {
@@ -8365,26 +4153,25 @@ export class ChatUI {
       this.updateConnectHubData(this.lastHubData);
     }
 
-    // Chat + Mensagens renderizadas
-    this.loadOlderBtn.textContent = t('chat.loadOlder');
-    this.selectModeBtn.textContent = this.isSelectionMode
+    this.chatRefs.loadOlderBtn.textContent = t('chat.loadOlder');
+    this.chatRefs.selectModeBtn.textContent = this.isSelectionMode
       ? t('chat.exitSelection')
       : t('chat.selectAll');
-    this.selectModeBtn.title = t('chat.selectAllTitle');
+    this.chatRefs.selectModeBtn.title = t('chat.selectAllTitle');
     this.updateInactivityBadge();
-    this.msgInputEl.placeholder = this.isChatBlocked
+    this.chatRefs.msgInputEl.placeholder = this.isChatBlocked
       ? t('safety.blockedChatPlaceholder')
       : t('chat.msgPlaceholder');
-    this.sendBtnEl.textContent = t('chat.sendBtn');
-    this.selectAllBtnEl.title = t('chat.toggleSelectAllTitle');
-    this.cancelSelectionBtnEl.textContent = t('common.cancel');
-    this.cancelSelectionBtnEl.title = t('chat.cancelSelectionTitle');
-    this.deleteBtnEl.title = t('chat.deleteTitle');
+    this.chatRefs.sendBtnEl.textContent = t('chat.sendBtn');
+    this.chatRefs.selectAllBtnEl.title = t('chat.toggleSelectAllTitle');
+    this.chatRefs.cancelSelectionBtnEl.textContent = t('common.cancel');
+    this.chatRefs.cancelSelectionBtnEl.title = t('chat.cancelSelectionTitle');
+    this.chatRefs.deleteBtnEl.title = t('chat.deleteTitle');
     if (this.isSelectionMode) {
       this.updateSelectionUI();
     } else {
-      this.selectAllBtnEl.textContent = t('chat.selectAll');
-      this.deleteBtnEl.textContent = t('chat.delete');
+      this.chatRefs.selectAllBtnEl.textContent = t('chat.selectAll');
+      this.chatRefs.deleteBtnEl.textContent = t('chat.delete');
     }
 
     for (const [messageId, item] of this.renderedMessages.entries()) {
@@ -8410,38 +4197,44 @@ export class ChatUI {
         delBtn.setAttribute('aria-label', t('chat.deleteSingleAria'));
       }
     }
-    this.syncConversationTimeBoundaries();
+    syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
 
-    // Modal de definições
-    this.settingsModalTitleEl.textContent = t('settings.title');
-    this.settingsSessionLabelEl.textContent = t('settings.sessionLabel');
-    this.settingsInactivityLabelEl.textContent = t('settings.inactivityLabel');
-    this.settingsThemeLabelEl.textContent = t('settings.themeLabel');
-    this.settingsLanguageLabelEl.textContent = t('settings.languageLabel');
-    this.settingsPushLabelEl.textContent = t('settings.pushLabel');
-    this.settingsPushEnableTextEl.textContent = t('settings.pushMasterToggle');
-    this.settingsPushMatchTextEl.textContent = t('settings.pushMatchToggle');
-    this.settingsPushMessageTextEl.textContent = t('settings.pushMessageToggle');
-    this.settingsPushHintEl.textContent = t('settings.pushHint');
-    this.syncNotificationControlsUI();
-    this.settingsSaveBtnEl.textContent = t('settings.saveBtn');
-    this.settingsCancelBtnEl.textContent = t('common.close');
-    if (this.settingsBuildVersionEl) {
-      this.settingsBuildVersionEl.textContent = this.formatBuildVersionText();
+    if (this.settingsModalRefs) {
+      this.settingsModalRefs.titleEl.textContent = t('settings.title');
+      this.settingsModalRefs.sessionLabelEl.textContent = t('settings.sessionLabel');
+      this.settingsModalRefs.inactivityLabelEl.textContent = t('settings.inactivityLabel');
+      this.settingsModalRefs.themeLabelEl.textContent = t('settings.themeLabel');
+      this.settingsModalRefs.languageLabelEl.textContent = t('settings.languageLabel');
+      this.settingsModalRefs.pushLabelEl.textContent = t('settings.pushLabel');
+      this.settingsModalRefs.pushEnableTextEl.textContent = t('settings.pushMasterToggle');
+      this.settingsModalRefs.pushMatchTextEl.textContent = t('settings.pushMatchToggle');
+      this.settingsModalRefs.pushMessageTextEl.textContent = t('settings.pushMessageToggle');
+      this.settingsModalRefs.pushHintEl.textContent = t('settings.pushHint');
+      this.syncNotificationControlsUI();
+      this.settingsModalRefs.saveBtnEl.textContent = t('settings.saveBtn');
+      this.settingsModalRefs.cancelBtnEl.textContent = t('common.close');
+      this.settingsModalRefs.buildVersionEl.textContent = this.formatBuildVersionText();
+      populateSettingsSelectsDom(this.settingsModalRefs, this.settings);
     }
-    this.populateSettingsSelects();
 
-    // Modal de denúncia
-    this.reportModalTitleEl.textContent = t('safety.reportModalTitle');
-    this.reportReasonLabelEl.textContent = t('safety.reportReasonLabel');
-    this.reportDetailsInputEl.placeholder = t('safety.reportDetailsPlaceholder');
-    this.reportSubmitBtnEl.textContent = t('safety.reportSubmitBtn');
-    this.reportCancelBtnEl.textContent = t('common.cancel');
-    this.populateReportReasonSelect();
-    if (this.activeReportContext) {
-      this.reportTargetLabelEl.textContent = t('safety.reportTargetPrefix', {
-        target: this.activeReportContext.targetDisplayName || t('connect.defaultContact'),
-      });
+    if (this.reportModalRefs) {
+      this.reportModalRefs.titleEl.textContent = t('safety.reportModalTitle');
+      this.reportModalRefs.reasonLabelEl.textContent = t('safety.reportReasonLabel');
+      this.reportModalRefs.detailsInputEl.placeholder = t('safety.reportDetailsPlaceholder');
+      this.reportModalRefs.submitBtnEl.textContent = t('safety.reportSubmitBtn');
+      this.reportModalRefs.cancelBtnEl.textContent = t('common.cancel');
+      populateReportReasonSelectDom(this.reportModalRefs.reasonSelectEl);
+      if (this.activeReportContext) {
+        this.reportModalRefs.targetLabelEl.textContent = t('safety.reportTargetPrefix', {
+          target: this.activeReportContext.targetDisplayName || t('connect.defaultContact'),
+        });
+      }
+    }
+
+    if (this.accountPickerModalRefs) {
+      this.accountPickerModalRefs.titleEl.textContent = t('picker.title');
+      this.accountPickerModalRefs.descEl.textContent = t('picker.subtitle');
+      this.accountPickerModalRefs.cancelBtnEl.textContent = t('common.cancel');
     }
   }
 
@@ -8465,7 +4258,7 @@ export class ChatUI {
           if (row.parentNode) {
             row.parentNode.removeChild(row);
           }
-          this.syncConversationTimeBoundaries();
+          syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
         }, 200);
       }
     });
@@ -8480,11 +4273,11 @@ export class ChatUI {
   }
 
   public scrollToBottom(): void {
-    this.msgListEl.scrollTop = this.msgListEl.scrollHeight;
+    this.chatRefs.msgListEl.scrollTop = this.chatRefs.msgListEl.scrollHeight;
   }
 
   public showPassError(msg: string): void {
-    this.passErrorEl.textContent = msg;
+    this.passRefs.errorEl.textContent = msg;
     this.showTemporaryNotice(msg);
   }
 
@@ -8507,118 +4300,6 @@ export class ChatUI {
     if (this.isEmailGateOpen()) return;
     this.dismissLiveNotificationPill();
 
-    const pill = document.createElement('div');
-    pill.id = 'ttm-live-pill';
-    pill.className = `ttm-live-pill is-${opts.kind}`;
-    pill.setAttribute('role', 'status');
-    pill.setAttribute('aria-live', 'polite');
-
-    if (opts.avatarName) {
-      const pillAvatar = createMonogramAvatar(
-        opts.avatarName,
-        opts.avatarSeed || opts.avatarName,
-        'sm',
-        opts.avatarPhotoUrl ?? null
-      );
-      if (opts.onInspect) {
-        pillAvatar.classList.add('is-inspectable');
-        pillAvatar.setAttribute('role', 'button');
-        pillAvatar.tabIndex = 0;
-        pillAvatar.setAttribute('aria-label', t('explore.viewProfileAria', { name: opts.avatarName }));
-        const handlePillInspect = (e: Event) => {
-          e.stopPropagation();
-          this.dismissLiveNotificationPill(opts.key);
-          opts.onInspect?.();
-        };
-        pillAvatar.addEventListener('click', handlePillInspect);
-        pillAvatar.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            handlePillInspect(e);
-          }
-        });
-      }
-      pill.appendChild(pillAvatar);
-    } else {
-      const iconWrap = document.createElement('div');
-      iconWrap.className = 'ttm-live-pill-icon';
-      iconWrap.setAttribute('aria-hidden', 'true');
-      iconWrap.innerHTML =
-        opts.kind === 'match'
-          ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>'
-          : opts.kind === 'media_request' || opts.kind === 'media'
-            ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>'
-            : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
-      pill.appendChild(iconWrap);
-    }
-
-    const bodyEl = document.createElement('div');
-    bodyEl.className = opts.onInspect ? 'ttm-live-pill-body is-inspectable' : 'ttm-live-pill-body';
-    if (opts.onInspect) {
-      bodyEl.setAttribute('role', 'button');
-      bodyEl.tabIndex = 0;
-      bodyEl.setAttribute('aria-label', t('explore.viewProfileAria', { name: opts.avatarName || opts.title }));
-      bodyEl.addEventListener('click', () => {
-        this.dismissLiveNotificationPill(opts.key);
-        opts.onInspect?.();
-      });
-      bodyEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          this.dismissLiveNotificationPill(opts.key);
-          opts.onInspect?.();
-        }
-      });
-    }
-    const titleEl = document.createElement('div');
-    titleEl.className = 'ttm-live-pill-title';
-    titleEl.textContent = opts.title;
-    const subEl = document.createElement('div');
-    subEl.className = 'ttm-live-pill-sub';
-    subEl.textContent = opts.subtitle;
-    bodyEl.appendChild(titleEl);
-    bodyEl.appendChild(subEl);
-
-    const actionsEl = document.createElement('div');
-    actionsEl.className = 'ttm-live-pill-actions';
-
-    const ctaBtn = document.createElement('button');
-    ctaBtn.type = 'button';
-    ctaBtn.className =
-      opts.kind === 'match' ? 'ttm-live-pill-cta is-match' : 'ttm-live-pill-cta';
-    ctaBtn.textContent = opts.actionLabel;
-    ctaBtn.addEventListener('click', () => {
-      ctaBtn.disabled = true;
-      const result = opts.onAction();
-      if (result && typeof (result as Promise<void>).then === 'function') {
-        void (result as Promise<void>)
-          .then(() => {
-            this.dismissLiveNotificationPill(opts.key);
-          })
-          .catch((err) => {
-            ctaBtn.disabled = false;
-            this.showTemporaryNotice(this.extractReadableError(err));
-          });
-      } else {
-        this.dismissLiveNotificationPill(opts.key);
-      }
-    });
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'ttm-live-pill-close';
-    closeBtn.textContent = '×';
-    closeBtn.setAttribute('aria-label', t('common.close'));
-    closeBtn.addEventListener('click', () => {
-      opts.onDismiss?.();
-      this.dismissLiveNotificationPill(opts.key);
-    });
-
-    actionsEl.appendChild(ctaBtn);
-    actionsEl.appendChild(closeBtn);
-    pill.appendChild(bodyEl);
-    pill.appendChild(actionsEl);
-
     const duration = typeof opts.durationMs === 'number' ? opts.durationMs : 9000;
     const scheduleTimer = () => {
       if (this.livePillTimerId) clearTimeout(this.livePillTimerId);
@@ -8630,13 +4311,18 @@ export class ChatUI {
       }
     };
 
-    pill.addEventListener('mouseenter', () => {
-      if (this.livePillTimerId) {
-        clearTimeout(this.livePillTimerId);
-        this.livePillTimerId = null;
-      }
+    const pill = buildLiveNotificationPillDom({
+      ...opts,
+      onDismissKey: (key) => this.dismissLiveNotificationPill(key),
+      onError: (err) => this.showTemporaryNotice(this.extractReadableError(err)),
+      onMouseEnter: () => {
+        if (this.livePillTimerId) {
+          clearTimeout(this.livePillTimerId);
+          this.livePillTimerId = null;
+        }
+      },
+      onMouseLeave: scheduleTimer,
     });
-    pill.addEventListener('mouseleave', scheduleTimer);
 
     this.livePillEl = pill;
     this.livePillKey = opts.key;
@@ -8661,9 +4347,9 @@ export class ChatUI {
     this.incomingMediaRequests = [...requests];
     this.syncConnectSubtabLabels();
     this.renderIncomingMediaRequests();
-    if (this.requestsEmptyCardEl && this.lastHubData) {
+    if (this.connectRefs.requestsEmptyCardEl && this.lastHubData) {
       const pendingOut = this.lastHubData.outgoing.filter((i) => i.status === 'pending').length;
-      this.requestsEmptyCardEl.style.display =
+      this.connectRefs.requestsEmptyCardEl.style.display =
         this.lastHubData.incoming.length === 0 &&
         pendingOut === 0 &&
         this.incomingMediaRequests.length === 0
@@ -8673,80 +4359,19 @@ export class ChatUI {
   }
 
   private renderIncomingMediaRequests(): void {
-    if (!this.incomingMediaRequestsSectionEl || !this.incomingMediaRequestsListEl) return;
-    this.incomingMediaRequestsListEl.innerHTML = '';
-    if (this.incomingMediaRequests.length === 0) {
-      this.incomingMediaRequestsSectionEl.style.display = 'none';
+    if (!this.connectRefs?.incomingMediaRequestsSectionEl || !this.connectRefs?.incomingMediaRequestsListEl) {
       return;
     }
-
-    this.incomingMediaRequestsSectionEl.style.display = 'flex';
-    this.incomingMediaRequests.forEach((reqDoc) => {
-      const card = document.createElement('div');
-      card.className = 'ttm-connect-item ttm-invite-card ttm-media-request-card';
-
-      const requesterLabel =
-        this.datingPanel?.getDirectoryEntries().find((e) => e.uid === reqDoc.toUid)?.displayName ||
-        t('media.requesterFallback');
-      const kindLabel =
-        reqDoc.kind === 'photo'
-          ? t('media.modePhoto')
-          : reqDoc.kind === 'audio'
-            ? t('media.modeVoice')
-            : t('media.modeClip');
-
-      card.appendChild(createMonogramAvatar(requesterLabel, reqDoc.toUid, 'md'));
-
-      const meta = document.createElement('div');
-      meta.className = 'ttm-connect-item-meta';
-      const title = document.createElement('div');
-      title.className = 'ttm-connect-item-name ttm-invite-card-title';
-      title.textContent = t('media.incomingRequestTitle', {
-        name: requesterLabel,
-        kind: kindLabel,
-      });
-      const sub = document.createElement('div');
-      sub.className = 'ttm-connect-item-sub';
-      sub.textContent = reqDoc.viewOnce
-        ? `${t('media.viewOnceTag')} · ${t('media.localVaultTag')}`
-        : t('media.localVaultTag');
-      meta.appendChild(title);
-      meta.appendChild(sub);
-
-      const actions = document.createElement('div');
-      actions.className = 'ttm-connect-item-actions ttm-invite-card-actions';
-
-      const respondBtn = document.createElement('button');
-      respondBtn.type = 'button';
-      respondBtn.className = 'ttm-btn-accept-cta';
-      respondBtn.textContent = t('media.respondBtn');
-      respondBtn.addEventListener('click', () => {
-        this.openMediaResponseComposer(reqDoc, requesterLabel);
-      });
-
-      const declineBtn = document.createElement('button');
-      declineBtn.type = 'button';
-      declineBtn.className = 'ttm-btn-decline-quiet';
-      declineBtn.textContent = '×';
-      declineBtn.setAttribute('aria-label', t('connect.declineBtn'));
-      declineBtn.title = t('connect.declineBtn');
-      declineBtn.addEventListener('click', async () => {
-        declineBtn.disabled = true;
-        respondBtn.disabled = true;
-        try {
-          await this.events.onDeclinePreMatchRequest?.(reqDoc.transferId);
-        } catch (err) {
-          this.showTemporaryNotice(this.extractReadableError(err));
-          declineBtn.disabled = false;
-          respondBtn.disabled = false;
-        }
-      });
-
-      actions.appendChild(respondBtn);
-      actions.appendChild(declineBtn);
-      card.appendChild(meta);
-      card.appendChild(actions);
-      this.incomingMediaRequestsListEl.appendChild(card);
+    renderIncomingMediaRequestsDom({
+      sectionEl: this.connectRefs.incomingMediaRequestsSectionEl,
+      listEl: this.connectRefs.incomingMediaRequestsListEl,
+      requests: this.incomingMediaRequests,
+      resolveRequesterLabel: (toUid) =>
+        this.datingPanel?.getDirectoryEntries().find((e) => e.uid === toUid)?.displayName ||
+        t('media.requesterFallback'),
+      onRespond: (reqDoc, requesterLabel) => this.openMediaResponseComposer(reqDoc, requesterLabel),
+      onDecline: this.events.onDeclinePreMatchRequest,
+      onError: (err) => this.showTemporaryNotice(this.extractReadableError(err)),
     });
   }
 
@@ -8810,7 +4435,8 @@ export class ChatUI {
     isSelf: boolean,
     isLegacyTarget: boolean
   ): void {
-    if (!this.profileContextSectionEl) return;
+    const refs = this.publicProfileModalRefs;
+    if (!refs) return;
     const rel = this.getDirectoryPeerRelation(target.uid);
     const activeMatch = this.findActiveMatchForPeer(target.uid);
     const isConnected =
@@ -8825,17 +4451,17 @@ export class ChatUI {
       (!isConnected || Boolean(this.events.onLoadPeerPreMatchMedia));
 
     if (!canShow) {
-      this.profileContextSectionEl.style.display = 'none';
+      refs.contextSectionEl.style.display = 'none';
       return;
     }
 
     const nonce = ++this.profileContextNonce;
-    this.profileContextTitleEl.textContent = t('media.preMatchTitle');
-    this.profileContextRequestRowEl.innerHTML = '';
-    this.profileContextVaultListEl.innerHTML = '';
+    refs.contextTitleEl.textContent = t('media.preMatchTitle');
+    refs.contextRequestRowEl.innerHTML = '';
+    refs.contextVaultListEl.innerHTML = '';
 
     if (!isConnected && this.events.onRequestPreMatchMedia) {
-      this.profileContextRequestRowEl.style.display = 'flex';
+      refs.contextRequestRowEl.style.display = 'flex';
       const kinds: Array<{ kind: MediaEngineKind; key: TranslationKey }> = [
         { kind: 'photo', key: 'media.reqPhotoBtn' },
         { kind: 'audio', key: 'media.req10sVoiceBtn' },
@@ -8865,20 +4491,19 @@ export class ChatUI {
             this.showTemporaryNotice(this.extractReadableError(err));
           }
         });
-        this.profileContextRequestRowEl.appendChild(btn);
+        refs.contextRequestRowEl.appendChild(btn);
       });
     } else {
-      this.profileContextRequestRowEl.style.display = 'none';
+      refs.contextRequestRowEl.style.display = 'none';
     }
 
     if (!this.events.onLoadPeerPreMatchMedia) {
-      this.profileContextSectionEl.style.display =
-        this.profileContextRequestRowEl.childElementCount > 0 ? 'flex' : 'none';
+      refs.contextSectionEl.style.display =
+        refs.contextRequestRowEl.childElementCount > 0 ? 'flex' : 'none';
       return;
     }
 
-    this.profileContextSectionEl.style.display =
-      !isConnected ? 'flex' : 'none';
+    refs.contextSectionEl.style.display = !isConnected ? 'flex' : 'none';
 
     void Promise.race<VaultManifestRecord[]>([
       this.events.onLoadPeerPreMatchMedia(target.uid).catch(() => []),
@@ -8888,18 +4513,18 @@ export class ChatUI {
         if (
           this.profileContextNonce !== nonce ||
           this.activeProfileTarget?.uid !== target.uid ||
-          this.publicProfileModalEl.style.display !== 'flex'
+          this.publicProfileModalRefs?.modalEl.style.display !== 'flex'
         ) {
           return;
         }
-        this.profileContextVaultListEl.innerHTML = '';
+        refs.contextVaultListEl.innerHTML = '';
         if (items.length === 0) {
           if (isConnected) {
-            this.profileContextSectionEl.style.display = 'none';
+            refs.contextSectionEl.style.display = 'none';
           }
           return;
         }
-        this.profileContextSectionEl.style.display = 'flex';
+        refs.contextSectionEl.style.display = 'flex';
         items.forEach((m) => {
           const card = document.createElement('div');
           card.className = 'ttm-profile-context-vault-item';
@@ -8944,7 +4569,7 @@ export class ChatUI {
 
           card.appendChild(info);
           card.appendChild(openBtn);
-          this.profileContextVaultListEl.appendChild(card);
+          refs.contextVaultListEl.appendChild(card);
         });
       })
       .catch(() => {});
@@ -8964,7 +4589,7 @@ export class ChatUI {
         this.events.onOpenVaultMedia!(transferId, consume),
       onViewOnceConsumed: (transferId) => {
         this.removeVaultMedia(transferId);
-        if (this.activeProfileTarget && this.publicProfileModalEl.style.display === 'flex') {
+        if (this.activeProfileTarget && this.publicProfileModalRefs?.modalEl.style.display === 'flex') {
           this.renderUniversalProfileSheet();
         }
       },
@@ -8993,7 +4618,7 @@ export class ChatUI {
     const row = document.getElementById(`ttm-media-${transferId}`);
     if (row) {
       row.remove();
-      this.syncConversationTimeBoundaries();
+      syncConversationTimeBoundariesDom(this.chatRefs.msgListEl);
     }
   }
 
@@ -9006,7 +4631,7 @@ export class ChatUI {
     ) {
       return;
     }
-    if (!this.msgListEl) return;
+    if (!this.chatRefs?.msgListEl) return;
 
     this.renderedVaultMedia.set(manifest.transferId, manifest);
     const isSelf = manifest.direction === 'sent';
@@ -9014,389 +4639,35 @@ export class ChatUI {
       ? this.currentSession?.displayName || ''
       : this.currentChatPartnerName || t('connect.defaultContact');
 
-    const rowId = `ttm-media-${manifest.transferId}`;
-    let rowEl = document.getElementById(rowId);
-    const isNew = !rowEl;
-    if (!rowEl) {
-      rowEl = document.createElement('div');
-      rowEl.id = rowId;
-      rowEl.className = isSelf
-        ? 'ttm-msg-row ttm-msg-media-row ttm-msg-self'
-        : 'ttm-msg-row ttm-msg-media-row';
-      rowEl.setAttribute('data-created-at', manifest.createdAt);
-      rowEl.setAttribute('data-date-key', getLocalDateKey(manifest.createdAt));
-    }
-
-    rowEl.innerHTML = '';
-    const fullDt = formatFullDateTime(manifest.createdAt);
-    if (fullDt) rowEl.title = fullDt;
-
-    const senderSpan = document.createElement('span');
-    senderSpan.className = 'msg-sender';
-    senderSpan.textContent = `${senderLabel}: `;
-
-    const card = document.createElement('div');
-    card.className = 'ttm-chat-media-card';
-
-    if (manifest.previewBlurDataUrl && manifest.kind === 'photo') {
-      const thumb = document.createElement('img');
-      thumb.className = manifest.viewOnce
-        ? 'ttm-media-vault-thumb is-blurred'
-        : 'ttm-media-vault-thumb';
-      thumb.src = manifest.previewBlurDataUrl;
-      thumb.alt = senderLabel;
-      thumb.referrerPolicy = 'no-referrer';
-      card.appendChild(thumb);
-    }
-
-    const body = document.createElement('div');
-    body.className = 'ttm-chat-media-body';
-
-    const kindLabel =
-      manifest.kind === 'photo'
-        ? t('media.modePhoto')
-        : manifest.kind === 'audio'
-          ? t('media.modeVoice')
-          : t('media.modeClip');
-
-    const titleEl = document.createElement('div');
-    titleEl.className = 'ttm-chat-media-title';
-    titleEl.textContent = kindLabel;
-
-    const metaParts = [
-      formatCaptureSourceLabel(manifest.captureSource),
-      formatBytesCompact(manifest.totalBytes),
-    ];
-    if (manifest.durationMs && manifest.durationMs > 0) {
-      metaParts.push(formatDurationClock(manifest.durationMs));
-    }
-    if (manifest.viewOnce) {
-      metaParts.push(t('media.viewOnceTag'));
-    }
-    const prog = this.chatMediaTransferProgress.get(manifest.transferId);
-    if (prog && prog.phase !== 'completed') {
-      metaParts.push(
-        prog.phase === 'fallback_relay'
-          ? t('media.phaseFallbackRelay')
-          : prog.phase === 'failed'
-            ? t('media.phaseFailed')
-            : t('media.phaseSending', { percent: prog.percent || 0 })
-      );
-    }
-
-    const metaEl = document.createElement('div');
-    metaEl.className = 'ttm-chat-media-meta';
-    metaEl.textContent = metaParts.join(' · ');
-
-    body.appendChild(titleEl);
-    body.appendChild(metaEl);
-
-    const openBtn = document.createElement('button');
-    openBtn.type = 'button';
-    openBtn.className = 'ttm-btn-mini ttm-btn-mini-primary ttm-chat-media-open-btn';
-    openBtn.textContent =
-      manifest.kind === 'audio' || manifest.kind === 'video'
-        ? t('media.playBtn')
-        : t('media.openBtn');
-    openBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.openVaultMediaLightbox(manifest, senderLabel, true);
+    renderVaultMediaRowDom({
+      msgListEl: this.chatRefs.msgListEl,
+      manifest,
+      senderLabel,
+      isSelf,
+      progress: this.chatMediaTransferProgress.get(manifest.transferId),
+      onOpenLightbox: (m, label) => this.openVaultMediaLightbox(m, label, true),
+      onDeleteMedia: async (transferId) => {
+        await this.events.onDeleteVaultMedia?.(transferId);
+        this.removeVaultMedia(transferId);
+      },
+      onSyncBoundaries: () => syncConversationTimeBoundariesDom(this.chatRefs.msgListEl),
+      onScrollToBottom: () => this.scrollToBottom(),
     });
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'ttm-msg-del';
-    delBtn.textContent = '×';
-    delBtn.title = t('media.deleteLocalBtn');
-    delBtn.setAttribute('aria-label', t('media.deleteLocalBtn'));
-    delBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      await this.events.onDeleteVaultMedia?.(manifest.transferId);
-      this.removeVaultMedia(manifest.transferId);
-    });
-
-    card.appendChild(body);
-    card.appendChild(openBtn);
-
-    rowEl.appendChild(senderSpan);
-    rowEl.appendChild(card);
-    rowEl.appendChild(delBtn);
-
-    if (isNew) {
-      let insertBeforeNode: ChildNode | null = null;
-      const children = this.msgListEl.children;
-      for (let i = children.length - 1; i >= 0; i--) {
-        const child = children[i] as HTMLElement;
-        const childCreatedAt = child.getAttribute('data-created-at');
-        if (!childCreatedAt) continue;
-        if (childCreatedAt > manifest.createdAt) {
-          insertBeforeNode = child;
-        } else {
-          break;
-        }
-      }
-      if (insertBeforeNode) {
-        this.msgListEl.insertBefore(rowEl, insertBeforeNode);
-        this.syncConversationTimeBoundaries();
-      } else {
-        this.msgListEl.appendChild(rowEl);
-        this.syncConversationTimeBoundaries();
-        this.scrollToBottom();
-      }
-    }
   }
 
   // ====================================================================
-  // CAMADA 1: ENCONTROS & PRÁTICA (UI + CARTÃO DE MISSÃO + MODAL)
+  // CAMADA 1: ENCONTROS & PRÁTICA (UI + CARTÃO DE MISSÃO + MODAL LAZY)
   // ====================================================================
 
   public updateActivities(activities: Activity[], _myUid?: string): void {
     this.activities = Array.isArray(activities) ? [...activities] : [];
     this.datingPanel?.updateActivities(this.activities);
     this.renderChatMissionCard();
-    if (this.activeProfileTarget && this.publicProfileModalEl?.style.display === 'flex') {
+    if (this.activeProfileTarget && this.publicProfileModalRefs?.modalEl.style.display === 'flex') {
       const myUid = this.currentSession?.userId || '';
       const isSelf = Boolean(myUid && this.activeProfileTarget.uid === myUid);
       this.renderProfileActivitySection(this.activeProfileTarget, isSelf, false);
     }
-  }
-
-  private formatActivityTypeLabel(type: ActivityType): string {
-    switch (type) {
-      case 'coffee':
-        return t('activities.typeCoffee');
-      case 'walk':
-        return t('activities.typeWalk');
-      case 'culture':
-        return t('activities.typeCulture');
-      case 'debate':
-        return t('activities.typeDebate');
-      case 'interest':
-      default:
-        return t('activities.typeInterest');
-    }
-  }
-
-  private formatActivityStatusLabel(status: Activity['status']): string {
-    switch (status) {
-      case 'open':
-        return t('activities.statusOpen');
-      case 'modified':
-        return t('activities.statusModified');
-      case 'confirmed':
-        return t('activities.statusConfirmed');
-      case 'completed':
-        return t('activities.statusCompleted');
-      case 'cancelled':
-      default:
-        return t('activities.statusCancelled');
-    }
-  }
-
-  private toDatetimeLocalInputValue(ms: number): string {
-    const d = new Date(ms);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
-  private buildActivityProposalModal(): void {
-    this.activityModalEl = document.createElement('div');
-    this.activityModalEl.id = 'ttm-activity-modal';
-    this.activityModalEl.className = 'ttm-modal-backdrop';
-    this.activityModalEl.setAttribute('role', 'dialog');
-    this.activityModalEl.setAttribute('aria-modal', 'true');
-    this.activityModalEl.style.display = 'none';
-    this.activityModalEl.addEventListener('click', (e) => {
-      if (e.target === this.activityModalEl) {
-        this.closeActivityProposalModal();
-      }
-    });
-
-    const box = document.createElement('div');
-    box.className = 'ttm-modal-box ttm-activity-modal';
-
-    this.activityModalTitleEl = document.createElement('h2');
-    this.activityModalTitleEl.className = 'ttm-modal-title';
-    this.activityModalTitleEl.textContent = t('activities.proposeTitle');
-
-    this.activityModalFormEl = document.createElement('form');
-    this.activityModalFormEl.className = 'ttm-form ttm-activity-form';
-
-    const typeLabel = document.createElement('label');
-    typeLabel.className = 'ttm-field-label';
-    typeLabel.textContent = t('activities.typeLabel');
-    this.activityTypeSelectEl = document.createElement('select');
-    this.activityTypeSelectEl.className = 'ttm-input ttm-input-left';
-    const typeOptions: Array<{ value: ActivityType; key: TranslationKey }> = [
-      { value: 'coffee', key: 'activities.typeCoffee' },
-      { value: 'walk', key: 'activities.typeWalk' },
-      { value: 'culture', key: 'activities.typeCulture' },
-      { value: 'debate', key: 'activities.typeDebate' },
-      { value: 'interest', key: 'activities.typeInterest' },
-    ];
-    typeOptions.forEach((opt) => {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = t(opt.key);
-      this.activityTypeSelectEl.appendChild(o);
-    });
-
-    const descHead = document.createElement('div');
-    descHead.className = 'ttm-activity-label-row';
-    const descLabel = document.createElement('label');
-    descLabel.className = 'ttm-field-label';
-    descLabel.textContent = t('activities.descLabel');
-    this.activityDescCountEl = document.createElement('span');
-    this.activityDescCountEl.className = 'ttm-char-count';
-    this.activityDescCountEl.textContent = `0/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
-    descHead.appendChild(descLabel);
-    descHead.appendChild(this.activityDescCountEl);
-
-    this.activityDescInputEl = document.createElement('input');
-    this.activityDescInputEl.type = 'text';
-    this.activityDescInputEl.className = 'ttm-input ttm-input-left';
-    this.activityDescInputEl.maxLength = ACTIVITY_DESCRIPTION_MAX_LENGTH;
-    this.activityDescInputEl.placeholder = t('activities.descPlaceholder');
-    this.activityDescInputEl.required = true;
-    this.activityDescInputEl.addEventListener('input', () => {
-      this.activityDescCountEl.textContent = `${this.activityDescInputEl.value.length}/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
-    });
-
-    const locRow = document.createElement('div');
-    locRow.className = 'ttm-activity-grid-2';
-
-    const cityWrap = document.createElement('div');
-    cityWrap.className = 'ttm-activity-field';
-    const cityLabel = document.createElement('label');
-    cityLabel.className = 'ttm-field-label';
-    cityLabel.textContent = t('activities.cityLabel');
-    this.activityCityInputEl = document.createElement('input');
-    this.activityCityInputEl.type = 'text';
-    this.activityCityInputEl.className = 'ttm-input ttm-input-left';
-    this.activityCityInputEl.maxLength = ACTIVITY_CITY_MAX_LENGTH;
-    this.activityCityInputEl.placeholder = t('activities.cityPlaceholder');
-    this.activityCityInputEl.required = true;
-    cityWrap.appendChild(cityLabel);
-    cityWrap.appendChild(this.activityCityInputEl);
-
-    const spotWrap = document.createElement('div');
-    spotWrap.className = 'ttm-activity-field';
-    const spotLabel = document.createElement('label');
-    spotLabel.className = 'ttm-field-label';
-    spotLabel.textContent = t('activities.spotLabel');
-    this.activitySpotInputEl = document.createElement('input');
-    this.activitySpotInputEl.type = 'text';
-    this.activitySpotInputEl.className = 'ttm-input ttm-input-left';
-    this.activitySpotInputEl.maxLength = ACTIVITY_SPOT_MAX_LENGTH;
-    this.activitySpotInputEl.placeholder = t('activities.spotPlaceholder');
-    this.activitySpotInputEl.required = true;
-    spotWrap.appendChild(spotLabel);
-    spotWrap.appendChild(this.activitySpotInputEl);
-
-    locRow.appendChild(cityWrap);
-    locRow.appendChild(spotWrap);
-
-    const timeRow = document.createElement('div');
-    timeRow.className = 'ttm-activity-grid-2';
-
-    const schedWrap = document.createElement('div');
-    schedWrap.className = 'ttm-activity-field';
-    const schedLabel = document.createElement('label');
-    schedLabel.className = 'ttm-field-label';
-    schedLabel.textContent = t('activities.scheduledAtLabel');
-    this.activityScheduledInputEl = document.createElement('input');
-    this.activityScheduledInputEl.type = 'datetime-local';
-    this.activityScheduledInputEl.className = 'ttm-input ttm-input-left';
-    this.activityScheduledInputEl.required = true;
-    schedWrap.appendChild(schedLabel);
-    schedWrap.appendChild(this.activityScheduledInputEl);
-
-    const expWrap = document.createElement('div');
-    expWrap.className = 'ttm-activity-field';
-    const expLabel = document.createElement('label');
-    expLabel.className = 'ttm-field-label';
-    expLabel.textContent = t('activities.expiresLabel');
-    this.activityExpirySelectEl = document.createElement('select');
-    this.activityExpirySelectEl.className = 'ttm-input ttm-input-left';
-    const expOpts: Array<{ value: ActivityExpiryPreset; key: TranslationKey }> = [
-      { value: 'today', key: 'activities.expiryToday' },
-      { value: 'tomorrow', key: 'activities.expiryTomorrow' },
-      { value: 'weekend', key: 'activities.expiryWeekend' },
-      { value: 'custom', key: 'activities.expiryCustom' },
-    ];
-    expOpts.forEach((opt) => {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = t(opt.key);
-      this.activityExpirySelectEl.appendChild(o);
-    });
-    this.activityExpirySelectEl.addEventListener('change', () => {
-      this.activityCustomExpiryWrapEl.style.display =
-        this.activityExpirySelectEl.value === 'custom' ? 'flex' : 'none';
-    });
-    expWrap.appendChild(expLabel);
-    expWrap.appendChild(this.activityExpirySelectEl);
-
-    timeRow.appendChild(schedWrap);
-    timeRow.appendChild(expWrap);
-
-    this.activityCustomExpiryWrapEl = document.createElement('div');
-    this.activityCustomExpiryWrapEl.className = 'ttm-activity-field';
-    this.activityCustomExpiryWrapEl.style.display = 'none';
-    const customLabel = document.createElement('label');
-    customLabel.className = 'ttm-field-label';
-    customLabel.textContent = t('activities.customExpiryLabel');
-    this.activityCustomExpiryInputEl = document.createElement('input');
-    this.activityCustomExpiryInputEl.type = 'datetime-local';
-    this.activityCustomExpiryInputEl.className = 'ttm-input ttm-input-left';
-    this.activityCustomExpiryWrapEl.appendChild(customLabel);
-    this.activityCustomExpiryWrapEl.appendChild(this.activityCustomExpiryInputEl);
-
-    const privacyHint = document.createElement('div');
-    privacyHint.className = 'ttm-field-hint';
-    privacyHint.textContent = t('activities.noGpsHint');
-
-    this.activityModalErrorEl = document.createElement('div');
-    this.activityModalErrorEl.className = 'ttm-error';
-
-    const btnRow = document.createElement('div');
-    btnRow.className = 'ttm-modal-actions';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'ttm-btn ttm-btn-secondary';
-    cancelBtn.textContent = t('common.cancel');
-    cancelBtn.addEventListener('click', () => {
-      this.closeActivityProposalModal();
-    });
-
-    this.activityModalSubmitBtnEl = document.createElement('button');
-    this.activityModalSubmitBtnEl.type = 'submit';
-    this.activityModalSubmitBtnEl.className = 'ttm-btn ttm-btn-primary';
-    this.activityModalSubmitBtnEl.textContent = t('activities.submitProposalBtn');
-
-    btnRow.appendChild(cancelBtn);
-    btnRow.appendChild(this.activityModalSubmitBtnEl);
-
-    this.activityModalFormEl.appendChild(typeLabel);
-    this.activityModalFormEl.appendChild(this.activityTypeSelectEl);
-    this.activityModalFormEl.appendChild(descHead);
-    this.activityModalFormEl.appendChild(this.activityDescInputEl);
-    this.activityModalFormEl.appendChild(locRow);
-    this.activityModalFormEl.appendChild(timeRow);
-    this.activityModalFormEl.appendChild(this.activityCustomExpiryWrapEl);
-    this.activityModalFormEl.appendChild(privacyHint);
-    this.activityModalFormEl.appendChild(this.activityModalErrorEl);
-    this.activityModalFormEl.appendChild(btnRow);
-
-    this.activityModalFormEl.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      await this.handleActivityModalSubmit();
-    });
-
-    box.appendChild(this.activityModalTitleEl);
-    box.appendChild(this.activityModalFormEl);
-    this.activityModalEl.appendChild(box);
   }
 
   public openActivityProposalModal(opts: {
@@ -9407,83 +4678,82 @@ export class ChatUI {
     matchId?: string | null;
     defaultCity?: string;
   }): void {
-    if (!this.activityModalEl) return;
+    const refs = this.ensureActivityProposalModal();
     this.activityModalState = opts;
-    this.activityModalErrorEl.textContent = '';
+    refs.errorEl.textContent = '';
 
     const defaultSchedMs = Date.now() + 2 * 60 * 60_000;
     const defaultCustomExpMs = Date.now() + 48 * 60 * 60_000;
 
     if (opts.mode === 'edit' && opts.activity) {
       const act = opts.activity;
-      this.activityModalTitleEl.textContent = t('activities.editTitle');
-      this.activityModalSubmitBtnEl.textContent = t('activities.saveEditBtn');
-      this.activityTypeSelectEl.value = act.type;
-      this.activityDescInputEl.value = act.description;
-      this.activityCityInputEl.value = act.location.city;
-      this.activitySpotInputEl.value = act.location.publicSpot;
+      refs.titleEl.textContent = t('activities.editTitle');
+      refs.submitBtnEl.textContent = t('activities.saveEditBtn');
+      refs.typeSelectEl.value = act.type;
+      refs.descInputEl.value = act.description;
+      refs.cityInputEl.value = act.location.city;
+      refs.spotInputEl.value = act.location.publicSpot;
       const schedMs = Math.max(Date.now() + 15 * 60_000, toActivityMillis(act.scheduledAt) || defaultSchedMs);
-      this.activityScheduledInputEl.value = this.toDatetimeLocalInputValue(schedMs);
-      this.activityExpirySelectEl.value = 'tomorrow';
-      this.activityCustomExpiryInputEl.value = this.toDatetimeLocalInputValue(
+      refs.scheduledInputEl.value = formatDatetimeLocalValue(schedMs);
+      refs.expirySelectEl.value = 'tomorrow';
+      refs.customExpiryInputEl.value = formatDatetimeLocalValue(
         Math.max(defaultCustomExpMs, toActivityMillis(act.expiresAt) || defaultCustomExpMs)
       );
-      this.activityCustomExpiryWrapEl.style.display = 'none';
+      refs.customExpiryWrapEl.style.display = 'none';
     } else {
-      this.activityModalTitleEl.textContent = t('activities.proposeTitle');
-      this.activityModalSubmitBtnEl.textContent = t('activities.submitProposalBtn');
-      this.activityTypeSelectEl.value = 'coffee';
-      this.activityDescInputEl.value = '';
-      this.activityCityInputEl.value = opts.defaultCity || '';
-      this.activitySpotInputEl.value = '';
-      this.activityScheduledInputEl.value = this.toDatetimeLocalInputValue(defaultSchedMs);
-      this.activityExpirySelectEl.value = 'tomorrow';
-      this.activityCustomExpiryInputEl.value = this.toDatetimeLocalInputValue(defaultCustomExpMs);
-      this.activityCustomExpiryWrapEl.style.display = 'none';
+      refs.titleEl.textContent = t('activities.proposeTitle');
+      refs.submitBtnEl.textContent = t('activities.submitProposalBtn');
+      refs.typeSelectEl.value = 'coffee';
+      refs.descInputEl.value = '';
+      refs.cityInputEl.value = opts.defaultCity || '';
+      refs.spotInputEl.value = '';
+      refs.scheduledInputEl.value = formatDatetimeLocalValue(defaultSchedMs);
+      refs.expirySelectEl.value = 'tomorrow';
+      refs.customExpiryInputEl.value = formatDatetimeLocalValue(defaultCustomExpMs);
+      refs.customExpiryWrapEl.style.display = 'none';
     }
 
-    this.activityDescCountEl.textContent = `${this.activityDescInputEl.value.length}/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
-    this.activityModalSubmitBtnEl.disabled = false;
-    this.activityModalEl.style.display = 'flex';
+    refs.descCountEl.textContent = `${refs.descInputEl.value.length}/${ACTIVITY_DESCRIPTION_MAX_LENGTH}`;
+    refs.submitBtnEl.disabled = false;
+    refs.modalEl.style.display = 'flex';
   }
 
   public closeActivityProposalModal(): void {
     this.activityModalState = null;
-    if (this.activityModalEl) {
-      this.activityModalEl.style.display = 'none';
+    if (this.activityModalRefs) {
+      this.activityModalRefs.modalEl.style.display = 'none';
     }
   }
 
   private async handleActivityModalSubmit(): Promise<void> {
     const state = this.activityModalState;
-    if (!state) return;
+    const refs = this.activityModalRefs;
+    if (!state || !refs) return;
 
-    this.activityModalErrorEl.textContent = '';
-    const type = (this.activityTypeSelectEl.value as ActivityType) || 'coffee';
-    const description = this.activityDescInputEl.value.trim();
-    const city = this.activityCityInputEl.value.trim();
-    const publicSpot = this.activitySpotInputEl.value.trim();
-    const scheduledAtMs = new Date(this.activityScheduledInputEl.value).getTime();
-    const expiryPreset = (this.activityExpirySelectEl.value as ActivityExpiryPreset) || 'tomorrow';
+    refs.errorEl.textContent = '';
+    const type = (refs.typeSelectEl.value as ActivityType) || 'coffee';
+    const description = refs.descInputEl.value.trim();
+    const city = refs.cityInputEl.value.trim();
+    const publicSpot = refs.spotInputEl.value.trim();
+    const scheduledAtMs = new Date(refs.scheduledInputEl.value).getTime();
+    const expiryPreset = (refs.expirySelectEl.value as ActivityExpiryPreset) || 'tomorrow';
     const customExpiresAtMs =
-      expiryPreset === 'custom'
-        ? new Date(this.activityCustomExpiryInputEl.value).getTime()
-        : undefined;
+      expiryPreset === 'custom' ? new Date(refs.customExpiryInputEl.value).getTime() : undefined;
 
     if (!description || !city || !publicSpot) {
-      this.activityModalErrorEl.textContent = t('activities.errMissingFields');
+      refs.errorEl.textContent = t('activities.errMissingFields');
       return;
     }
     if (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= Date.now() + 60_000) {
-      this.activityModalErrorEl.textContent = t('activities.errInvalidScheduled');
+      refs.errorEl.textContent = t('activities.errInvalidScheduled');
       return;
     }
     if (expiryPreset === 'custom' && (!customExpiresAtMs || customExpiresAtMs <= Date.now())) {
-      this.activityModalErrorEl.textContent = t('activities.errInvalidExpiry');
+      refs.errorEl.textContent = t('activities.errInvalidExpiry');
       return;
     }
 
-    this.activityModalSubmitBtnEl.disabled = true;
+    refs.submitBtnEl.disabled = true;
     try {
       if (state.mode === 'edit' && state.activity) {
         if (!this.events.onProposeActivityAlternative) return;
@@ -9516,8 +4786,8 @@ export class ChatUI {
         this.showTemporaryNotice(t('activities.createdNotice'));
       }
     } catch (err) {
-      this.activityModalErrorEl.textContent = this.extractReadableError(err);
-      this.activityModalSubmitBtnEl.disabled = false;
+      refs.errorEl.textContent = this.extractReadableError(err);
+      refs.submitBtnEl.disabled = false;
     }
   }
 
@@ -9526,11 +4796,12 @@ export class ChatUI {
     isSelf: boolean,
     isLegacyTarget: boolean
   ): void {
-    if (!this.profileActivityBoxEl) return;
+    const refs = this.publicProfileModalRefs;
+    if (!refs) return;
     const myUid = this.currentSession?.userId || '';
     if (isSelf || isLegacyTarget || !myUid || !this.currentSession?.talk2tmId) {
-      this.profileActivityBoxEl.style.display = 'none';
-      this.profileActivityBoxEl.innerHTML = '';
+      refs.activityBoxEl.style.display = 'none';
+      refs.activityBoxEl.innerHTML = '';
       return;
     }
 
@@ -9544,12 +4815,12 @@ export class ChatUI {
       (target.source === 'chat' && Boolean(connectedConvId));
 
     const existing = findActiveActivityWithPeer(this.activities, myUid, target.uid, Date.now());
-    this.profileActivityBoxEl.innerHTML = '';
+    refs.activityBoxEl.innerHTML = '';
 
     const title = document.createElement('div');
     title.className = 'ttm-public-profile-note-label';
     title.textContent = t('activities.sectionHeading');
-    this.profileActivityBoxEl.appendChild(title);
+    refs.activityBoxEl.appendChild(title);
 
     if (existing) {
       const card = document.createElement('div');
@@ -9559,10 +4830,10 @@ export class ChatUI {
       head.className = 'ttm-profile-activity-head';
       const typeChip = document.createElement('span');
       typeChip.className = 'ttm-mission-type-chip';
-      typeChip.textContent = this.formatActivityTypeLabel(existing.type);
+      typeChip.textContent = formatDatingActivityTypeLabel(existing.type);
       const statusBadge = document.createElement('span');
       statusBadge.className = `ttm-mission-status-badge is-${existing.status}`;
-      statusBadge.textContent = this.formatActivityStatusLabel(existing.status);
+      statusBadge.textContent = formatDatingActivityStatusLabel(existing.status);
       head.appendChild(typeChip);
       head.appendChild(statusBadge);
 
@@ -9618,8 +4889,8 @@ export class ChatUI {
       if (actions.childElementCount > 0) {
         card.appendChild(actions);
       }
-      this.profileActivityBoxEl.appendChild(card);
-      this.profileActivityBoxEl.style.display = 'flex';
+      refs.activityBoxEl.appendChild(card);
+      refs.activityBoxEl.style.display = 'flex';
       return;
     }
 
@@ -9638,8 +4909,8 @@ export class ChatUI {
           defaultCity: target.city || '',
         });
       });
-      this.profileActivityBoxEl.appendChild(proposeBtn);
-      this.profileActivityBoxEl.style.display = 'flex';
+      refs.activityBoxEl.appendChild(proposeBtn);
+      refs.activityBoxEl.style.display = 'flex';
       return;
     }
 
@@ -9695,319 +4966,57 @@ export class ChatUI {
       });
 
       row.appendChild(interestBtn);
-      this.profileActivityBoxEl.appendChild(row);
-      this.profileActivityBoxEl.style.display = 'flex';
+      refs.activityBoxEl.appendChild(row);
+      refs.activityBoxEl.style.display = 'flex';
       return;
     }
 
-    this.profileActivityBoxEl.style.display = 'none';
+    refs.activityBoxEl.style.display = 'none';
   }
 
   private renderChatMissionCard(): void {
-    if (!this.chatMissionCardEl) return;
-    const myUid = this.currentSession?.userId || '';
-    const convId = this.currentSession?.conversationId || '';
-    if (!myUid || !convId || !this.currentSession?.talk2tmId || this.isChatBlocked) {
-      this.chatMissionCardEl.style.display = 'none';
-      this.chatMissionCardEl.innerHTML = '';
-      return;
-    }
-
-    const act = findActiveActivityForConversation(
-      this.activities,
-      myUid,
-      convId,
-      this.currentChatPartnerUid || undefined,
-      Date.now()
-    );
-    if (!act) {
-      this.chatMissionCardEl.style.display = 'none';
-      this.chatMissionCardEl.innerHTML = '';
-      return;
-    }
-
-    this.chatMissionCardEl.innerHTML = '';
-    this.chatMissionCardEl.style.display = 'flex';
-
-    // Header: type + status + confirmations progress
-    const header = document.createElement('div');
-    header.className = 'ttm-mission-header';
-
-    const leftTags = document.createElement('div');
-    leftTags.className = 'ttm-mission-tags';
-
-    const typeChip = document.createElement('span');
-    typeChip.className = 'ttm-mission-type-chip';
-    typeChip.textContent = this.formatActivityTypeLabel(act.type);
-
-    const statusBadge = document.createElement('span');
-    statusBadge.className = `ttm-mission-status-badge is-${act.status}`;
-    statusBadge.textContent = this.formatActivityStatusLabel(act.status);
-
-    leftTags.appendChild(typeChip);
-    leftTags.appendChild(statusBadge);
-
-    const acceptedCount = act.participantIds.filter((u) => act.confirmations[u] === 'accepted').length;
-    const countChip = document.createElement('span');
-    countChip.className = 'ttm-mission-confirm-count';
-    countChip.textContent = t('activities.confirmationsCount', {
-      accepted: acceptedCount,
-      total: act.participantIds.length,
-    });
-
-    header.appendChild(leftTags);
-    header.appendChild(countChip);
-
-    // Body: description + publicSpot/city + scheduledAt
-    const descEl = document.createElement('div');
-    descEl.className = 'ttm-mission-desc';
-    descEl.textContent = act.description;
-
-    const metaEl = document.createElement('div');
-    metaEl.className = 'ttm-mission-meta';
-    metaEl.textContent = `${act.location.publicSpot}, ${act.location.city} · ${formatFullDateTime(act.scheduledAt)}`;
-
-    this.chatMissionCardEl.appendChild(header);
-    this.chatMissionCardEl.appendChild(descEl);
-    this.chatMissionCardEl.appendChild(metaEl);
-
-    // Actions row
-    if (act.status === 'open' || act.status === 'modified' || act.status === 'confirmed') {
-      const actionsRow = document.createElement('div');
-      actionsRow.className = 'ttm-mission-actions';
-
-      const myConf = act.confirmations[myUid];
-      if ((act.status === 'open' || act.status === 'modified') && myConf !== 'accepted') {
-        const confirmBtn = document.createElement('button');
-        confirmBtn.type = 'button';
-        confirmBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-        confirmBtn.textContent = t('activities.confirmBtn');
-        confirmBtn.addEventListener('click', async () => {
-          confirmBtn.disabled = true;
-          try {
-            await this.events.onConfirmActivityProposal?.(act.activityId, 'accepted');
-            this.showTemporaryNotice(t('activities.confirmedNotice'));
-          } catch (err) {
-            confirmBtn.disabled = false;
-            this.showTemporaryNotice(this.extractReadableError(err));
+    if (!this.chatRefs?.chatMissionCardEl) return;
+    renderChatMissionCardDom({
+      cardEl: this.chatRefs.chatMissionCardEl,
+      myUid: this.currentSession?.userId || '',
+      convId: this.currentSession?.conversationId || '',
+      hasTalk2tmId: Boolean(this.currentSession?.talk2tmId),
+      isChatBlocked: this.isChatBlocked,
+      activities: this.activities,
+      currentChatPartnerUid: this.currentChatPartnerUid,
+      pendingCancelActivityId: this.pendingCancelActivityId,
+      onConfirmProposal: async (activityId) => {
+        await this.events.onConfirmActivityProposal?.(activityId, 'accepted');
+      },
+      onOpenEditModal: (act) => this.openActivityProposalModal({ mode: 'edit', activity: act }),
+      onRequestCancelToggle: (activityId) => {
+        this.pendingCancelActivityId = activityId;
+        if (this.pendingCancelActivityTimerId) clearTimeout(this.pendingCancelActivityTimerId);
+        this.pendingCancelActivityTimerId = setTimeout(() => {
+          if (this.pendingCancelActivityId === activityId) {
+            this.pendingCancelActivityId = null;
+            this.renderChatMissionCard();
           }
-        });
-        actionsRow.appendChild(confirmBtn);
-      }
-
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'ttm-btn-mini';
-      editBtn.textContent = t('activities.proposeEditBtn');
-      editBtn.addEventListener('click', () => {
-        this.openActivityProposalModal({ mode: 'edit', activity: act });
-      });
-      actionsRow.appendChild(editBtn);
-
-      const isCancelConfirm = this.pendingCancelActivityId === act.activityId;
-      const cancelBtn = document.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className = isCancelConfirm
-        ? 'ttm-btn-mini ttm-btn-mini-danger is-confirming'
-        : 'ttm-btn-mini ttm-btn-mini-danger';
-      cancelBtn.textContent = isCancelConfirm
-        ? t('activities.cancelConfirmBtn')
-        : t('activities.cancelBtn');
-      cancelBtn.addEventListener('click', async () => {
-        if (this.pendingCancelActivityId !== act.activityId) {
-          this.pendingCancelActivityId = act.activityId;
-          if (this.pendingCancelActivityTimerId) clearTimeout(this.pendingCancelActivityTimerId);
-          this.pendingCancelActivityTimerId = setTimeout(() => {
-            if (this.pendingCancelActivityId === act.activityId) {
-              this.pendingCancelActivityId = null;
-              this.renderChatMissionCard();
-            }
-          }, 4000);
-          this.renderChatMissionCard();
-          return;
-        }
+        }, 4000);
+        this.renderChatMissionCard();
+      },
+      onConfirmCancelProposal: async (activityId) => {
         if (this.pendingCancelActivityTimerId) {
           clearTimeout(this.pendingCancelActivityTimerId);
           this.pendingCancelActivityTimerId = null;
         }
         this.pendingCancelActivityId = null;
-        cancelBtn.disabled = true;
-        try {
-          await this.events.onCancelActivityProposal?.(act.activityId);
-          this.showTemporaryNotice(t('activities.cancelledNotice'));
-        } catch (err) {
-          cancelBtn.disabled = false;
-          this.showTemporaryNotice(this.extractReadableError(err));
-        }
-      });
-      actionsRow.appendChild(cancelBtn);
-
-      this.chatMissionCardEl.appendChild(actionsRow);
-    }
-
-    // Check-in presencial (apenas quando status == 'confirmed')
-    if (act.status === 'confirmed') {
-      const checkInRow = document.createElement('div');
-      checkInRow.className = 'ttm-mission-checkin-row';
-
-      if (act.creatorId === myUid) {
-        const localCode = getLocalActivityCheckInCode(myUid, act.activityId);
-        const peerVerified = act.checkIn.verifiedBy.some((u) => u !== myUid);
-
-        const codeInfo = document.createElement('div');
-        codeInfo.className = 'ttm-mission-checkin-creator';
-
-        const codeLabel = document.createElement('span');
-        codeLabel.className = 'ttm-mission-checkin-label';
-        codeLabel.textContent = localCode
-          ? t('activities.creatorCodeLabel', { code: formatActivityCodeForDisplay(localCode) })
-          : t('activities.creatorCodeMissing');
-
-        codeInfo.appendChild(codeLabel);
-
-        if (localCode) {
-          const copyBtn = document.createElement('button');
-          copyBtn.type = 'button';
-          copyBtn.className = 'ttm-btn-mini';
-          copyBtn.textContent = t('activities.copyCodeBtn');
-          copyBtn.addEventListener('click', () => {
-            if (typeof navigator !== 'undefined' && navigator.clipboard) {
-              void navigator.clipboard.writeText(localCode).then(() => {
-                this.showTemporaryNotice(t('activities.codeCopiedNotice'));
-              }).catch(() => {});
-            }
-          });
-          codeInfo.appendChild(copyBtn);
-        }
-
-        const statusNote = document.createElement('span');
-        statusNote.className = peerVerified
-          ? 'ttm-mission-verified-tag is-verified'
-          : 'ttm-mission-verified-tag';
-        statusNote.textContent = peerVerified
-          ? t('activities.peerCheckedInLabel')
-          : t('activities.awaitingPeerCheckInLabel');
-
-        checkInRow.appendChild(codeInfo);
-        checkInRow.appendChild(statusNote);
-      } else {
-        const amVerified = act.checkIn.verifiedBy.includes(myUid);
-        if (amVerified) {
-          const doneTag = document.createElement('div');
-          doneTag.className = 'ttm-mission-verified-tag is-verified';
-          doneTag.textContent = t('activities.selfCheckedInLabel');
-          checkInRow.appendChild(doneTag);
-        } else {
-          const inputWrap = document.createElement('div');
-          inputWrap.className = 'ttm-mission-checkin-form';
-          const codeInput = document.createElement('input');
-          codeInput.type = 'text';
-          codeInput.className = 'ttm-input ttm-input-left ttm-mission-code-input';
-          codeInput.placeholder = t('activities.enterCodePlaceholder');
-          codeInput.maxLength = 20;
-          codeInput.autocomplete = 'off';
-
-          const verifyBtn = document.createElement('button');
-          verifyBtn.type = 'button';
-          verifyBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-          verifyBtn.textContent = t('activities.verifyCheckInBtn');
-
-          const errEl = document.createElement('div');
-          errEl.className = 'ttm-mission-checkin-err';
-
-          verifyBtn.addEventListener('click', async () => {
-            errEl.textContent = '';
-            const raw = codeInput.value.trim();
-            if (!raw) {
-              errEl.textContent = t('activities.errInvalidCheckInCode');
-              return;
-            }
-            verifyBtn.disabled = true;
-            try {
-              await this.events.onVerifyActivityCheckIn?.(act.activityId, raw);
-              this.showTemporaryNotice(t('activities.checkInVerifiedNotice'));
-            } catch (err) {
-              verifyBtn.disabled = false;
-              const msg = err instanceof Error ? err.message : '';
-              if (msg.startsWith('activity/checkin-cooldown:')) {
-                const secs = msg.split(':')[1] || '60';
-                errEl.textContent = t('activities.errCheckInCooldown', { seconds: secs });
-              } else if (msg === 'activity/checkin-invalid-code') {
-                errEl.textContent = t('activities.errInvalidCheckInCode');
-              } else {
-                errEl.textContent = this.extractReadableError(err);
-              }
-            }
-          });
-
-          inputWrap.appendChild(codeInput);
-          inputWrap.appendChild(verifyBtn);
-          checkInRow.appendChild(inputWrap);
-          checkInRow.appendChild(errEl);
-        }
-      }
-
-      this.chatMissionCardEl.appendChild(checkInRow);
-    }
-
-    // Feedback privado pós-encontro (`now >= scheduledAt`)
-    if (isActivityFeedbackPendingForUser(act, myUid, Date.now())) {
-      const fbRow = document.createElement('div');
-      fbRow.className = 'ttm-mission-feedback-row';
-
-      const fbTitle = document.createElement('div');
-      fbTitle.className = 'ttm-mission-feedback-title';
-      fbTitle.textContent = t('activities.feedbackPrompt');
-
-      const fbChecks = document.createElement('div');
-      fbChecks.className = 'ttm-mission-feedback-checks';
-
-      const attendedLabel = document.createElement('label');
-      attendedLabel.className = 'ttm-mission-fb-toggle';
-      const attendedCheck = document.createElement('input');
-      attendedCheck.type = 'checkbox';
-      attendedCheck.checked = true;
-      const attendedText = document.createElement('span');
-      attendedText.textContent = t('activities.feedbackAttended');
-      attendedLabel.appendChild(attendedCheck);
-      attendedLabel.appendChild(attendedText);
-
-      const alignedLabel = document.createElement('label');
-      alignedLabel.className = 'ttm-mission-fb-toggle';
-      const alignedCheck = document.createElement('input');
-      alignedCheck.type = 'checkbox';
-      alignedCheck.checked = true;
-      const alignedText = document.createElement('span');
-      alignedText.textContent = t('activities.feedbackAligned');
-      alignedLabel.appendChild(alignedCheck);
-      alignedLabel.appendChild(alignedText);
-
-      const saveFbBtn = document.createElement('button');
-      saveFbBtn.type = 'button';
-      saveFbBtn.className = 'ttm-btn-mini ttm-btn-mini-primary';
-      saveFbBtn.textContent = t('activities.feedbackSaveBtn');
-      saveFbBtn.addEventListener('click', async () => {
-        saveFbBtn.disabled = true;
-        try {
-          await this.events.onSubmitActivityPrivateFeedback?.(act.activityId, {
-            attended: attendedCheck.checked,
-            aligned: alignedCheck.checked,
-          });
-          this.showTemporaryNotice(t('activities.feedbackSavedNotice'));
-          this.renderChatMissionCard();
-        } catch (err) {
-          saveFbBtn.disabled = false;
-          this.showTemporaryNotice(this.extractReadableError(err));
-        }
-      });
-
-      fbChecks.appendChild(attendedLabel);
-      fbChecks.appendChild(alignedLabel);
-      fbChecks.appendChild(saveFbBtn);
-
-      fbRow.appendChild(fbTitle);
-      fbRow.appendChild(fbChecks);
-      this.chatMissionCardEl.appendChild(fbRow);
-    }
+        await this.events.onCancelActivityProposal?.(activityId);
+      },
+      onVerifyCheckIn: async (activityId, code) => {
+        await this.events.onVerifyActivityCheckIn?.(activityId, code);
+      },
+      onSubmitPrivateFeedback: async (activityId, input) => {
+        await this.events.onSubmitActivityPrivateFeedback?.(activityId, input);
+        this.renderChatMissionCard();
+      },
+      onShowNotice: (text) => this.showTemporaryNotice(text),
+      extractError: (err) => this.extractReadableError(err),
+    });
   }
 }

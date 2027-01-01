@@ -44,91 +44,30 @@ import {
   createActivityProposal,
   proposeActivityAlternative,
   submitActivityPrivateFeedback,
-  subscribeToUserActivities,
   verifyActivityCheckIn,
 } from './activities';
 import {
   clearLocalCachedUserPrivacy,
-  ensureInitialPublicDirectorySync,
-  fetchExplorableProfileDetails,
-  fetchPublicDirectoryPeople,
   getDefaultUserPrivacy,
-  loadLocalCachedUserPrivacy,
   loadUserPrivacySettings,
-  resolveUsernameToProfileTarget,
-  saveAndSyncUserPrivacy,
-  syncPublicDirectoryPhotoIfEnabled,
 } from './privacy';
 import {
-  blockUserConnection,
-  checkAndRecordMessageBurst,
-  isLocallyBlockedPair,
-  loadLocalBlockedUids,
-  submitModerationReport,
-  subscribeToUserBlocks,
-} from './safety';
-import {
-  buildDatingMatchId,
-  cacheCandidatePhotoUrl,
-  clearDatingSessionMemory,
   clearLocalDatingCachesForUser,
-  discoverDatingProfiles,
-  ensureConversationForDatingMatch,
-  getDatingMatchPartner,
-  getOwnApprovedPhotoUrl,
-  getOwnCachedPhotoUrl,
-  getOwnDatingProfile,
-  invalidateCandidatePhotoUrl,
-  getUnmatchedConversationIds,
-  getUnseenDatingMatches,
-  loadLocalDatingMatches,
-  loadSavedDatingFilters,
+  clearDatingSessionMemory,
   loadSavedDatingProfile,
-  markDatingMatchChatStarted,
-  markDatingMatchSeen,
-  recordDatingEvaluation,
-  removeOwnDatingPhoto,
-  saveLocalDatingFilters,
-  saveLocalDatingMatches,
-  sendSecretDatingLike,
-  setDatingProfileVisibility,
-  subscribeToDatingMatchById,
-  subscribeToDatingMatches,
-  unmatchDatingConnection,
-  updateOwnDatingPhoto,
-  upsertOwnDatingProfileWithSyncMeta,
-  validateDatingFilters,
 } from './dating';
-import { DatingPhotoError, probeFirebaseStorageAvailability, StorageAvailabilityResult } from './media/photo';
+import { StorageAvailabilityResult } from './media/photo';
 import { MediaExchangeCoordinator, type ProcessedMediaAsset } from './media/engine';
 import { deleteAccountVaultMemory } from './media/engine/vault';
-import {
-  canUseWebNotifications,
-  dispatchDiscreetNotification,
-  getWebNotificationPermission,
-  hasJitPermissionPrompted,
-  markJitPermissionPrompted,
-  requestWebNotificationPermission,
-  shouldShowJitPermissionPrompt,
-  syncAppBadge,
-} from './notifications';
+import { dispatchDiscreetNotification } from './notifications';
 import { recordFunnelMilestoneIfNeeded, recordUserWeeklyActivityIfNeeded } from './growth';
 import {
-  attributeRegistrationReferral,
-  buildCanonicalReferralUrl,
-  buildDirectUsernameInviteUrl,
-  buildWhatsAppReferralShareUrl,
   clearPendingInviteUsername,
-  clearPendingReferralCode,
-  deriveDeterministicReferralCode,
   extractInviteUsernameFromSearch,
   extractReferralCodeFromSearch,
-  fetchOwnReferralMetrics,
   fetchPublicReferralInvite,
   getPendingInviteUsername,
-  getPendingReferralCode,
   incrementOwnReferralShareCount,
-  loadCachedReferralMetrics,
   savePendingInviteUsername,
   savePendingReferralCode,
 } from './referral';
@@ -162,8 +101,6 @@ import {
   clearBilateralLocalStores,
   clearInMemoryHiddenMessageCache,
   clearAccountScopedIndexedDBData,
-  getPendingPhotoUpload,
-  clearPendingPhotoUpload,
 } from './storage/indexeddb';
 import {
   initFirebase,
@@ -187,27 +124,11 @@ import {
   fetchLatestMessagesFromServer,
   fetchChannelMetadataFromServer,
   getConversationById,
-  getOrCreateConversation,
-  sendConversationInviteByPhone,
-  sendConversationInviteByUsername,
-  sendConversationInviteToPublicUser,
-  fetchUserProfileByTalk2tmId,
-  acceptConversationInvite,
-  declineConversationInvite,
-  cancelConversationInvite,
-  subscribeToIncomingInvites,
-  subscribeToOutgoingInvites,
-  subscribeToUserConversations,
-  subscribeToOwnUserProfile,
 } from './firebase/firestore';
+import type { AdminUsersPageResult } from './firebase/admin';
 import {
-  attemptAdminCameraAccess,
-  warmAdminIsolatedClient,
-  type AdminUsersPageResult,
-} from './firebase/admin';
-import {
-  hasUnreadIncomingMessage,
   getSelfLastReadFromChannel,
+  hasUnreadIncomingMessage,
   maxIsoDate,
   normalizeAndDeduplicateMessages,
 } from './utils/unread';
@@ -221,36 +142,94 @@ import {
   authenticateVaultIdentity,
   checkCurrentEmailActivation,
   completeEmailActivationInApp,
-  completeEmailPasswordlessSignIn,
-  completePasswordResetInApp,
-  deleteOwnAccountCompletely,
   findLocalIdentitiesByPin,
   forgetAccountFromDevice,
-  formatPinLockoutError,
-  getActiveVaultPinLengths,
   getAllLocalIdentities,
   getDefaultVaultProvider,
-  getLocalIdentity,
   getLocalOnboardingProgress,
   getPinAttemptStatus,
-  loginWithIdentifierAndPin,
-  recordFailedPinAttempt,
-  registerAccountWithEmail,
-  requestEmailPasswordlessLink,
-  resendEmailActivationLink,
-  resetPinAttemptGuard,
-  restoreLocalIdentity,
-  rotateCleanLocalPin,
-  sendRecoveryEmailLink,
-  signInWithGooglePopupAccount,
-  syncPortableAuthInBackground,
-  unsealAuthSecretWithPin,
-  updateLocalPinForAccount,
-  upsertLocalIdentity,
-  verifyInAppPasswordResetCode,
   linkCurrentUserWithGoogle,
   LocalIdentity,
+  recordFailedPinAttempt,
+  restoreLocalIdentity,
+  sendRecoveryEmailLink,
+  syncPortableAuthInBackground,
+  unsealAuthSecretWithPin,
+  verifyInAppPasswordResetCode,
 } from './identity';
+import {
+  type AuthOnboardingContext,
+  handleCancelPendingActivationFlow,
+  handleChangeLocalPinFlow,
+  handleCheckEmailActivationFlow,
+  handleCompleteEmailPasswordlessLinkFlow,
+  handleCompleteInAppPasswordResetFlow,
+  handleCreateIdentityFlow,
+  handleDeleteOwnAccountFlow,
+  handleGoogleOneClickAuthFlow,
+  handleLoginWithIdentifierFlow,
+  handleRequestEmailPasswordlessLinkFlow,
+  handleResendActivationEmailFlow,
+  tryUnlockCustomPinFromCalculatorFlow,
+  unlockChatWithPasswordFlow,
+} from './app/auth-onboarding';
+import {
+  attachConnectHubListenersFlow,
+  type ConnectHubContext,
+  handleAcceptInviteFlow,
+  handleCancelInviteFlow,
+  handleDeclineInviteFlow,
+  handleFetchExplorableProfileFlow,
+  handleInviteDirectoryPersonFlow,
+  handleInviteExplorableProfileFlow,
+  handleLoadAccountPrivacyFlow,
+  handleLoadPublicDirectoryFlow,
+  handlePrefillChatConversationFlow,
+  handleSaveAccountPrivacyFlow,
+  handleSendInviteFlow,
+  maybeOpenPendingDirectInviteSheetFlow,
+  openBilateralHubFlow,
+  preloadLocalHubConversationsFlow,
+  renderConnectHubDataFlow,
+  stopConnectHubListenersFlow,
+} from './app/connect-hub';
+import {
+  attachActiveChatMatchGuardFlow,
+  attachActivitiesSubscriptionFlow,
+  attachOwnProfileSuspensionGuardFlow,
+  attachUserBlocksSubscriptionFlow,
+  type DatingSafetyContext,
+  filterUnblockedDatingMatchesHelper,
+  getConversationPartnerUidHelper,
+  handleBlockUserFlow,
+  handleDiscoverDatingFlow,
+  handleEvaluateDatingProfileFlow,
+  handleLikeDatingCandidateFlow,
+  handleLoadDatingWorkspaceFlow,
+  handleMarkDatingMatchSeenFlow,
+  handleOpenDatingMatchChatFlow,
+  handleRemoveDatingPhotoFlow,
+  handleReportTargetFlow,
+  handleSaveDatingProfileFlow,
+  handleSetDatingVisibilityFlow,
+  handleUnmatchDatingFlow,
+  handleUploadDatingPhotoFlow,
+  isPeerBlockedHelper,
+  syncBlockedStateAcrossViewsHelper,
+  upsertLocalHubActivityFlow,
+} from './app/dating-safety';
+import {
+  isInviteVisibleInCurrentViewFlow,
+  maybePresentIncomingInvitePillFlow,
+  maybePresentMessageLivePillFlow,
+  maybePromptJitNotificationsFlow,
+  type MediaNotificationsContext,
+  processMonitorNotificationCandidatesFlow,
+  registerAppServiceWorker,
+  startMediaCoordinatorIfEligibleFlow,
+  surfacePendingAlertsAfterGateFlow,
+  syncUnifiedAppBadgeFlow,
+} from './app/media-notifications';
 
 /**
  * Filtra mensagens da fila offline (outbox) pertencentes estritamente ao utilizador autenticado atual,
@@ -334,6 +313,7 @@ export class Talk2TMApp {
   private currentPrivacySettings: UserPrivacySettings | null = null;
   private resolvedDirectLinkKey: string | null = null;
   private mediaCoordinator: MediaExchangeCoordinator = new MediaExchangeCoordinator();
+  private hasScheduledPostUnlockWarmups: boolean = false;
 
   constructor(container: HTMLElement) {
     this.appSettings = loadSettings();
@@ -401,16 +381,11 @@ export class Talk2TMApp {
           ? this.currentSession.userId
           : currentAuth?.uid || this.currentSession.userId;
 
-        // 1. Marca tombstone no armazenamento local/IndexedDB para o canal ativo
         hideMessagesLocally(channelId, messageIds);
-        // 2. Remove do IndexedDB local
         await deleteLocalMessages(messageIds);
-        // 3. Se houver mensagens no outbox ainda pendentes, remove para não enviar após apagadas
         for (const id of messageIds) {
           await removeFromOutbox(id).catch(() => {});
         }
-        // 4. Marca na nuvem como apagada para este usuário (Opção 2 - deletedFor: [uid])
-        // Garante que, ao abrir a conta em qualquer outro aparelho, as mensagens não reapareçam
         if (effectiveUid) {
           markFirestoreMessagesDeletedForUser(channelId, messageIds, effectiveUid, isConv).catch((e) => {
             console.warn('Erro ao sincronizar exclusão com o Firestore:', e);
@@ -693,13 +668,275 @@ export class Talk2TMApp {
     this.setupNetworkMonitoring();
     this.setupActivityListeners();
     this.registerServiceWorker();
-    prefetchLocaleChunks();
+  }
+
+  private schedulePostUnlockWarmups(): void {
+    if (this.hasScheduledPostUnlockWarmups) return;
+    this.hasScheduledPostUnlockWarmups = true;
+    const runWarmups = (): void => {
+      prefetchLocaleChunks();
+      void import('./firebase/admin')
+        .then((m) => m.warmAdminIsolatedClient())
+        .catch(() => {});
+    };
+    const idleApi =
+      typeof window !== 'undefined'
+        ? (
+            window as Window & {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+            }
+          ).requestIdleCallback
+        : undefined;
+    if (typeof idleApi === 'function') {
+      idleApi(runWarmups, { timeout: 2500 });
+    } else {
+      setTimeout(runWarmups, 0);
+    }
+  }
+
+  private createAuthOnboardingContext(): AuthOnboardingContext {
+    return {
+      ui: this.ui,
+      getCurrentSession: () => this.currentSession,
+      hasAdminOverlay: () => Boolean(this.adminOverlayController),
+      getIsCheckingCustomPin: () => this.isCheckingCustomPin,
+      setIsCheckingCustomPin: (val) => {
+        this.isCheckingCustomPin = val;
+      },
+      getIsEphemeralSession: () => this.isEphemeralSession,
+      getActiveUnlockPin: () => this.activeUnlockPin,
+      setActiveUnlockPin: (pin) => {
+        this.activeUnlockPin = pin;
+      },
+      getPendingActivationIdentity: () => this.pendingActivationIdentity,
+      setPendingActivationIdentity: (id) => {
+        this.pendingActivationIdentity = id;
+      },
+      getPendingActivationPin: () => this.pendingActivationPin,
+      setPendingActivationPin: (pin) => {
+        this.pendingActivationPin = pin;
+      },
+      getPendingEmailLinkHref: () => this.pendingEmailLinkHref,
+      setPendingEmailLinkHref: (href) => {
+        this.pendingEmailLinkHref = href;
+      },
+      getHubConversationIds: () => this.hubConversations.map((c) => c.conversationId),
+      unlockWithLocalIdentity: (identity, pin, options) =>
+        this.unlockWithLocalIdentity(identity, pin, options),
+      closeCurrentSessionBeforeAccountChange: () => this.closeCurrentSessionBeforeAccountChange(),
+      resetSessionStateForSwitch: (options) => this.resetSessionStateForSwitch(options),
+      abortActiveDatingPhotoUpload: () => this.abortActiveDatingPhotoUpload(),
+      startMediaCoordinatorIfEligible: (session) => this.startMediaCoordinatorIfEligible(session),
+      surfacePendingAlertsAfterGate: () => this.surfacePendingAlertsAfterGate(),
+      syncUnifiedAppBadge: () => this.syncUnifiedAppBadge(),
+    };
+  }
+
+  private createConnectHubContext(): ConnectHubContext {
+    return {
+      ui: this.ui,
+      mediaCoordinator: this.mediaCoordinator,
+      getAppSettings: () => this.appSettings,
+      getCurrentSession: () => this.currentSession,
+      setCurrentSession: (session) => {
+        this.currentSession = session;
+      },
+      setCurrentRoom: (room) => {
+        this.currentRoom = room;
+      },
+      getIsEphemeralSession: () => this.isEphemeralSession,
+      getActiveSwitchNonce: () => this.activeSwitchNonce,
+      getBlockedPeerUids: () => this.blockedPeerUids,
+      setBlockedPeerUids: (uids) => {
+        this.blockedPeerUids = uids;
+      },
+      getHubIncomingInvites: () => this.hubIncomingInvites,
+      setHubIncomingInvites: (invites) => {
+        this.hubIncomingInvites = invites;
+      },
+      getHubOutgoingInvites: () => this.hubOutgoingInvites,
+      setHubOutgoingInvites: (invites) => {
+        this.hubOutgoingInvites = invites;
+      },
+      getHubConversations: () => this.hubConversations,
+      setHubConversations: (convs) => {
+        this.hubConversations = convs;
+      },
+      getHubHasRemoteConversationsSnapshot: () => this.hubHasRemoteConversationsSnapshot,
+      setHubHasRemoteConversationsSnapshot: (val) => {
+        this.hubHasRemoteConversationsSnapshot = val;
+      },
+      getHubDatingMatches: () => this.hubDatingMatches,
+      setHubDatingMatches: (matches) => {
+        this.hubDatingMatches = matches;
+      },
+      getKnownAcceptedInviteIds: () => this.knownAcceptedInviteIds,
+      getKnownIncomingInviteIds: () => this.knownIncomingInviteIds,
+      getHasInitializedIncomingInvites: () => this.hasInitializedIncomingInvites,
+      setHasInitializedIncomingInvites: (val) => {
+        this.hasInitializedIncomingInvites = val;
+      },
+      getNotifiedUnseenMatchIds: () => this.notifiedUnseenMatchIds,
+      getNotifiedLivePillKeys: () => this.notifiedLivePillKeys,
+      getResolvedDirectLinkKey: () => this.resolvedDirectLinkKey,
+      setResolvedDirectLinkKey: (key) => {
+        this.resolvedDirectLinkKey = key;
+      },
+      setCurrentPrivacySettings: (privacy) => {
+        this.currentPrivacySettings = privacy;
+      },
+      getUnsubscribeMessages: () => this.unsubscribeMessages,
+      setUnsubscribeMessages: (unsub) => {
+        this.unsubscribeMessages = unsub;
+      },
+      getUnsubscribeRoom: () => this.unsubscribeRoom,
+      setUnsubscribeRoom: (unsub) => {
+        this.unsubscribeRoom = unsub;
+      },
+      getUnsubscribeIncomingInvites: () => this.unsubscribeIncomingInvites,
+      setUnsubscribeIncomingInvites: (unsub) => {
+        this.unsubscribeIncomingInvites = unsub;
+      },
+      getUnsubscribeOutgoingInvites: () => this.unsubscribeOutgoingInvites,
+      setUnsubscribeOutgoingInvites: (unsub) => {
+        this.unsubscribeOutgoingInvites = unsub;
+      },
+      getUnsubscribeUserConversations: () => this.unsubscribeUserConversations,
+      setUnsubscribeUserConversations: (unsub) => {
+        this.unsubscribeUserConversations = unsub;
+      },
+      getUnsubscribeDatingMatches: () => this.unsubscribeDatingMatches,
+      setUnsubscribeDatingMatches: (unsub) => {
+        this.unsubscribeDatingMatches = unsub;
+      },
+      getUnsubscribeHubAuthWait: () => this.unsubscribeHubAuthWait,
+      setUnsubscribeHubAuthWait: (unsub) => {
+        this.unsubscribeHubAuthWait = unsub;
+      },
+      getConversationPartnerUid: (convOrRoom, myUid) =>
+        this.getConversationPartnerUid(convOrRoom, myUid),
+      isPeerBlocked: (myUid, peerUid) => this.isPeerBlocked(myUid, peerUid),
+      filterUnblockedDatingMatches: (matches, myUid) =>
+        this.filterUnblockedDatingMatches(matches, myUid),
+      stopActiveChatSyncLoop: () => this.stopActiveChatSyncLoop(),
+      stopActiveChatMatchSubscription: () => this.stopActiveChatMatchSubscription(),
+      setConnectionState: (state) => this.setConnectionState(state),
+      startSessionTimeout: () => this.startSessionTimeout(),
+      resetInactivityTimer: () => this.resetInactivityTimer(),
+      attachOwnProfileSuspensionGuard: (talk2tmId) => this.attachOwnProfileSuspensionGuard(talk2tmId),
+      attachUserBlocksSubscription: (uid) => this.attachUserBlocksSubscription(uid),
+      attachActivitiesSubscription: (uid) => this.attachActivitiesSubscription(uid),
+      startMediaCoordinatorIfEligible: (session) => this.startMediaCoordinatorIfEligible(session),
+      syncUnifiedAppBadge: () => this.syncUnifiedAppBadge(),
+      maybePresentIncomingInvitePill: (invite) => this.maybePresentIncomingInvitePill(invite),
+      maybePromptJitNotifications: () => this.maybePromptJitNotifications(),
+      isInviteVisibleInCurrentView: () => this.isInviteVisibleInCurrentView(),
+      connectToConversation: (conversationId) => this.connectToConversation(conversationId),
+      handleOpenDatingMatchChat: (match) => this.handleOpenDatingMatchChat(match),
+      ensureActiveNonAnonUid: () => this.ensureActiveNonAnonUid(),
+    };
+  }
+
+  private createDatingSafetyContext(): DatingSafetyContext {
+    return {
+      ui: this.ui,
+      getCurrentSession: () => this.currentSession,
+      getCurrentRoom: () => this.currentRoom,
+      getActiveSwitchNonce: () => this.activeSwitchNonce,
+      getBlockedPeerUids: () => this.blockedPeerUids,
+      setBlockedPeerUids: (set) => {
+        this.blockedPeerUids = set;
+      },
+      getHubDatingMatches: () => this.hubDatingMatches,
+      setHubDatingMatches: (matches) => {
+        this.hubDatingMatches = matches;
+      },
+      getHubConversations: () => this.hubConversations,
+      prependHubConversationIfMissing: (conv) => {
+        if (!this.hubConversations.some((c) => c.conversationId === conv.conversationId)) {
+          this.hubConversations = [conv, ...this.hubConversations];
+        }
+      },
+      getHubActivities: () => this.hubActivities,
+      setHubActivities: (activities) => {
+        this.hubActivities = activities;
+      },
+      addNotifiedUnseenMatchId: (matchId) => {
+        this.notifiedUnseenMatchIds.add(matchId);
+      },
+      getDatingPhotoAbortController: () => this.datingPhotoAbortController,
+      setDatingPhotoAbortController: (ctrl) => {
+        this.datingPhotoAbortController = ctrl;
+      },
+      getUnsubscribeOwnProfile: () => this.unsubscribeOwnProfile,
+      setUnsubscribeOwnProfile: (unsub) => {
+        this.unsubscribeOwnProfile = unsub;
+      },
+      getUnsubscribeUserBlocks: () => this.unsubscribeUserBlocks,
+      setUnsubscribeUserBlocks: (unsub) => {
+        this.unsubscribeUserBlocks = unsub;
+      },
+      getUnsubscribeActiveChatMatch: () => this.unsubscribeActiveChatMatch,
+      setUnsubscribeActiveChatMatch: (unsub) => {
+        this.unsubscribeActiveChatMatch = unsub;
+      },
+      getUnsubscribeActivities: () => this.unsubscribeActivities,
+      setUnsubscribeActivities: (unsub) => {
+        this.unsubscribeActivities = unsub;
+      },
+      getUnsubscribeActivitiesAuthWait: () => this.unsubscribeActivitiesAuthWait,
+      setUnsubscribeActivitiesAuthWait: (unsub) => {
+        this.unsubscribeActivitiesAuthWait = unsub;
+      },
+      getActivitiesSubscribedUid: () => this.activitiesSubscribedUid,
+      setActivitiesSubscribedUid: (uid) => {
+        this.activitiesSubscribedUid = uid;
+      },
+      ensureActiveNonAnonUid: () => this.ensureActiveNonAnonUid(),
+      leaveSession: () => this.leaveSession(),
+      stopBackgroundMonitor: () => this.stopBackgroundMonitor(),
+      renderConnectHubData: () => this.renderConnectHubData(),
+      openBilateralHub: (session) => this.openBilateralHub(session),
+      connectToConversation: (conversationId) => this.connectToConversation(conversationId),
+      maybePromptJitNotifications: () => this.maybePromptJitNotifications(),
+    };
+  }
+
+  private createMediaNotificationsContext(): MediaNotificationsContext {
+    return {
+      ui: this.ui,
+      mediaCoordinator: this.mediaCoordinator,
+      getAppSettings: () => this.appSettings,
+      setAppSettings: (settings) => {
+        this.appSettings = settings;
+      },
+      getCurrentSession: () => this.currentSession,
+      getCurrentRoom: () => this.currentRoom,
+      getHubIncomingInvites: () => this.hubIncomingInvites,
+      getHubConversations: () => this.hubConversations,
+      getHubDatingMatches: () => this.hubDatingMatches,
+      getNotifiedLivePillKeys: () => this.notifiedLivePillKeys,
+      getKnownMonitorMsgIds: () => this.knownMonitorMsgIds,
+      getHasInitializedMonitorMsgs: () => this.hasInitializedMonitorMsgs,
+      setHasInitializedMonitorMsgs: (val) => {
+        this.hasInitializedMonitorMsgs = val;
+      },
+      isPeerBlocked: (myUid, peerUid) => this.isPeerBlocked(myUid, peerUid),
+      filterUnblockedDatingMatches: (matches, myUid) =>
+        this.filterUnblockedDatingMatches(matches, myUid),
+      handleAcceptInvite: (invite) => this.handleAcceptInvite(invite),
+      connectToConversation: (conversationId) => this.connectToConversation(conversationId),
+      maybeOpenPendingDirectInviteSheet: (session) =>
+        this.maybeOpenPendingDirectInviteSheet(session),
+      handleFetchExplorableProfile: (uid) => this.handleFetchExplorableProfile(uid),
+    };
   }
 
   private async handleAdminCameraTrigger(): Promise<void> {
     if (this.adminOverlayController || this.isOpeningAdminOverlay) return;
     this.isOpeningAdminOverlay = true;
     try {
+      const { attemptAdminCameraAccess } = await import('./firebase/admin');
       const outcome = await attemptAdminCameraAccess();
       if (outcome.status === 'authenticated') {
         await this.openAdminOverlay({ initialPage: outcome.initialPage });
@@ -753,123 +990,12 @@ export class Talk2TMApp {
     inputSequence: string,
     selectedUid?: string | null
   ): Promise<boolean> {
-    if (this.adminOverlayController || this.currentSession || this.isCheckingCustomPin) return false;
-    const guardStatus = getPinAttemptStatus();
-    if (!guardStatus.allowed) return false;
-
-    const selectedAcc = selectedUid
-      ? getAllLocalIdentities().find((a) => a.uid === selectedUid) || null
-      : null;
-
-    // Contas limpas (Opção A / VaultProvider): desbloqueio exclusivamente local sem pinFastHash nem loginDirectory
-    const vaultProvider = getDefaultVaultProvider();
-    const cleanPinCandidate = (displayValue || inputSequence || '').trim();
-    if (/^\d{6}$/.test(cleanPinCandidate)) {
-      const candidatePool = selectedUid
-        ? getAllLocalIdentities().filter((a) => a.uid === selectedUid)
-        : getAllLocalIdentities();
-      const vaultBacked = candidatePool.filter(
-        (a) => !a.vaultCiphertext && vaultProvider.hasVault(a.uid)
-      );
-      if (vaultBacked.length > 0) {
-        this.isCheckingCustomPin = true;
-        try {
-          const matchedVaultAccounts: LocalIdentity[] = [];
-          for (const acc of vaultBacked) {
-            try {
-              await vaultProvider.unseal({ uid: acc.uid, pin: cleanPinCandidate });
-              matchedVaultAccounts.push(acc);
-            } catch {
-              // PIN não corresponde a este cofre local; tenta próximo candidato.
-            }
-          }
-          if (matchedVaultAccounts.length === 1) {
-            resetPinAttemptGuard();
-            await this.unlockWithLocalIdentity(matchedVaultAccounts[0], cleanPinCandidate, {
-              vaultVerified: true,
-            });
-            return true;
-          }
-          if (matchedVaultAccounts.length >= 2) {
-            resetPinAttemptGuard();
-            this.ui.clearLockAndCalculatorInputs();
-            this.ui.openAccountPickerModal(
-              matchedVaultAccounts,
-              async (selected) => {
-                await this.unlockWithLocalIdentity(selected, cleanPinCandidate, {
-                  vaultVerified: true,
-                });
-              },
-              () => this.ui.clearLockAndCalculatorInputs()
-            );
-            return true;
-          }
-          if (selectedUid && vaultBacked.some((a) => a.uid === selectedUid)) {
-            return false;
-          }
-        } finally {
-          this.isCheckingCustomPin = false;
-        }
-      }
-    }
-
-    const lengths =
-      selectedAcc && typeof selectedAcc.pinLength === 'number' && selectedAcc.pinLength >= 6
-        ? [selectedAcc.pinLength]
-        : getActiveVaultPinLengths();
-    if (lengths.length === 0) return false;
-
-    this.isCheckingCustomPin = true;
-    try {
-      const candidates: string[] = [];
-      const cleanDisplay = (displayValue || '').trim();
-      const cleanSeq = (inputSequence || '').trim();
-
-      if (/^\d{6,}$/.test(cleanDisplay) && lengths.includes(cleanDisplay.length)) {
-        candidates.push(cleanDisplay);
-      }
-      for (const len of lengths) {
-        if (cleanDisplay.length > len) {
-          const suffix = cleanDisplay.slice(-len);
-          if (/^\d+$/.test(suffix) && !candidates.includes(suffix)) {
-            candidates.push(suffix);
-          }
-        }
-        if (cleanSeq.length >= len) {
-          const suffix = cleanSeq.slice(-len);
-          if (/^\d+$/.test(suffix) && !candidates.includes(suffix)) {
-            candidates.push(suffix);
-          }
-        }
-      }
-
-      for (const pin of candidates) {
-        const matches = await findLocalIdentitiesByPin(pin);
-        const scopedMatches = selectedUid
-          ? matches.filter((m) => m.uid === selectedUid)
-          : matches;
-        if (scopedMatches.length === 1) {
-          resetPinAttemptGuard();
-          await this.unlockWithLocalIdentity(scopedMatches[0], pin);
-          return true;
-        }
-        if (scopedMatches.length >= 2) {
-          resetPinAttemptGuard();
-          this.ui.clearLockAndCalculatorInputs();
-          this.ui.openAccountPickerModal(
-            scopedMatches,
-            async (selected) => {
-              await this.unlockWithLocalIdentity(selected, pin);
-            },
-            () => this.ui.clearLockAndCalculatorInputs()
-          );
-          return true;
-        }
-      }
-      return false;
-    } finally {
-      this.isCheckingCustomPin = false;
-    }
+    return await tryUnlockCustomPinFromCalculatorFlow(
+      this.createAuthOnboardingContext(),
+      displayValue,
+      inputSequence,
+      selectedUid
+    );
   }
 
   /**
@@ -878,61 +1004,7 @@ export class Talk2TMApp {
    * a interface do chat de forma otimista, sem travar na rede.
    */
   public async unlockChatWithPassword(password: string): Promise<boolean> {
-    if (this.adminOverlayController) return false;
-
-    const guardStatus = getPinAttemptStatus();
-    if (!guardStatus.allowed) {
-      const lockedMsg = formatPinLockoutError(guardStatus.remainingMs);
-      this.ui.showPassError(lockedMsg);
-      this.ui.showTemporaryNotice(lockedMsg);
-      return false;
-    }
-
-    const cleanInput = (password || '').trim();
-    const vaultMatches = await findLocalIdentitiesByPin(cleanInput);
-    if (vaultMatches.length === 1) {
-      resetPinAttemptGuard();
-      return await this.unlockWithLocalIdentity(vaultMatches[0], cleanInput);
-    }
-    if (vaultMatches.length >= 2) {
-      resetPinAttemptGuard();
-      this.ui.clearLockAndCalculatorInputs();
-      this.ui.openAccountPickerModal(
-        vaultMatches,
-        async (selected) => {
-          await this.unlockWithLocalIdentity(selected, cleanInput);
-        },
-        () => this.ui.clearLockAndCalculatorInputs()
-      );
-      return true;
-    }
-
-    const savedIdentity = getLocalIdentity();
-    if (
-      savedIdentity &&
-      !savedIdentity.pinFastHash &&
-      cleanInput.toUpperCase() === savedIdentity.talk2tmId.toUpperCase()
-    ) {
-      resetPinAttemptGuard();
-      return await this.unlockWithLocalIdentity(savedIdentity);
-    }
-
-    const failStatus = recordFailedPinAttempt();
-    const isTmInput = /^TM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleanInput);
-    const hasSavedVault = getAllLocalIdentities().length > 0;
-    let errMsg: string;
-    if (!failStatus.allowed) {
-      errMsg = formatPinLockoutError(failStatus.remainingMs);
-    } else if (isTmInput) {
-      errMsg = t('pass.errNeedNumericPin');
-    } else if (!hasSavedVault) {
-      errMsg = t('pass.errNoSavedVault');
-    } else {
-      errMsg = t('pass.errWrongPin');
-    }
-    this.ui.showPassError(errMsg);
-    this.ui.showTemporaryNotice(errMsg);
-    return false;
+    return await unlockChatWithPasswordFlow(this.createAuthOnboardingContext(), password);
   }
 
   /**
@@ -947,7 +1019,6 @@ export class Talk2TMApp {
       this.unsubscribeLegacyBgAuthWait = null;
     }
 
-    // 1. Aguarda rigorosamente a consolidação do Firebase Auth não-anônimo
     let effectiveUid = getCurrentAuthUser()?.uid;
     if (!isAuthValidAndNonAnonymous() || !effectiveUid) {
       const authUser = await waitForAuthCompletion(4000);
@@ -958,7 +1029,6 @@ export class Talk2TMApp {
       console.debug('Talk2TM [Guard]: Conexão Firestore em background retida — aguardando consolidação do Firebase Auth.');
       this.setConnectionState('offline');
 
-      // Escuta reativa: quando a autenticação consolidar no Firebase Auth, re-dispara a amarração automaticamente
       const auth = getFirebaseAuth();
       const switchNonce = this.activeSwitchNonce;
       if (auth) {
@@ -971,7 +1041,6 @@ export class Talk2TMApp {
             if (this.activeSwitchNonce !== switchNonce || !this.currentSession || this.currentSession.talk2tmId) {
               return;
             }
-            console.info(`Talk2TM [Guard]: Auth consolidado (${resolvedUser.uid}). Conectando Firestore com UID real...`);
             this.connectFirestoreBackground(roomId, resolvedUser.uid, user);
           }
         });
@@ -983,7 +1052,6 @@ export class Talk2TMApp {
       return;
     }
 
-    // Atualiza a sessão ativa com o UID real do Firebase Auth (apenas para contas legadas sem talk2tmId)
     if (this.currentSession.userId !== effectiveUid) {
       this.currentSession.userId = effectiveUid;
       saveSession(this.currentSession);
@@ -991,7 +1059,6 @@ export class Talk2TMApp {
     }
 
     try {
-      // 2. Garante PRIMEIRO que a sala exista no Firestore e que o participante com seu UID real esteja registrado
       const joinResult = await joinFirestoreRoom(roomId, effectiveUid, user);
 
       if (joinResult && joinResult.success && joinResult.room) {
@@ -1002,19 +1069,14 @@ export class Talk2TMApp {
           this.ui.updateReadReceipts(this.currentRoom, this.currentSession);
         }
 
-        // 3. SOMENTE AGORA que a sala existe e o participante com seu UID real está autenticado e confirmado, ativa os listeners
         this.setupRealtimeListeners(roomId);
-
-        // 4. Busca mensagens mais recentes do servidor e só então marca como consultadas/apaga o indicador
         await this.refreshLatestChannelFromServer(roomId, false, effectiveUid);
 
         if (this.ui.isChatActive() && document.visibilityState === 'visible' && this.currentSession) {
           await this.markChatAsRead(true);
         }
 
-        // 5. Sincroniza mensagens que estavam pendentes no outbox
         await this.syncPendingOutbox();
-
         this.setConnectionState(navigator.onLine ? 'online' : 'offline');
       } else {
         this.setConnectionState('offline');
@@ -1039,7 +1101,6 @@ export class Talk2TMApp {
     if (!this.currentSession || this.appSettings.inactivityLockSeconds <= 0) return;
 
     this.inactivityTimerId = setTimeout(() => {
-      // Tempo sem teclar atingido: bloqueia imediatamente na calculadora
       this.lockToCalculator();
     }, this.appSettings.inactivityLockSeconds * 1000);
   }
@@ -1080,30 +1141,8 @@ export class Talk2TMApp {
     }
   }
 
-  private handleAccountSuspended(talk2tmId: string): void {
-    if (!this.currentSession || this.currentSession.talk2tmId !== talk2tmId) {
-      return;
-    }
-    this.leaveSession();
-    this.stopBackgroundMonitor();
-    this.ui.showCalculatorView();
-    this.ui.showTemporaryNotice(t('app.accountSuspended'));
-  }
-
   private attachOwnProfileSuspensionGuard(talk2tmId?: string): void {
-    this.stopOwnProfileSubscription();
-    if (!talk2tmId || !this.currentSession || this.currentSession.talk2tmId !== talk2tmId || !isAuthValidAndNonAnonymous()) {
-      return;
-    }
-    const switchNonce = this.activeSwitchNonce;
-    this.unsubscribeOwnProfile = subscribeToOwnUserProfile(talk2tmId, (profile) => {
-      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.talk2tmId !== talk2tmId) {
-        return;
-      }
-      if (profile.active === false) {
-        this.handleAccountSuspended(talk2tmId);
-      }
-    });
+    attachOwnProfileSuspensionGuardFlow(this.createDatingSafetyContext(), talk2tmId);
   }
 
   private stopUserBlocksSubscription(): void {
@@ -1117,72 +1156,27 @@ export class Talk2TMApp {
     convOrRoom: { participantA?: string; participantB?: string | null } | null | undefined,
     myUid: string
   ): string | null {
-    if (!convOrRoom || !myUid) return null;
-    if (convOrRoom.participantA === myUid) return convOrRoom.participantB || null;
-    if (convOrRoom.participantB === myUid) return convOrRoom.participantA || null;
-    return null;
+    return getConversationPartnerUidHelper(convOrRoom, myUid);
   }
 
   private isPeerBlocked(myUid: string, peerUid?: string | null): boolean {
-    if (!myUid || !peerUid || myUid === peerUid) return false;
-    return this.blockedPeerUids.has(peerUid) || isLocallyBlockedPair(myUid, peerUid);
+    return isPeerBlockedHelper(this.createDatingSafetyContext(), myUid, peerUid);
   }
 
   private filterUnblockedDatingMatches(matches: DatingMatch[], myUid: string): DatingMatch[] {
-    if (!myUid) return matches;
-    return matches.filter((m) => !this.isPeerBlocked(myUid, getDatingMatchPartner(m, myUid).uid));
+    return filterUnblockedDatingMatchesHelper(this.createDatingSafetyContext(), matches, myUid);
   }
 
   private syncBlockedStateAcrossViews(myUid: string): void {
-    const filteredMatches = this.filterUnblockedDatingMatches(this.hubDatingMatches, myUid);
-    if (this.ui.isConnectViewActive()) {
-      this.ui.updateDatingMatches(filteredMatches, myUid);
-      this.ui.filterBlockedFromPublicDirectory(this.blockedPeerUids);
-      this.renderConnectHubData();
-    }
-    if (this.currentSession?.conversationId && this.currentRoom) {
-      const partnerUid = this.getConversationPartnerUid(this.currentRoom, myUid);
-      const blocked = Boolean(partnerUid && this.isPeerBlocked(myUid, partnerUid));
-      this.ui.setChatBlockedState(blocked);
-      if (blocked && this.ui.isChatActive()) {
-        this.ui.showTemporaryNotice(t('safety.blockedChatNotice'));
-      }
-    }
+    syncBlockedStateAcrossViewsHelper(this.createDatingSafetyContext(), myUid);
   }
 
   private attachUserBlocksSubscription(uid?: string): void {
-    if (!uid) return;
-    this.stopUserBlocksSubscription();
-    if (!this.currentSession || this.currentSession.userId !== uid || !isAuthValidAndNonAnonymous()) {
-      return;
-    }
-    const localBlocked = loadLocalBlockedUids(uid);
-    this.blockedPeerUids = new Set(localBlocked);
-
-    const switchNonce = this.activeSwitchNonce;
-    this.unsubscribeUserBlocks = subscribeToUserBlocks(uid, (peerUids) => {
-      if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== uid) {
-        return;
-      }
-      this.blockedPeerUids = peerUids;
-      this.syncBlockedStateAcrossViews(uid);
-    });
+    attachUserBlocksSubscriptionFlow(this.createDatingSafetyContext(), uid);
   }
 
   private upsertLocalHubActivity(activity: Activity, uid: string): void {
-    const idx = this.hubActivities.findIndex((a) => a.activityId === activity.activityId);
-    if (idx >= 0) {
-      this.hubActivities = this.hubActivities.map((a, i) => (i === idx ? activity : a));
-    } else {
-      this.hubActivities = [activity, ...this.hubActivities];
-    }
-    this.ui.updateActivities(this.hubActivities, uid);
-    if (activity.status === 'confirmed') {
-      void recordFunnelMilestoneIfNeeded(uid, 'atividade_confirmada');
-    }
-    if (activity.checkIn.verifiedBy.includes(uid)) {
-      void recordFunnelMilestoneIfNeeded(uid, 'checkin');
-    }
+    upsertLocalHubActivityFlow(this.createDatingSafetyContext(), activity, uid);
   }
 
   private stopActivitiesSubscription(): void {
@@ -1198,42 +1192,7 @@ export class Talk2TMApp {
   }
 
   private attachActivitiesSubscription(uid?: string): void {
-    if (!uid) return;
-    if (this.unsubscribeActivities && this.activitiesSubscribedUid === uid) {
-      this.ui.updateActivities(this.hubActivities, uid);
-      return;
-    }
-    this.stopActivitiesSubscription();
-
-    if (!isAuthValidAndNonAnonymous()) {
-      const auth = getFirebaseAuth();
-      const switchNonce = this.activeSwitchNonce;
-      if (auth) {
-        this.unsubscribeActivitiesAuthWait = onAuthStateChanged(auth, (resolved) => {
-          if (
-            resolved &&
-            !resolved.isAnonymous &&
-            resolved.uid === uid &&
-            this.activeSwitchNonce === switchNonce &&
-            this.currentSession?.userId === uid
-          ) {
-            if (this.unsubscribeActivitiesAuthWait) {
-              this.unsubscribeActivitiesAuthWait();
-              this.unsubscribeActivitiesAuthWait = null;
-            }
-            this.attachActivitiesSubscription(uid);
-          }
-        });
-      }
-      return;
-    }
-
-    this.activitiesSubscribedUid = uid;
-    this.unsubscribeActivities = subscribeToUserActivities(uid, (activities) => {
-      if (this.activitiesSubscribedUid !== uid) return;
-      this.hubActivities = activities;
-      this.ui.updateActivities(activities, uid);
-    });
+    attachActivitiesSubscriptionFlow(this.createDatingSafetyContext(), uid);
   }
 
   private abortActiveDatingPhotoUpload(): void {
@@ -1359,7 +1318,6 @@ export class Talk2TMApp {
     this.resetSessionStateForSwitch();
     this.clearAccountRuntimeAndCaches(prevUid);
 
-    // Nunca mantém sessão Auth ativa nem reinicia outbox/monitor com referências anteriores após bloqueio/saída
     const auth = getFirebaseAuth();
     if (auth) {
       void signOut(auth).catch(() => {});
@@ -1388,10 +1346,6 @@ export class Talk2TMApp {
 
   private lastMarkedReadTime: number = 0;
 
-  /**
-   * Identifica se uma mensagem pertence ao utilizador atual mesmo antes de o Firebase Auth
-   * consolidar o UID real (ex.: cache local com usr_truman/usr_maezinha vs uid real).
-   */
   private isOwnMessage(msg: Message, session: UserSession): boolean {
     const authUid = getCurrentAuthUser()?.uid;
     return (
@@ -1402,10 +1356,6 @@ export class Talk2TMApp {
     );
   }
 
-  /**
-   * Resolve o displayName legível de mensagens de conversa bilateral a partir dos metadados da conversa,
-   * evitando exibir o código bruto TM-XXXX-XXXX quando o nome de exibição é conhecido.
-   */
   private resolveConversationSenderName(msg: Message, roomOverride?: Room | null): Message {
     const room = roomOverride || this.currentRoom;
     const session = this.currentSession;
@@ -1428,17 +1378,12 @@ export class Talk2TMApp {
     return resolvedName === msg.sender ? msg : { ...msg, sender: resolvedName };
   }
 
-  /**
-   * Salva e sincroniza a leitura do chat pelo participante atual.
-   * Só apaga o indicador do DEG quando as mensagens pendentes tiverem sido efetivamente consultadas.
-   */
   public async markChatAsRead(forceSync: boolean = false, customReadAtIso?: string): Promise<void> {
     if (!this.currentSession) return;
     const now = Date.now();
     const nowIso = customReadAtIso || new Date(now).toISOString();
     const channelId = this.currentSession.conversationId || this.currentSession.roomId;
 
-    // Persiste carimbo local monotônico por utilizador para evitar mistura ou falsos não-lidos
     saveLocalLastReadTimestamp(channelId, nowIso, this.currentSession.userId);
 
     if (this.ui.isChatActive()) {
@@ -1446,7 +1391,6 @@ export class Talk2TMApp {
     }
 
     try {
-      // 1. Salva localmente no IndexedDB imediatamente
       const updatedLocal = await updateLocalLastRead(
         this.currentSession.roomId,
         this.currentSession.displayName,
@@ -1473,13 +1417,11 @@ export class Talk2TMApp {
       console.debug('Talk2TM: Erro ao persistir leitura localmente:', e);
     }
 
-    // 2. Throttle para chamadas de rede no Firestore (1.5s)
     if (!forceSync && now - this.lastMarkedReadTime < 1500) {
       return;
     }
     this.lastMarkedReadTime = now;
 
-    // 3. Atualiza no Firestore se online e autenticado
     if (navigator.onLine && isAuthValidAndNonAnonymous()) {
       if (this.currentSession.conversationId) {
         await updateConversationLastRead(
@@ -1540,10 +1482,12 @@ export class Talk2TMApp {
       }
     }
 
+    const { checkAndRecordMessageBurst } = await import('./safety');
     try {
       checkAndRecordMessageBurst(effectiveSenderId, sanitized.text);
-    } catch (rateErr: any) {
-      this.ui.showTemporaryNotice(rateErr?.message || t('safety.errRateLimitMessages'));
+    } catch (rateErr: unknown) {
+      const errMsg = rateErr instanceof Error ? rateErr.message : '';
+      this.ui.showTemporaryNotice(errMsg || t('safety.errRateLimitMessages'));
       return;
     }
 
@@ -1569,6 +1513,7 @@ export class Talk2TMApp {
     this.ui.appendOrUpdateMessage(msg, true);
     this.markChatAsRead();
     if (this.currentSession.conversationId && hasMatchingAuth) {
+      const { markDatingMatchChatStarted } = await import('./dating');
       void markDatingMatchChatStarted({
         conversationId: this.currentSession.conversationId,
         myUid: effectiveSenderId,
@@ -1577,7 +1522,6 @@ export class Talk2TMApp {
       });
     }
 
-    // Explicit guard check: procede APENAS se auth.currentUser != null, não-anônimo e pertencente ao UID da sessão.
     if (navigator.onLine) {
       if (!isAuthValidAndNonAnonymous()) {
         await waitForAuthCompletion(3000);
@@ -1738,7 +1682,6 @@ export class Talk2TMApp {
 
     this.isSyncingOutbox = true;
     try {
-      // Camada 2.5: Aguarda consolidação da autenticação necessária
       if (!isAuthValidAndNonAnonymous()) {
         await waitForAuthCompletion(2500);
       }
@@ -1815,9 +1758,7 @@ export class Talk2TMApp {
       this.unsubscribeRealtimeAuthWait = null;
     }
 
-    // Guarda estrita de ciclo de vida: nunca instancia listeners antes da autenticação consolidada
     if (!isAuthValidAndNonAnonymous()) {
-      console.debug('Talk2TM [Guard]: setupRealtimeListeners aguardando consolidação do Firebase Auth...');
       const auth = getFirebaseAuth();
       const switchNonce = this.activeSwitchNonce;
       if (auth) {
@@ -1830,7 +1771,6 @@ export class Talk2TMApp {
             if (this.activeSwitchNonce !== switchNonce || !this.currentSession) {
               return;
             }
-            console.debug('Talk2TM [Guard]: Auth resolvido, ativando listeners em tempo real...');
             this.setupRealtimeListeners(channelId);
           }
         });
@@ -1864,7 +1804,6 @@ export class Talk2TMApp {
           const myUid = this.currentSession.userId;
           const visibleIncoming: Message[] = [];
           for (const msg of incomingMessages) {
-            // Se foi marcada como deletada para este usuário na nuvem, garante tombstone local e não exibe
             if (msg.deletedFor && Array.isArray(msg.deletedFor) && msg.deletedFor.includes(myUid)) {
               hideMessagesLocally(convId, [msg.messageId]);
               await deleteLocalMessages([msg.messageId]);
@@ -1903,14 +1842,11 @@ export class Talk2TMApp {
           const myUid = this.currentSession.userId;
           const visibleIncoming: Message[] = [];
           for (const msg of incomingMessages) {
-            // Se foi marcada como deletada para este usuário na nuvem, garante tombstone local e não exibe
             if (msg.deletedFor && Array.isArray(msg.deletedFor) && msg.deletedFor.includes(myUid)) {
               hideMessagesLocally(channelId, [msg.messageId]);
               await deleteLocalMessages([msg.messageId]);
               continue;
             }
-            // Filtro antes de renderizar e antes de re-salvar localmente:
-            // Se apagada neste dispositivo, ignora permanentemente
             if (isMessageHiddenLocally(channelId, msg.messageId)) {
               continue;
             }
@@ -2153,54 +2089,14 @@ export class Talk2TMApp {
     myDisplayName: string,
     channelMeta?: Room | Conversation | null
   ): void {
-    if (!this.hasInitializedMonitorMsgs) {
-      for (const m of messages) {
-        this.knownMonitorMsgIds.add(m.messageId);
-      }
-      this.hasInitializedMonitorMsgs = true;
-      return;
-    }
-
-    const localStoredRead = getLocalLastReadTimestamp(channelId, myUid);
-    const channelSelfRead = getSelfLastReadFromChannel(channelMeta, myUid, myDisplayName);
-    const lastReadIso = maxIsoDate(localStoredRead, channelSelfRead);
-
-    const newIncoming = messages.filter((m) => {
-      if (this.knownMonitorMsgIds.has(m.messageId)) return false;
-      const isOwn =
-        m.senderId === myUid ||
-        (Boolean(myDisplayName) && m.sender === myDisplayName);
-      if (isOwn) return false;
-      if (isMessageHiddenLocally(channelId, m.messageId)) return false;
-      return !lastReadIso || m.createdAt > lastReadIso;
-    });
-
-    for (const m of messages) {
-      this.knownMonitorMsgIds.add(m.messageId);
-    }
-
-    const latest = newIncoming[newIncoming.length - 1];
-    if (latest) {
-      const isForegroundSameChat =
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        this.ui.isChatActive() &&
-        (this.currentSession?.conversationId || this.currentSession?.roomId) === channelId;
-      void dispatchDiscreetNotification({
-        kind: 'message',
-        settings: this.appSettings,
-        eventKey: latest.messageId,
-        isAppForegroundContext: isForegroundSameChat,
-      });
-      if (
-        this.currentSession &&
-        !isForegroundSameChat &&
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible'
-      ) {
-        this.maybePresentMessageLivePill(latest);
-      }
-    }
+    processMonitorNotificationCandidatesFlow(
+      this.createMediaNotificationsContext(),
+      messages,
+      channelId,
+      myUid,
+      myDisplayName,
+      channelMeta
+    );
   }
 
   private syncWeeklyActivityTelemetry(uid: string, forceCitySync: boolean = false): void {
@@ -2215,9 +2111,6 @@ export class Talk2TMApp {
     });
   }
 
-  /**
-   * Avalia com precisão se há mensagens novas não consultadas e atualiza apenas o ponto discreto do DEG.
-   */
   private async evaluateUnreadIndicator(
     messages: Message[],
     channelMeta?: Room | Conversation | null
@@ -2259,10 +2152,6 @@ export class Talk2TMApp {
     this.ui.setCalculatorUnreadDot(hasUnread);
   }
 
-  /**
-   * Busca mensagens e metadados recentes diretamente do servidor para o canal informado,
-   * garantindo atualização imediata após acordar do repouso ou ao entrar no chat.
-   */
   private async refreshLatestChannelFromServer(
     channelId: string,
     isConversation: boolean,
@@ -2360,7 +2249,6 @@ export class Talk2TMApp {
         const isConv = Boolean(this.currentSession.conversationId);
         const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
 
-        // Reanexa listeners se ficou tempo suficiente em repouso para o WebSocket cair
         if (force || elapsedSinceLastWake > 15000 || !this.unsubscribeMessages) {
           this.setupRealtimeListeners(channelId);
         }
@@ -2399,7 +2287,6 @@ export class Talk2TMApp {
         );
       }
 
-      // Garante drenagem de mensagens pendentes no outbox e sincroniza PIN alterado offline quando houver ligação
       await this.syncPendingOutbox();
       if (this.currentSession && !this.isEphemeralSession && this.activeUnlockPin) {
         const currentLocal = getAllLocalIdentities().find(
@@ -2451,78 +2338,19 @@ export class Talk2TMApp {
   }
 
   private registerServiceWorker(): void {
-    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-      navigator.serviceWorker
-        .register('/sw.js', { updateViaCache: 'none' })
-        .then((reg) => {
-          // Se já houver uma nova versão aguardando ativação, ativa imediatamente
-          if (reg.waiting) {
-            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          }
-
-          // Checa atualização no servidor imediatamente
-          reg.update().catch(() => {});
-
-          reg.onupdatefound = () => {
-            const installing = reg.installing;
-            if (installing) {
-              installing.onstatechange = () => {
-                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                  installing.postMessage({ type: 'SKIP_WAITING' });
-                }
-              };
-            }
-          };
-
-          // Auto-atualização transparente quando o usuário reabre ou foca no app
-          document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-              reg.update().catch(() => {});
-            }
-          });
-          window.addEventListener('focus', () => {
-            if (navigator.onLine) {
-              reg.update().catch(() => {});
-            }
-          });
-          window.addEventListener('online', () => {
-            reg.update().catch(() => {});
-          });
-
-          // Verificação periódica em segundo plano a cada 60 segundos
-          setInterval(() => {
-            if (navigator.onLine) {
-              reg.update().catch(() => {});
-            }
-          }, 60 * 1000);
-        })
-        .catch((err) => console.debug('Service Worker erro:', err));
-
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!refreshing) {
-          refreshing = true;
-          this.ui.persistUnsentDraftBeforeReload();
-          window.location.reload();
-        }
-      });
-    }
+    registerAppServiceWorker(this.ui);
   }
 
   public async init(): Promise<void> {
     await initFirebase();
-    void warmAdminIsolatedClient();
 
     // Layer 4 — 1. Restore Firebase Auth Session (onAuthStateChanged)
     await restoreAuthSession();
 
-    // Se o utilizador concluiu um login rápido enquanto initFirebase()/restoreAuthSession() decorriam,
-    // nunca invalida nem limpa a nova sessão ativa.
     if (this.currentSession) {
       return;
     }
 
-    // Limpeza única de contas/caches antigos antes da época v2 (apenas se não houver nova sessão iniciada)
     if (!getSession()) {
       const epochReset = applyLocalResetEpochIfNeeded(undefined, getCurrentAuthUser()?.email);
       if (epochReset.cleared) {
@@ -2541,8 +2369,6 @@ export class Talk2TMApp {
       return;
     }
 
-    // Segurança padrão: o PWA SEMPRE inicia bloqueado.
-    // Mensagens nunca são exibidas automaticamente ao abrir o app sem digitar o PIN.
     const savedSession = getSession();
     if (savedSession) {
       if (!getMonitorContext()) {
@@ -2554,8 +2380,6 @@ export class Talk2TMApp {
     this.currentRoom = null;
     this.ui.clearMessages();
 
-    // Limpa contexto legado de sala pessoal individual (modelo anterior substituído por conversa bilateral)
-    // ou contexto pertencente a outro UID diferente do Firebase Auth restaurado.
     const existingCtx = getMonitorContext();
     const restoredAuthUser = getCurrentAuthUser();
     if (
@@ -2566,7 +2390,6 @@ export class Talk2TMApp {
       clearMonitorContext();
     }
 
-    // Se houver identidade local prévia, restaura metadados internos silenciosamente (sem abrir chat)
     const localIdentity = await restoreLocalIdentity().catch(() => null);
     if (localIdentity && isAuthValidAndNonAnonymous()) {
       console.info(`Talk2TM [Identity]: Conta local restaurada para ${localIdentity.displayName}`);
@@ -2574,7 +2397,6 @@ export class Talk2TMApp {
 
     this.setConnectionState(navigator.onLine ? 'online' : 'offline');
 
-    // Roteamento dedicado dos retornos por e-mail (ativação vs recuperação)
     if (typeof window !== 'undefined' && window.location?.search) {
       const searchParams = new URLSearchParams(window.location.search);
       const mode = searchParams.get('mode');
@@ -2590,11 +2412,10 @@ export class Talk2TMApp {
           this.ui.showLockView();
           this.ui.showTemporaryNotice(t('activation.confirmedNotice'));
           return;
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : '';
           this.ui.showLockView();
-          this.ui.showTemporaryNotice(
-            err?.message || t('err.activationLinkExpired')
-          );
+          this.ui.showTemporaryNotice(msg || t('err.activationLinkExpired'));
           return;
         }
       }
@@ -2619,11 +2440,10 @@ export class Talk2TMApp {
           const resetEmail = await verifyInAppPasswordResetCode(oobCode);
           this.ui.showInAppPasswordResetView(oobCode, resetEmail);
           return;
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : '';
           this.ui.showRecoveryView();
-          this.ui.showTemporaryNotice(
-            err?.message || t('recovery.errOobInvalid')
-          );
+          this.ui.showTemporaryNotice(msg || t('recovery.errOobInvalid'));
           return;
         }
       }
@@ -2674,7 +2494,6 @@ export class Talk2TMApp {
 
     this.ui.showCalculatorView();
 
-    // Ecrã de bloqueio visível ao abrir PWA: ativa apenas o monitor passivo se houver contexto do mesmo UID
     if (getMonitorContext()) {
       this.startBackgroundMonitor();
       if (navigator.onLine && isAuthValidAndNonAnonymous()) {
@@ -2753,7 +2572,6 @@ export class Talk2TMApp {
       clearMonitorContext();
     }
 
-    // Nunca reutiliza Firebase Auth nem cache persistente de outro UID ao trocar de conta
     const currentAuth = getCurrentAuthUser();
     const isSwitchingAccount = Boolean(
       (prevEphemeralUid && prevEphemeralUid !== identity.uid) ||
@@ -2776,7 +2594,6 @@ export class Talk2TMApp {
     );
     const hasCleanVault =
       !identity.vaultCiphertext && getDefaultVaultProvider().hasVault(identity.uid);
-    // Regra de resiliência: sem Internet (ou no desbloqueio local), valida sempre a integridade criptográfica do cofre antes de abrir
     if (!isInternalEmail && !isSameAuthedUser && !options?.vaultVerified) {
       if (pin && identity.vaultCiphertext && identity.vaultIv && identity.pinSalt) {
         try {
@@ -2834,7 +2651,6 @@ export class Talk2TMApp {
         : null;
 
     if (lastConvId) {
-      // Renderiza o chat imediatamente a partir do IndexedDB antes mesmo de aguardar Auth remoto
       session.conversationId = lastConvId;
       session.roomId = lastConvId;
       if (!isEphemeral) {
@@ -2852,7 +2668,6 @@ export class Talk2TMApp {
       this.ui.showChatView(session, localRoom || undefined);
       this.setConnectionState(navigator.onLine ? 'conectando' : 'offline');
 
-      // Aguarda eventual troca de conta no Firebase Auth para o UID selecionado
       const authRes = await authPromise;
       if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
         return false;
@@ -2901,7 +2716,6 @@ export class Talk2TMApp {
         await this.connectToConversation(lastConvId);
       }
     } else {
-      // Abre diretamente no objetivo principal (Descobrir -> Encontros), preservando links diretos pendentes
       const pendingDirectU = !isEphemeral ? getPendingInviteUsername() : null;
       const hasPendingDirectInvite = Boolean(
         pendingDirectU && pendingDirectU.toLowerCase() !== (session.username || '').toLowerCase()
@@ -2931,7 +2745,7 @@ export class Talk2TMApp {
       }
 
       if (!isEphemeral) {
-        void this.preloadLocalHubConversations(session.userId);
+        void preloadLocalHubConversationsFlow(this.createConnectHubContext(), session.userId);
       }
       const authRes = await authPromise;
       if (this.activeSwitchNonce !== switchNonce || this.currentSession?.userId !== identity.uid) {
@@ -3013,6 +2827,7 @@ export class Talk2TMApp {
       }
     }
 
+    this.schedulePostUnlockWarmups();
     return true;
   }
 
@@ -3024,133 +2839,30 @@ export class Talk2TMApp {
   }
 
   public async handleRequestEmailPasswordlessLink(email: string): Promise<{ email: string }> {
-    const res = await requestEmailPasswordlessLink({ email });
-    return { email: res.email };
+    return await handleRequestEmailPasswordlessLinkFlow(email);
   }
 
   public async handleCompleteEmailPasswordlessLink(
     href: string,
     explicitEmail?: string
   ): Promise<void> {
-    this.ui.closeGoogleOnboardingWizard();
-    if (this.currentSession || getCurrentAuthUser()) {
-      await this.closeCurrentSessionBeforeAccountChange();
-    }
-    this.pendingEmailLinkHref = href;
-    try {
-      const res = await completeEmailPasswordlessSignIn({
-        href,
-        email: explicitEmail,
-      });
-      this.pendingEmailLinkHref = null;
-      const existingLocal = getAllLocalIdentities().find((a) => a.uid === res.uid) || null;
-      const hasVault = getDefaultVaultProvider().hasVault(res.uid);
-      const resolvedUsername = res.username || existingLocal?.username;
-      const resolvedPhoneHash = res.phoneHash || existingLocal?.phoneHash;
-      const resolvedPhoneMasked = res.phoneMasked || existingLocal?.phoneMasked;
-      const localMeta: LocalIdentity = {
-        uid: res.uid,
-        talk2tmId: res.talk2tmId,
-        ...(resolvedUsername ? { username: resolvedUsername } : {}),
-        displayName: existingLocal?.displayName || res.displayName,
-        internalEmail: res.email,
-        emailVerified: Boolean(res.emailVerified),
-        ...(resolvedPhoneHash ? { phoneHash: resolvedPhoneHash } : {}),
-        ...(resolvedPhoneMasked ? { phoneMasked: resolvedPhoneMasked } : {}),
-        registrationCompleted: Boolean(
-          res.registrationCompleted || existingLocal?.registrationCompleted
-        ),
-        pinLength: 6,
-        createdAt: res.createdAt || existingLocal?.createdAt || new Date().toISOString(),
-      };
-      if (hasVault && res.vaultStatus !== 'seal_failed') {
-        upsertLocalIdentity(localMeta, true);
-        await this.unlockWithLocalIdentity(localMeta, undefined, {
-          skipPinCheckIfAuthed: true,
-        });
-        return;
-      }
-      this.ui.openUnifiedOnboardingAfterEmailAuth(
-        {
-          uid: res.uid,
-          talk2tmId: res.talk2tmId,
-          createdAt: localMeta.createdAt,
-          displayName: localMeta.displayName,
-          email: res.email,
-          emailVerified: Boolean(res.emailVerified),
-          needsPinSetup: true,
-          registrationCompleted: Boolean(localMeta.registrationCompleted),
-          username: localMeta.username,
-          phoneHash: localMeta.phoneHash,
-          phoneMasked: localMeta.phoneMasked,
-          vaultError: res.vaultError,
-          existingLocalIdentity: existingLocal,
-        },
-        {
-          onCompleted: async (identity, pin) => {
-            await this.unlockWithLocalIdentity(identity, pin, {
-              skipPinCheckIfAuthed: true,
-              vaultVerified: Boolean(pin),
-            });
-          },
-        }
-      );
-    } catch (err: any) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('Confirma o teu e-mail')) {
-        this.ui.promptEmailLinkConfirmation();
-        if (explicitEmail) {
-          throw err;
-        }
-        return;
-      }
-      this.pendingEmailLinkHref = null;
-      this.ui.showLockView();
-      this.ui.showTemporaryNotice(msg || t('err.activationLinkExpired'));
-      if (explicitEmail) {
-        throw err;
-      }
-    }
+    await handleCompleteEmailPasswordlessLinkFlow(
+      this.createAuthOnboardingContext(),
+      href,
+      explicitEmail
+    );
   }
 
   public async handleGoogleOneClickAuth(): Promise<void> {
-    this.ui.closeGoogleOnboardingWizard();
-    if (this.currentSession || getCurrentAuthUser()) {
-      await this.closeCurrentSessionBeforeAccountChange();
-    }
-    const authRes = await signInWithGooglePopupAccount();
-    const prog = getLocalOnboardingProgress(authRes.uid);
-    if (!authRes.needsPinSetup && authRes.existingLocalIdentity && prog?.completed) {
-      await this.unlockWithLocalIdentity(authRes.existingLocalIdentity, undefined, {
-        skipPinCheckIfAuthed: true,
-      });
-      return;
-    }
-
-    this.ui.openGoogleOnboardingAfterAuth(authRes, {
-      onCompleted: async (identity, pin) => {
-        await this.unlockWithLocalIdentity(identity, pin, {
-          skipPinCheckIfAuthed: true,
-        });
-      },
-    });
+    await handleGoogleOneClickAuthFlow(this.createAuthOnboardingContext());
   }
 
-  /**
-   * Autentica conta existente via Telefone / @utilizador / E-mail + PIN (aparelho novo ou conta adicional).
-   */
   public async handleLoginWithIdentifier(params: {
     identifier: string;
     pin: string;
     rememberOnDevice: boolean;
   }): Promise<void> {
-    const res = await loginWithIdentifierAndPin(params);
-    await this.unlockWithLocalIdentity(res.identity, params.pin.trim(), {
-      ephemeral: !res.rememberOnDevice,
-    });
-    if (!res.rememberOnDevice && res.identity.emailVerified) {
-      this.ui.showTemporaryNotice(t('login.ephemeralNotice'));
-    }
+    await handleLoginWithIdentifierFlow(this.createAuthOnboardingContext(), params);
   }
 
   /**
@@ -3187,9 +2899,6 @@ export class Talk2TMApp {
     }
   }
 
-  /**
-   * Troca rápida entre contas guardadas neste aparelho na secção "Contas neste aparelho".
-   */
   public async handleSwitchDeviceAccount(uid: string): Promise<void> {
     const target = getAllLocalIdentities().find((acc) => acc.uid === uid);
     if (!target) {
@@ -3224,8 +2933,6 @@ export class Talk2TMApp {
       : [];
 
     if (isRemovingCurrent) {
-      // Tear down session state, listeners, and the Firestore Listen channel immediately on tick 0
-      // before any other await so no queued batch can flush for the removed account.
       this.resetSessionStateForSwitch();
       this.clearAccountRuntimeAndCaches(uid);
       const auth = getFirebaseAuth();
@@ -3258,130 +2965,36 @@ export class Talk2TMApp {
     });
   }
 
-  /**
-   * Cadastro único (User + Tel + E-mail + PIN numérico local):
-   * Cria identidade em ~1s, abre o Hub imediatamente e exige confirmação discreta do link de ativação.
-   */
   public async handleCreateIdentity(params: {
     username: string;
     phone: string;
     email: string;
     pin: string;
   }): Promise<{ talk2tmId: string; e164Phone: string; email: string; emailVerified: boolean }> {
-    const result = await registerAccountWithEmail(params);
-
-    const pendingRef = getPendingReferralCode();
-    if (pendingRef) {
-      clearPendingReferralCode();
-      void attributeRegistrationReferral({
-        newUid: result.identity.uid,
-        newTalk2tmId: result.identity.talk2tmId,
-        referralCode: pendingRef,
-      }).catch(() => {});
-    }
-
-    await this.unlockWithLocalIdentity(result.identity, params.pin.trim());
-
-    return {
-      talk2tmId: result.identity.talk2tmId,
-      e164Phone: result.e164Phone,
-      email: result.email,
-      emailVerified: result.emailVerified,
-    };
+    return await handleCreateIdentityFlow(this.createAuthOnboardingContext(), params);
   }
 
-  public async handleCheckEmailActivation(_options?: { silent?: boolean }): Promise<{ verified: boolean }> {
-    const baseIdentity = this.pendingActivationIdentity || getLocalIdentity();
-    const pin = this.pendingActivationPin || undefined;
-    if (!getFirebaseAuth()?.currentUser && baseIdentity && pin) {
-      await authenticateVaultIdentity(baseIdentity, pin, {
-        persistLocally: !this.isEphemeralSession,
-      }).catch(() => null);
-    }
-
-    const status = await checkCurrentEmailActivation();
-    if (!status.verified) {
-      return { verified: false };
-    }
-
-    this.pendingActivationIdentity = null;
-    this.pendingActivationPin = null;
-
-    if (this.currentSession) {
-      this.currentSession.emailVerified = true;
-      if (!this.isEphemeralSession) {
-        saveSession(this.currentSession);
-      }
-    }
-
-    if (this.ui.isConnectViewActive()) {
-      this.ui.hideEmailActivationGate();
-      this.ui.showTemporaryNotice(t('activation.confirmedInAppNotice'));
-      this.startMediaCoordinatorIfEligible(this.currentSession);
-      this.surfacePendingAlertsAfterGate();
-      this.syncUnifiedAppBadge();
-      return { verified: true };
-    }
-
-    if (baseIdentity) {
-      await this.unlockWithLocalIdentity({ ...baseIdentity, emailVerified: true }, pin);
-    } else {
-      this.ui.showLockView();
-      this.ui.showTemporaryNotice(t('activation.confirmedNotice'));
-    }
-    return { verified: true };
+  public async handleCheckEmailActivation(options?: { silent?: boolean }): Promise<{ verified: boolean }> {
+    return await handleCheckEmailActivationFlow(this.createAuthOnboardingContext(), options);
   }
 
   public async handleResendActivationEmail(): Promise<{ alreadyVerified: boolean; email: string }> {
-    const res = await resendEmailActivationLink();
-    if (res.alreadyVerified) {
-      await this.handleCheckEmailActivation({ silent: false });
-    }
-    return res;
+    return await handleResendActivationEmailFlow(this.createAuthOnboardingContext());
   }
 
   public async handleCancelPendingActivation(): Promise<void> {
-    this.pendingActivationIdentity = null;
-    this.pendingActivationPin = null;
-    this.ui.hideEmailActivationGate();
-    if (this.ui.isConnectViewActive()) {
-      await this.closeCurrentSessionBeforeAccountChange();
-    }
-    this.ui.showLockView();
+    await handleCancelPendingActivationFlow(this.createAuthOnboardingContext());
   }
 
   public async handleCompleteInAppPasswordReset(params: {
     oobCode: string;
     newPin: string;
   }): Promise<void> {
-    await this.closeCurrentSessionBeforeAccountChange();
-    const identity = await completePasswordResetInApp(params);
-    await this.unlockWithLocalIdentity(identity, params.newPin.trim());
+    await handleCompleteInAppPasswordResetFlow(this.createAuthOnboardingContext(), params);
   }
 
   public async handleChangeLocalPin(currentPin: string, newPin: string): Promise<void> {
-    if (!this.currentSession) {
-      throw new Error(t('app.activeSessionRequired'));
-    }
-    const uid = this.currentSession.userId;
-    const cleanNewPin = newPin.trim();
-    const localAcc = getAllLocalIdentities().find((a) => a.uid === uid) || null;
-    if (!localAcc?.vaultCiphertext && getDefaultVaultProvider().hasVault(uid)) {
-      // Conta limpa (Opção A / VaultProvider): rotação exclusivamente local, sem tocar Auth nem loginDirectory
-      await rotateCleanLocalPin({
-        uid,
-        currentPin,
-        newPin: cleanNewPin,
-        newPinConfirm: cleanNewPin,
-      });
-      this.activeUnlockPin = cleanNewPin;
-      return;
-    }
-    const updated = await updateLocalPinForAccount(uid, currentPin, cleanNewPin);
-    this.activeUnlockPin = cleanNewPin;
-    if (!this.isEphemeralSession) {
-      void syncPortableAuthInBackground(updated, cleanNewPin);
-    }
+    await handleChangeLocalPinFlow(this.createAuthOnboardingContext(), currentPin, newPin);
   }
 
   private stopActiveChatMatchSubscription(): void {
@@ -3396,984 +3009,95 @@ export class Talk2TMApp {
     participantB: string,
     conversationId: string
   ): void {
-    this.stopActiveChatMatchSubscription();
-    if (!participantA || !participantB || !isAuthValidAndNonAnonymous()) return;
-    const matchId = buildDatingMatchId(participantA, participantB);
-    this.unsubscribeActiveChatMatch = subscribeToDatingMatchById(matchId, (match) => {
-      if (match?.status === 'unmatched' && this.currentSession?.conversationId === conversationId) {
-        const sessionSnapshot = this.currentSession;
-        const uid = getCurrentAuthUser()?.uid || sessionSnapshot.userId;
-        const nextMatches = this.hubDatingMatches.some((m) => m.matchId === match.matchId)
-          ? this.hubDatingMatches.map((m) => (m.matchId === match.matchId ? match : m))
-          : [match, ...this.hubDatingMatches];
-        this.hubDatingMatches = nextMatches;
-        saveLocalDatingMatches(uid, nextMatches);
-        void this.openBilateralHub(sessionSnapshot).then(() => {
-          this.ui.showTemporaryNotice(t('dating.unmatchedChatClosed'));
-        });
-      }
-    });
+    attachActiveChatMatchGuardFlow(
+      this.createDatingSafetyContext(),
+      participantA,
+      participantB,
+      conversationId
+    );
   }
 
   private stopConnectHubListeners(): void {
-    if (this.unsubscribeIncomingInvites) {
-      this.unsubscribeIncomingInvites();
-      this.unsubscribeIncomingInvites = null;
-    }
-    if (this.unsubscribeOutgoingInvites) {
-      this.unsubscribeOutgoingInvites();
-      this.unsubscribeOutgoingInvites = null;
-    }
-    if (this.unsubscribeUserConversations) {
-      this.unsubscribeUserConversations();
-      this.unsubscribeUserConversations = null;
-    }
-    if (this.unsubscribeDatingMatches) {
-      this.unsubscribeDatingMatches();
-      this.unsubscribeDatingMatches = null;
-    }
-    if (this.unsubscribeHubAuthWait) {
-      this.unsubscribeHubAuthWait();
-      this.unsubscribeHubAuthWait = null;
-    }
+    stopConnectHubListenersFlow(this.createConnectHubContext());
   }
 
   private renderConnectHubData(): void {
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession?.userId || '';
-    const unmatchedIds = getUnmatchedConversationIds(this.hubDatingMatches);
-    const filteredConvs = this.hubConversations.filter((c) => {
-      if (unmatchedIds.has(c.conversationId)) return false;
-      const partnerUid = this.getConversationPartnerUid(c, myUid);
-      return !this.isPeerBlocked(myUid, partnerUid);
-    });
-
-    this.ui.updateConnectHubData({
-      incoming: this.hubIncomingInvites.filter((inv) => !this.isPeerBlocked(myUid, inv.fromUid)),
-      outgoing: this.hubOutgoingInvites.filter((inv) => !this.isPeerBlocked(myUid, inv.toUid)),
-      conversations: filteredConvs,
-    });
-    this.syncUnifiedAppBadge();
+    renderConnectHubDataFlow(this.createConnectHubContext());
   }
 
   private syncUnifiedAppBadge(): void {
-    if (!this.currentSession) {
-      syncAppBadge(0, { isDiscreetLock: false });
-      return;
-    }
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const incomingCount = this.hubIncomingInvites.filter(
-      (inv) => !this.isPeerBlocked(myUid, inv.fromUid)
-    ).length;
-    const visibleMatches = this.filterUnblockedDatingMatches(this.hubDatingMatches, myUid);
-    const unseenMatchCount = getUnseenDatingMatches(visibleMatches, myUid).length;
-    syncAppBadge(incomingCount + unseenMatchCount, { isDiscreetLock: false });
+    syncUnifiedAppBadgeFlow(this.createMediaNotificationsContext());
   }
 
   private isInviteVisibleInCurrentView(): boolean {
-    return (
-      this.ui.isConnectViewActive() &&
-      this.ui.getActiveHubDest() === 'connections' &&
-      typeof document !== 'undefined' &&
-      document.visibilityState === 'visible'
-    );
+    return isInviteVisibleInCurrentViewFlow(this.createMediaNotificationsContext());
   }
 
   private maybePresentIncomingInvitePill(invite: ConversationInvite): void {
-    const key = `invite:${invite.inviteId}`;
-    if (this.notifiedLivePillKeys.has(key)) return;
-    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
-    if (this.isInviteVisibleInCurrentView()) return;
-
-    this.notifiedLivePillKeys.add(key);
-    const senderName = invite.fromDisplayName || t('connect.defaultContact');
-    this.ui.showLiveNotificationPill({
-      key,
-      kind: 'invite',
-      title: senderName,
-      subtitle: t('connect.wantsToChat', { name: senderName }),
-      actionLabel: t('notifications.pillInviteAction'),
-      avatarName: senderName,
-      avatarSeed: invite.fromUid || senderName,
-      avatarPhotoUrl: this.ui.getPeerAvatarPhoto(invite.fromUid || ''),
-      durationMs: 10_000,
-      onAction: async () => {
-        await this.handleAcceptInvite(invite);
-      },
-      onInspect: invite.fromUid
-        ? () => {
-            this.ui.openUniversalProfileSheet({
-              uid: invite.fromUid,
-              talk2tmId: invite.fromTalk2tmId,
-              displayName: senderName,
-              photoUrl: this.ui.getPeerAvatarPhoto(invite.fromUid) || null,
-              inviteId: invite.inviteId,
-              conversationId: invite.conversationId,
-              source: 'pill',
-            });
-          }
-        : undefined,
-    });
+    maybePresentIncomingInvitePillFlow(this.createMediaNotificationsContext(), invite);
   }
 
   private maybePresentMessageLivePill(msg: Message): void {
-    const key = `msg:${msg.messageId}`;
-    if (this.notifiedLivePillKeys.has(key)) return;
-    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
-    const isConv = this.hubConversations.some((c) => c.conversationId === msg.room);
-    if (!isConv) return;
-
-    this.notifiedLivePillKeys.add(key);
-    const senderName = msg.sender || t('connect.defaultContact');
-    this.ui.showLiveNotificationPill({
-      key,
-      kind: 'message',
-      title: senderName,
-      subtitle: t('notifications.pillMessageSubtitle'),
-      actionLabel: t('notifications.pillMessageAction'),
-      avatarName: senderName,
-      avatarSeed: msg.senderId || senderName,
-      avatarPhotoUrl: this.ui.getPeerAvatarPhoto(msg.senderId || ''),
-      durationMs: 8_500,
-      onAction: async () => {
-        await this.connectToConversation(msg.room);
-      },
-      onInspect:
-        msg.senderId
-          ? () => {
-              this.ui.openUniversalProfileSheet({
-                uid: msg.senderId,
-                talk2tmId: msg.senderTalk2tmId,
-                displayName: senderName,
-                photoUrl: this.ui.getPeerAvatarPhoto(msg.senderId) || null,
-                conversationId: msg.room,
-                source: 'pill',
-              });
-            }
-          : undefined,
-    });
+    maybePresentMessageLivePillFlow(this.createMediaNotificationsContext(), msg);
   }
 
   private surfacePendingAlertsAfterGate(): void {
-    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const firstPending = this.hubIncomingInvites.find((inv) => !this.isPeerBlocked(myUid, inv.fromUid));
-    if (firstPending) {
-      this.maybePresentIncomingInvitePill(firstPending);
-    }
-    void this.maybeOpenPendingDirectInviteSheet(this.currentSession);
+    surfacePendingAlertsAfterGateFlow(this.createMediaNotificationsContext());
   }
 
   private maybePromptJitNotifications(): void {
-    if (!this.currentSession || this.ui.isEmailGateOpen()) return;
-    if (!canUseWebNotifications()) return;
-    if (
-      !shouldShowJitPermissionPrompt({
-        permission: getWebNotificationPermission(),
-        alreadyPrompted: hasJitPermissionPrompted(),
-        pushEnabled: Boolean(this.appSettings.pushEnabled),
-      })
-    ) {
-      return;
-    }
-
-    const key = 'jit:permission';
-    if (this.notifiedLivePillKeys.has(key)) return;
-    this.notifiedLivePillKeys.add(key);
-
-    this.ui.showLiveNotificationPill({
-      key,
-      kind: 'jit',
-      title: t('notifications.pillJitTitle'),
-      subtitle: t('notifications.pillJitSubtitle'),
-      actionLabel: t('notifications.pillJitAction'),
-      durationMs: 11_000,
-      onAction: async () => {
-        markJitPermissionPrompted();
-        const perm = await requestWebNotificationPermission();
-        if (perm === 'granted') {
-          this.appSettings = {
-            ...this.appSettings,
-            pushEnabled: true,
-            pushMatchEnabled: true,
-            pushMessageEnabled: true,
-          };
-          saveSettings(this.appSettings);
-          this.ui.syncSettingsValue(this.appSettings);
-          this.ui.showTemporaryNotice(t('settings.pushPermissionGrantedNotice'));
-        } else if (perm === 'denied') {
-          this.ui.showTemporaryNotice(t('settings.pushPermissionDeniedNotice'));
-        }
-      },
-      onDismiss: () => {
-        markJitPermissionPrompted();
-      },
-    });
+    maybePromptJitNotificationsFlow(this.createMediaNotificationsContext());
   }
 
-  private async preloadLocalHubConversations(uid: string): Promise<void> {
-    if (!uid) return;
-    const cached = await getLocalConversationsForUser(uid).catch(() => []);
-    if (
-      this.hubHasRemoteConversationsSnapshot ||
-      !this.ui.isConnectViewActive() ||
-      this.currentSession?.userId !== uid
-    ) {
-      return;
-    }
-    if (cached.length > 0) {
-      this.hubConversations = cached;
-      this.renderConnectHubData();
-    }
-  }
-
-  /**
-   * Abre o Hub de Conexões Bilaterais (descoberta por número exato de telefone + pré-carregamento local de conversas).
-   */
   public async openBilateralHub(session: UserSession): Promise<void> {
-    this.stopActiveChatSyncLoop();
-    this.stopActiveChatMatchSubscription();
-    if (this.unsubscribeMessages) {
-      this.unsubscribeMessages();
-      this.unsubscribeMessages = null;
-    }
-    if (this.unsubscribeRoom) {
-      this.unsubscribeRoom();
-      this.unsubscribeRoom = null;
-    }
-
-    const hubSession: UserSession = {
-      ...session,
-      roomId: '',
-      conversationId: undefined,
-    };
-    this.currentSession = hubSession;
-    this.currentRoom = null;
-    if (!this.isEphemeralSession) {
-      saveSession(hubSession);
-    }
-
-    const sameHubConversations =
-      this.hubConversations.length > 0 &&
-      this.hubConversations.every(
-        (c) => c.participantA === hubSession.userId || c.participantB === hubSession.userId
-      );
-
-    this.hubIncomingInvites = [];
-    this.hubOutgoingInvites = [];
-    this.hubHasRemoteConversationsSnapshot = false;
-    if (!sameHubConversations) {
-      this.hubConversations = [];
-      this.notifiedUnseenMatchIds.clear();
-    }
-    this.knownAcceptedInviteIds.clear();
-    this.hubDatingMatches = loadLocalDatingMatches(hubSession.userId);
-    this.blockedPeerUids = new Set(loadLocalBlockedUids(hubSession.userId));
-
-    this.ui.showConnectView(hubSession, { isEphemeral: this.isEphemeralSession });
-    const immediatePrivacy =
-      loadLocalCachedUserPrivacy(hubSession.userId) || getDefaultUserPrivacy(hubSession.userId);
-    this.currentPrivacySettings = immediatePrivacy;
-    this.ui.updateAccountPrivacyState(immediatePrivacy);
-    this.renderImmediateReferralMetrics(hubSession.userId);
-    this.refreshDirectProfileLinkState(hubSession.userId, immediatePrivacy);
-    this.setConnectionState(navigator.onLine ? 'online' : 'offline');
-    this.startSessionTimeout();
-    this.resetInactivityTimer();
-    this.ui.updateDatingMatches(
-      this.filterUnblockedDatingMatches(this.hubDatingMatches, hubSession.userId),
-      hubSession.userId
-    );
-    this.renderConnectHubData();
-
-    const pendingDirectU = getPendingInviteUsername();
-    if (pendingDirectU && pendingDirectU.toLowerCase() !== (hubSession.username || '').toLowerCase()) {
-      this.ui.setPendingDirectInviteUsername(pendingDirectU, { switchToConnections: true });
-    } else if (pendingDirectU && pendingDirectU.toLowerCase() === (hubSession.username || '').toLowerCase()) {
-      clearPendingInviteUsername();
-    }
-
-    // Pré-carrega conversas já sincronizadas no IndexedDB imediatamente (sem bloquear Auth/rede)
-    void this.preloadLocalHubConversations(hubSession.userId);
-
-    const switchNonce = this.activeSwitchNonce;
-
-    if (!isAuthValidAndNonAnonymous()) {
-      await waitForAuthCompletion(3000);
-    }
-
-    if (
-      this.activeSwitchNonce !== switchNonce ||
-      !this.currentSession ||
-      this.currentSession.userId !== hubSession.userId
-    ) {
-      return;
-    }
-
-    const effectiveUid = getCurrentAuthUser()?.uid || hubSession.userId;
-    if (this.currentSession.userId !== effectiveUid) {
-      return;
-    }
-    if (this.currentSession?.talk2tmId) {
-      this.attachOwnProfileSuspensionGuard(this.currentSession.talk2tmId);
-    }
-    this.attachUserBlocksSubscription(effectiveUid);
-    this.attachActivitiesSubscription(effectiveUid);
-    this.attachConnectHubListeners(hubSession);
-    this.startMediaCoordinatorIfEligible(hubSession);
-    if (this.mediaCoordinator.getPendingContextRequests().length > 0) {
-      this.ui.updateIncomingMediaRequests(this.mediaCoordinator.getPendingContextRequests());
-    }
-    if (isAuthValidAndNonAnonymous() && this.activeSwitchNonce === switchNonce) {
-      void this.refreshOwnReferralMetrics(effectiveUid, hubSession.displayName);
-      if (hubSession.talk2tmId) {
-        void ensureInitialPublicDirectorySync({
-          uid: effectiveUid,
-          talk2tmId: hubSession.talk2tmId,
-          displayName: hubSession.displayName,
-          username: hubSession.username,
-        })
-          .then((syncedPrivacy) => {
-            if (
-              this.activeSwitchNonce === switchNonce &&
-              this.currentSession?.userId === effectiveUid &&
-              this.ui.isConnectViewActive()
-            ) {
-              this.currentPrivacySettings = syncedPrivacy;
-              this.ui.updateAccountPrivacyState(syncedPrivacy);
-              this.refreshDirectProfileLinkState(effectiveUid, syncedPrivacy);
-            }
-          })
-          .catch(() => {});
-        void this.ui.refreshPublicDirectory();
-      }
-      if (hubSession.talk2tmId && !loadSavedDatingProfile(effectiveUid)) {
-        void getOwnDatingProfile(effectiveUid)
-          .then((profile) => {
-            if (
-              profile &&
-              this.activeSwitchNonce === switchNonce &&
-              this.currentSession?.userId === effectiveUid &&
-              this.ui.isConnectViewActive()
-            ) {
-              this.ui.refreshAccountAvatars(effectiveUid, getOwnCachedPhotoUrl(effectiveUid) ?? null);
-            }
-          })
-          .catch(() => {});
-      }
-      if (pendingDirectU && pendingDirectU.toLowerCase() !== (hubSession.username || '').toLowerCase()) {
-        void this.maybeOpenPendingDirectInviteSheet(hubSession);
-      }
-    }
-  }
-
-  private refreshDirectProfileLinkState(uid: string, privacy: UserPrivacySettings): void {
-    if (!this.ui) return;
-    const username = this.currentSession?.username || '';
-    if (!username || privacy.visibility === 'private') {
-      this.ui.updateDirectProfileLink(null);
-      return;
-    }
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const code = this.lastReferralSummaryCode(uid);
-    const directUrl = buildDirectUsernameInviteUrl(origin, username, code);
-    this.ui.updateDirectProfileLink(directUrl);
-  }
-
-  private lastReferralSummaryCode(uid: string): string {
-    return loadCachedReferralMetrics(uid)?.referralCode || deriveDeterministicReferralCode(uid);
-  }
-
-  private renderImmediateReferralMetrics(uid: string): void {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const cached = loadCachedReferralMetrics(uid);
-    if (cached) {
-      this.ui.updateReferralMetrics(cached);
-      return;
-    }
-    const code = deriveDeterministicReferralCode(uid);
-    const inviteUrl = buildCanonicalReferralUrl(origin, code);
-    const shareText = t('referral.whatsappShareText', { url: inviteUrl });
-    this.ui.updateReferralMetrics({
-      referralCode: code,
-      inviteUrl,
-      whatsappUrl: buildWhatsAppReferralShareUrl(shareText),
-      invitesSharedCount: 0,
-      convertedCount: 0,
-    });
-  }
-
-  private async refreshOwnReferralMetrics(uid: string, displayName: string): Promise<void> {
-    if (!this.currentSession || this.currentSession.userId !== uid) return;
-    const switchNonce = this.activeSwitchNonce;
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const summary = await fetchOwnReferralMetrics(
-      uid,
-      displayName,
-      origin,
-      (inviteUrl) => t('referral.whatsappShareText', { url: inviteUrl })
-    ).catch(() => null);
-    if (
-      summary &&
-      this.activeSwitchNonce === switchNonce &&
-      this.currentSession?.userId === uid &&
-      this.ui.isConnectViewActive()
-    ) {
-      this.ui.updateReferralMetrics(summary);
-    }
+    await openBilateralHubFlow(this.createConnectHubContext(), session);
   }
 
   private attachConnectHubListeners(session: UserSession): void {
-    this.stopConnectHubListeners();
-    if (!this.currentSession || this.currentSession.userId !== session.userId) {
-      return;
-    }
-
-    if (!isAuthValidAndNonAnonymous()) {
-      const auth = getFirebaseAuth();
-      const switchNonce = this.activeSwitchNonce;
-      if (auth) {
-        this.unsubscribeHubAuthWait = onAuthStateChanged(auth, (resolved) => {
-          if (
-            resolved &&
-            !resolved.isAnonymous &&
-            this.activeSwitchNonce === switchNonce &&
-            this.currentSession?.userId === session.userId &&
-            (!session.talk2tmId || resolved.uid === session.userId) &&
-            this.ui.isConnectViewActive()
-          ) {
-            if (session.talk2tmId) {
-              this.attachOwnProfileSuspensionGuard(session.talk2tmId);
-            }
-            this.attachUserBlocksSubscription(resolved.uid);
-            this.attachActivitiesSubscription(resolved.uid);
-            this.attachConnectHubListeners({ ...session, userId: resolved.uid });
-            void this.refreshOwnReferralMetrics(resolved.uid, session.displayName);
-          }
-        });
-      }
-      return;
-    }
-
-    const authUid = getCurrentAuthUser()?.uid;
-    if (session.talk2tmId && authUid && authUid !== session.userId) {
-      return;
-    }
-    const myUid = session.talk2tmId ? session.userId : authUid || session.userId;
-    let initialOutgoingSnapshot = true;
-
-    this.unsubscribeIncomingInvites = subscribeToIncomingInvites(myUid, (invites) => {
-      this.hubIncomingInvites = invites;
-      this.renderConnectHubData();
-
-      const visibleIncoming = invites.filter((inv) => !this.isPeerBlocked(myUid, inv.fromUid));
-      const isInitial = !this.hasInitializedIncomingInvites;
-      this.hasInitializedIncomingInvites = true;
-      const newlyArrived = isInitial
-        ? visibleIncoming
-        : visibleIncoming.filter((inv) => !this.knownIncomingInviteIds.has(inv.inviteId));
-      visibleIncoming.forEach((inv) => this.knownIncomingInviteIds.add(inv.inviteId));
-
-      if (newlyArrived.length > 0) {
-        const latestInvite = newlyArrived[0];
-        this.maybePresentIncomingInvitePill(latestInvite);
-        if (!isInitial) {
-          const isInviteForeground =
-            typeof document !== 'undefined' &&
-            document.visibilityState === 'visible' &&
-            this.isInviteVisibleInCurrentView();
-          void dispatchDiscreetNotification({
-            kind: 'invite',
-            settings: this.appSettings,
-            eventKey: latestInvite.inviteId,
-            isAppForegroundContext: isInviteForeground,
-          });
-        }
-      }
-    });
-
-    this.unsubscribeOutgoingInvites = subscribeToOutgoingInvites(myUid, (invites) => {
-      this.hubOutgoingInvites = invites;
-      if (initialOutgoingSnapshot) {
-        initialOutgoingSnapshot = false;
-        invites.forEach((inv) => {
-          if (inv.status === 'accepted') {
-            this.knownAcceptedInviteIds.add(inv.inviteId);
-          }
-        });
-      } else {
-        // Quando Conta B acaba de aceitar um convite pendente nosso, abre a conversa bilateral automaticamente
-        const newlyAccepted = invites.find(
-          (inv) =>
-            inv.status === 'accepted' &&
-            !this.knownAcceptedInviteIds.has(inv.inviteId) &&
-            !this.isPeerBlocked(myUid, inv.toUid)
-        );
-        if (newlyAccepted && this.ui.isConnectViewActive()) {
-          this.knownAcceptedInviteIds.add(newlyAccepted.inviteId);
-          void this.openAcceptedConversationFromInvite(newlyAccepted, session);
-        }
-      }
-      this.renderConnectHubData();
-    });
-
-    this.unsubscribeUserConversations = subscribeToUserConversations(myUid, (conversations, meta) => {
-      // Se o snapshot vier apenas de cache vazio offline e já pré-carregámos do IndexedDB, preserva os dados locais
-      if (meta?.fromCache && conversations.length === 0 && this.hubConversations.length > 0) {
-        return;
-      }
-      this.hubHasRemoteConversationsSnapshot = !meta?.fromCache || conversations.length > 0;
-      this.hubConversations = conversations;
-      conversations.forEach((c) => saveLocalConversation(c).catch(() => {}));
-      this.renderConnectHubData();
-    });
-
-    this.unsubscribeDatingMatches = subscribeToDatingMatches(myUid, (matches) => {
-      this.hubDatingMatches = matches;
-      const visibleMatches = this.filterUnblockedDatingMatches(matches, myUid);
-      this.renderConnectHubData();
-      this.ui.updateDatingMatches(visibleMatches, myUid);
-
-      const unseen = getUnseenDatingMatches(visibleMatches, myUid);
-      const isMatchesForeground =
-        this.ui.isConnectViewActive() &&
-        this.ui.getActiveHubDest() === 'matches' &&
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible';
-      for (const m of unseen) {
-        if (!this.notifiedUnseenMatchIds.has(m.matchId)) {
-          this.notifiedUnseenMatchIds.add(m.matchId);
-          if (!isMatchesForeground && !this.ui.isEmailGateOpen()) {
-            const partner = getDatingMatchPartner(m, myUid);
-            const partnerName = partner.displayName || partner.talk2tmId;
-            const pillKey = `match:${m.matchId}`;
-            if (!this.notifiedLivePillKeys.has(pillKey)) {
-              this.notifiedLivePillKeys.add(pillKey);
-              this.ui.showLiveNotificationPill({
-                key: pillKey,
-                kind: 'match',
-                title: t('notifications.pillMatchTitle', { name: partnerName }),
-                subtitle: t('notifications.pillMatchSubtitle'),
-                actionLabel: t('notifications.pillMatchAction'),
-                avatarName: partnerName,
-                avatarSeed: partner.uid || partnerName,
-                avatarPhotoUrl: this.ui.getPeerAvatarPhoto(partner.uid || ''),
-                durationMs: 10_000,
-                onAction: async () => {
-                  await this.handleOpenDatingMatchChat(m);
-                },
-                onInspect: partner.uid
-                  ? () => {
-                      this.ui.openUniversalProfileSheet({
-                        uid: partner.uid,
-                        talk2tmId: partner.talk2tmId,
-                        displayName: partnerName,
-                        photoUrl: this.ui.getPeerAvatarPhoto(partner.uid) || null,
-                        matchId: m.matchId,
-                        conversationId: m.conversationId,
-                        source: 'pill',
-                      });
-                    }
-                  : undefined,
-              });
-            }
-          }
-          void dispatchDiscreetNotification({
-            kind: 'match',
-            settings: this.appSettings,
-            eventKey: m.matchId,
-            isAppForegroundContext: isMatchesForeground,
-          });
-        }
-      }
-      this.syncUnifiedAppBadge();
-    });
-  }
-
-  private async openAcceptedConversationFromInvite(
-    invite: ConversationInvite,
-    session: UserSession
-  ): Promise<void> {
-    if (!session.talk2tmId) return;
-    let conv = await getConversationById(invite.conversationId);
-    if (!conv && invite.toUid) {
-      const partnerProfile = await fetchUserProfileByTalk2tmId(invite.toTalk2tmId).catch(() => null);
-      const partnerDisplayName = partnerProfile?.displayName || invite.toTalk2tmId;
-      conv = await getOrCreateConversation(
-        { uid: session.userId, talk2tmId: session.talk2tmId, displayName: session.displayName },
-        { uid: invite.toUid, talk2tmId: invite.toTalk2tmId, displayName: partnerDisplayName }
-      ).catch(() => null);
-    }
-    if (conv) {
-      await saveLocalConversation(conv).catch(() => {});
-      if (this.ui.isConnectViewActive()) {
-        await this.connectToConversation(conv.conversationId);
-      }
-    }
+    attachConnectHubListenersFlow(this.createConnectHubContext(), session);
   }
 
   private async handleSendInvite(
     target: string | { mode: 'phone' | 'username'; value: string }
   ): Promise<void> {
-    if (!this.currentSession || !this.currentSession.talk2tmId) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    if (!isAuthValidAndNonAnonymous()) {
-      await restoreLocalIdentity();
-      await waitForAuthCompletion(3000);
-    }
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const fromUser = {
-      uid: myUid,
-      talk2tmId: this.currentSession.talk2tmId,
-      displayName: this.currentSession.displayName,
-    };
-
-    const mode = typeof target === 'string' ? 'phone' : target.mode;
-    const value = typeof target === 'string' ? target : target.value;
-
-    const res =
-      mode === 'username'
-        ? await sendConversationInviteByUsername(fromUser, value)
-        : await sendConversationInviteByPhone(fromUser, value);
-
-    if (mode === 'username') {
-      const pending = getPendingInviteUsername();
-      const cleanedVal = value.trim().replace(/^@+/, '').toLowerCase();
-      if (pending && pending.toLowerCase() === cleanedVal) {
-        clearPendingInviteUsername();
-        this.ui.setPendingDirectInviteUsername(null);
-      }
-    }
-
-    if (res.status === 'already_connected' && res.conversation) {
-      this.ui.showConnectFeedback(t('connect.readyOpening'));
-      void recordFunnelMilestoneIfNeeded(myUid, 'primeira_interacao');
-      await this.connectToConversation(res.conversation.conversationId);
-    } else {
-      if (res.invite?.inviteId && res.targetDisplayName) {
-        this.ui.cacheOutgoingInviteTargetName(res.invite.inviteId, res.targetDisplayName);
-      }
-      void recordFunnelMilestoneIfNeeded(myUid, 'primeira_interacao');
-      this.ui.showConnectFeedback(t('connect.inviteSentTo', { name: res.targetDisplayName || '' }));
-      this.maybePromptJitNotifications();
-    }
+    await handleSendInviteFlow(this.createConnectHubContext(), target);
   }
 
   private async handleInviteDirectoryPerson(person: PublicDirectoryEntry): Promise<void> {
-    if (!this.currentSession || !this.currentSession.talk2tmId) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    if (!isAuthValidAndNonAnonymous()) {
-      await restoreLocalIdentity();
-      await waitForAuthCompletion(3000);
-    }
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const res = await sendConversationInviteToPublicUser(
-      {
-        uid: myUid,
-        talk2tmId: this.currentSession.talk2tmId,
-        displayName: this.currentSession.displayName,
-      },
-      {
-        uid: person.uid,
-        talk2tmId: person.talk2tmId,
-        displayName: person.displayName,
-      }
-    );
-    if (res.status === 'already_connected' && res.conversation) {
-      this.ui.showConnectFeedback(t('connect.readyOpening'));
-      await this.connectToConversation(res.conversation.conversationId);
-    } else {
-      if (res.invite?.inviteId && (res.targetDisplayName || person.displayName)) {
-        this.ui.cacheOutgoingInviteTargetName(
-          res.invite.inviteId,
-          res.targetDisplayName || person.displayName
-        );
-      }
-      this.ui.showConnectFeedback(
-        t('connect.inviteSentTo', { name: res.targetDisplayName || person.displayName })
-      );
-      this.maybePromptJitNotifications();
-    }
+    await handleInviteDirectoryPersonFlow(this.createConnectHubContext(), person);
   }
 
   private async handleFetchExplorableProfile(
     uid: string
   ): Promise<Partial<ExplorableProfileTarget> | null> {
-    const details = await fetchExplorableProfileDetails(uid);
-    if (details?.photoUrl && /^https:\/\//i.test(details.photoUrl)) {
-      cacheCandidatePhotoUrl(uid, details.photoUrl);
-      this.ui.refreshAccountAvatars(uid, details.photoUrl);
-    } else if (details && Object.prototype.hasOwnProperty.call(details, 'photoUrl') && !details.photoUrl) {
-      invalidateCandidatePhotoUrl(uid);
-      if (this.currentSession?.userId !== uid) {
-        this.ui.refreshAccountAvatars(uid, null);
-      }
-    }
-    return details;
+    return await handleFetchExplorableProfileFlow(this.createConnectHubContext(), uid);
   }
 
-  private async handleInviteExplorableProfile(
-    target: ExplorableProfileTarget
-  ): Promise<void> {
-    if (!this.currentSession || !this.currentSession.talk2tmId) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    if (!isAuthValidAndNonAnonymous()) {
-      await restoreLocalIdentity();
-      await waitForAuthCompletion(3000);
-    }
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const fromUser = {
-      uid: myUid,
-      talk2tmId: this.currentSession.talk2tmId,
-      displayName: this.currentSession.displayName,
-    };
-
-    let res: {
-      status: 'invited' | 'already_connected';
-      invite?: ConversationInvite;
-      conversation?: Conversation;
-      targetDisplayName: string;
-    };
-
-    if (target.username) {
-      res = await sendConversationInviteByUsername(fromUser, target.username);
-      const pending = getPendingInviteUsername();
-      if (pending && pending.toLowerCase() === target.username.toLowerCase()) {
-        clearPendingInviteUsername();
-        this.ui.setPendingDirectInviteUsername(null);
-      }
-    } else if (target.talk2tmId) {
-      res = await sendConversationInviteToPublicUser(fromUser, {
-        uid: target.uid,
-        talk2tmId: target.talk2tmId,
-        displayName: target.displayName,
-      });
-    } else {
-      throw new Error(t('err.contactUnavailable'));
-    }
-
-    if (res.status === 'already_connected' && res.conversation) {
-      this.ui.closePublicProfileModal();
-      this.ui.showConnectFeedback(t('connect.readyOpening'));
-      await this.connectToConversation(res.conversation.conversationId);
-    } else {
-      if (res.invite?.inviteId && (res.targetDisplayName || target.displayName)) {
-        this.ui.cacheOutgoingInviteTargetName(
-          res.invite.inviteId,
-          res.targetDisplayName || target.displayName
-        );
-      }
-      this.ui.showConnectFeedback(
-        t('connect.inviteSentTo', { name: res.targetDisplayName || target.displayName })
-      );
-      this.maybePromptJitNotifications();
-    }
+  private async handleInviteExplorableProfile(target: ExplorableProfileTarget): Promise<void> {
+    await handleInviteExplorableProfileFlow(this.createConnectHubContext(), target);
   }
 
   private async handlePrefillChatConversation(
     conversationId: string,
     draftText: string
   ): Promise<void> {
-    const activeMatch = this.hubDatingMatches.find(
-      (m) => m.conversationId === conversationId && m.status === 'matched'
+    await handlePrefillChatConversationFlow(
+      this.createConnectHubContext(),
+      conversationId,
+      draftText
     );
-    if (activeMatch) {
-      await this.handleOpenDatingMatchChat(activeMatch);
-    } else {
-      await this.connectToConversation(conversationId);
-    }
-    this.ui.prefillChatMessage(draftText);
   }
 
   private stopMediaExchangeCoordinator(): void {
     this.mediaCoordinator?.stop();
   }
 
-  private resolveMediaPeerName(peerUid: string): string {
-    const cleanUid = (peerUid || '').trim();
-    if (!cleanUid) return t('media.requesterFallback');
-    const conv = this.hubConversations.find(
-      (c) => c.participantA === cleanUid || c.participantB === cleanUid
-    );
-    if (conv) {
-      const name = conv.participantA === cleanUid ? conv.displayNameA : conv.displayNameB;
-      if (name) return name;
-    }
-    const inv = this.hubIncomingInvites.find((i) => i.fromUid === cleanUid);
-    if (inv?.fromDisplayName) return inv.fromDisplayName;
-    const match = this.hubDatingMatches.find(
-      (m) => m.participantA === cleanUid || m.participantB === cleanUid
-    );
-    if (match) {
-      const myUid = this.currentSession?.userId || '';
-      const partner = getDatingMatchPartner(match, myUid);
-      if (partner.displayName) return partner.displayName;
-    }
-    if (this.currentRoom) {
-      if (this.currentRoom.participantA === cleanUid && this.currentRoom.participantAName) {
-        return this.currentRoom.participantAName;
-      }
-      if (this.currentRoom.participantB === cleanUid && this.currentRoom.participantBName) {
-        return this.currentRoom.participantBName;
-      }
-    }
-    return t('media.requesterFallback');
-  }
-
   private startMediaCoordinatorIfEligible(session: UserSession | null): void {
-    if (
-      !session ||
-      !session.userId ||
-      !session.talk2tmId ||
-      !session.emailVerified
-    ) {
-      return;
-    }
-    const authUser = getCurrentAuthUser();
-    if (!isAuthValidAndNonAnonymous() || authUser?.uid !== session.userId) {
-      return;
-    }
-    const sessionUid = session.userId;
-
-    void this.mediaCoordinator.start(sessionUid, {
-      isPeerBlocked: (peerUid) => this.isPeerBlocked(sessionUid, peerUid),
-      onIncomingContextRequestsChanged: (requests) => {
-        if (this.currentSession?.userId === sessionUid) {
-          this.ui.updateIncomingMediaRequests(requests);
-        }
-      },
-      onNewContextRequest: (reqDoc) => {
-        if (this.currentSession?.userId !== sessionUid || this.ui.isEmailGateOpen()) return;
-        const key = `media_req:${reqDoc.transferId}`;
-        if (this.notifiedLivePillKeys.has(key)) return;
-        this.notifiedLivePillKeys.add(key);
-
-        const requesterName = this.resolveMediaPeerName(reqDoc.toUid);
-        const kindLabel =
-          reqDoc.kind === 'photo'
-            ? t('media.modePhoto')
-            : reqDoc.kind === 'audio'
-              ? t('media.modeVoice')
-              : t('media.modeClip');
-        this.ui.showLiveNotificationPill({
-          key,
-          kind: 'media_request',
-          title: t('media.pillNewRequestTitle', { name: requesterName }),
-          subtitle: t('media.pillNewRequestSub', { kind: kindLabel }),
-          actionLabel: t('media.respondBtn'),
-          avatarName: requesterName,
-          avatarSeed: reqDoc.toUid,
-          avatarPhotoUrl: this.ui.getPeerAvatarPhoto(reqDoc.toUid),
-          durationMs: 12_000,
-          onAction: () => {
-            this.ui.openMediaResponseComposer(reqDoc, requesterName);
-          },
-        });
-      },
-      onVaultUpdated: (manifest) => {
-        if (this.currentSession?.userId !== sessionUid) return;
-        if (
-          manifest.context === 'chat' &&
-          manifest.requestId &&
-          manifest.requestId === this.currentSession.conversationId &&
-          this.ui.isChatActive()
-        ) {
-          this.ui.appendOrUpdateVaultMedia(manifest);
-          return;
-        }
-        if (manifest.direction === 'sent' || this.ui.isEmailGateOpen()) return;
-
-        const key = `media:${manifest.transferId}`;
-        if (this.notifiedLivePillKeys.has(key)) return;
-        this.notifiedLivePillKeys.add(key);
-
-        const senderName = this.resolveMediaPeerName(manifest.peerUid);
-        const kindLabel =
-          manifest.kind === 'photo'
-            ? t('media.modePhoto')
-            : manifest.kind === 'audio'
-              ? t('media.modeVoice')
-              : t('media.modeClip');
-        this.ui.showLiveNotificationPill({
-          key,
-          kind: 'media',
-          title: t('media.pillNewMediaTitle', { name: senderName }),
-          subtitle: t('media.pillNewMediaSub', { kind: kindLabel }),
-          actionLabel: t('media.openBtn'),
-          avatarName: senderName,
-          avatarSeed: manifest.peerUid,
-          avatarPhotoUrl: this.ui.getPeerAvatarPhoto(manifest.peerUid),
-          durationMs: 10_000,
-          onAction: async () => {
-            if (manifest.context === 'chat' && manifest.requestId) {
-              await this.connectToConversation(manifest.requestId);
-              return;
-            }
-            const details = await this.handleFetchExplorableProfile(manifest.peerUid).catch(() => null);
-            this.ui.openUniversalProfileSheet({
-              uid: manifest.peerUid,
-              displayName: details?.displayName || senderName,
-              photoUrl: details?.photoUrl ?? this.ui.getPeerAvatarPhoto(manifest.peerUid) ?? null,
-              talk2tmId: details?.talk2tmId,
-              username: details?.username,
-              bio: details?.bio,
-              publicNote: details?.publicNote,
-              city: details?.city,
-              countryCode: details?.countryCode,
-              intent: details?.intent,
-              source: 'pill',
-            });
-          },
-        });
-      },
-      onTransferProgress: (ev) => {
-        if (this.currentSession?.userId === sessionUid) {
-          this.ui.updateVaultMediaTransferProgress(ev);
-        }
-      },
-    });
+    startMediaCoordinatorIfEligibleFlow(this.createMediaNotificationsContext(), session);
   }
 
   private async maybeOpenPendingDirectInviteSheet(session: UserSession): Promise<void> {
-    const pendingDirectU = getPendingInviteUsername();
-    if (!pendingDirectU) return;
-    if (pendingDirectU.toLowerCase() === (session.username || '').toLowerCase()) return;
-    if (this.ui.isEmailGateOpen() || !this.ui.isConnectViewActive()) return;
-
-    const dedupeKey = `${session.userId}:${pendingDirectU.toLowerCase()}`;
-    if (this.resolvedDirectLinkKey === dedupeKey) return;
-
-    if (!isAuthValidAndNonAnonymous()) {
-      await waitForAuthCompletion(2500);
-    }
-    if (
-      !this.currentSession ||
-      this.currentSession.userId !== session.userId ||
-      this.ui.isEmailGateOpen() ||
-      !this.ui.isConnectViewActive()
-    ) {
-      return;
-    }
-
-    const target = await resolveUsernameToProfileTarget(pendingDirectU).catch(() => null);
-    if (
-      !target ||
-      !this.currentSession ||
-      this.currentSession.userId !== session.userId ||
-      this.ui.isEmailGateOpen() ||
-      !this.ui.isConnectViewActive()
-    ) {
-      return;
-    }
-
-    this.resolvedDirectLinkKey = dedupeKey;
-    if (target.photoUrl && /^https:\/\//i.test(target.photoUrl)) {
-      cacheCandidatePhotoUrl(target.uid, target.photoUrl);
-      this.ui.refreshAccountAvatars(target.uid, target.photoUrl);
-    }
-    this.ui.openUniversalProfileSheet(target);
+    await maybeOpenPendingDirectInviteSheetFlow(this.createConnectHubContext(), session);
   }
 
   private async handleLoadPublicDirectory(cursorUpdatedAt?: string): Promise<{
@@ -4381,75 +3105,29 @@ export class Talk2TMApp {
     hasMore: boolean;
     nextCursorUpdatedAt?: string;
   }> {
-    const uid = getCurrentAuthUser()?.uid || this.currentSession?.userId || '';
-    return await fetchPublicDirectoryPeople({
-      viewerUid: uid,
-      blockedUids: this.blockedPeerUids,
-      pageSize: 20,
-      cursorUpdatedAt,
-    });
+    return await handleLoadPublicDirectoryFlow(this.createConnectHubContext(), cursorUpdatedAt);
   }
 
   private async handleLoadAccountPrivacy(): Promise<UserPrivacySettings> {
-    const uid = this.currentSession?.userId || getCurrentAuthUser()?.uid || '';
-    const loaded = await loadUserPrivacySettings(uid);
-    this.currentPrivacySettings = loaded;
-    this.refreshDirectProfileLinkState(uid, loaded);
-    return loaded;
+    return await handleLoadAccountPrivacyFlow(this.createConnectHubContext());
   }
 
   private async handleSaveAccountPrivacy(
     privacy: Partial<UserPrivacySettings>
   ): Promise<UserPrivacySettings> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const talk2tmId = this.currentSession?.talk2tmId;
-    if (!talk2tmId || !this.currentSession) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    const localDating = loadSavedDatingProfile(uid);
-    const approvedPhoto = getOwnApprovedPhotoUrl(uid);
-    const saved = await saveAndSyncUserPrivacy({
-      uid,
-      talk2tmId,
-      displayName: this.currentSession.displayName,
-      username: this.currentSession.username,
-      privacy,
-      approvedPhotoUrl: approvedPhoto ?? (localDating ? null : undefined),
-      approvedPhotoStatus: localDating?.photoStatus ?? (approvedPhoto ? 'approved' : undefined),
-    });
-    this.currentPrivacySettings = saved;
-    this.ui.updateAccountPrivacyState(saved);
-    this.refreshDirectProfileLinkState(uid, saved);
-    return saved;
+    return await handleSaveAccountPrivacyFlow(this.createConnectHubContext(), privacy);
   }
 
   private async handleAcceptInvite(invite: ConversationInvite): Promise<void> {
-    if (!this.currentSession || !this.currentSession.talk2tmId) {
-      throw new Error(t('err.identityNeededAccept'));
-    }
-    if (!isAuthValidAndNonAnonymous()) {
-      await restoreLocalIdentity();
-      await waitForAuthCompletion(3000);
-    }
-    const myUid = getCurrentAuthUser()?.uid || this.currentSession.userId;
-    const conv = await acceptConversationInvite(invite, {
-      uid: myUid,
-      talk2tmId: this.currentSession.talk2tmId,
-      displayName: this.currentSession.displayName,
-    });
-    await saveLocalConversation(conv).catch(() => {});
-    await saveLocalRoom(conversationToRoom(conv)).catch(() => {});
-    await this.connectToConversation(conv.conversationId);
+    await handleAcceptInviteFlow(this.createConnectHubContext(), invite);
   }
 
   private async handleDeclineInvite(inviteId: string): Promise<void> {
-    await declineConversationInvite(inviteId);
-    this.ui.showConnectFeedback(t('connect.inviteDeclined'));
+    await handleDeclineInviteFlow(this.createConnectHubContext(), inviteId);
   }
 
   private async handleCancelInvite(inviteId: string): Promise<void> {
-    await cancelConversationInvite(inviteId);
-    this.ui.showConnectFeedback(t('connect.inviteCancelled'));
+    await handleCancelInviteFlow(this.createConnectHubContext(), inviteId);
   }
 
   private async ensureActiveNonAnonUid(): Promise<string> {
@@ -4475,56 +3153,7 @@ export class Talk2TMApp {
     pendingPhotoUpload: PendingPhotoUploadRecord | null;
     storageHealth: StorageAvailabilityResult | null;
   }> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const [profile, pendingPhotoUpload, storageHealth] = await Promise.all([
-      getOwnDatingProfile(uid),
-      getPendingPhotoUpload(uid).catch(() => null),
-      probeFirebaseStorageAvailability({ forceRefresh: true }).catch(() => null),
-    ]);
-    if (profile) {
-      this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? null);
-      void recordUserWeeklyActivityIfNeeded({
-        uid,
-        city: profile.city,
-        cityKey: profile.cityKey,
-        countryCode: profile.countryCode,
-      });
-      void recordFunnelMilestoneIfNeeded(uid, 'onboarding');
-      if (profile.photoStatus === 'approved') {
-        void recordFunnelMilestoneIfNeeded(uid, 'foto_aprovada');
-      }
-    }
-    const filters = loadSavedDatingFilters(
-      uid,
-      profile?.seeking || 'all',
-      profile?.countryCode || ''
-    );
-    const rawMatches = this.hubDatingMatches.length > 0 ? this.hubDatingMatches : loadLocalDatingMatches(uid);
-    const matchedPartnerUids = this.collectMatchedPartnerUids(uid, rawMatches);
-    let discovery: DatingDiscoveryResult | null = null;
-    if (!profile?.suspended) {
-      discovery = await discoverDatingProfiles({
-        viewerUid: uid,
-        viewerProfile: profile,
-        filters,
-        matchedPartnerUids,
-      });
-    }
-    const matches = this.filterUnblockedDatingMatches(rawMatches, uid);
-    return { profile, filters, discovery, matches, pendingPhotoUpload, storageHealth };
-  }
-
-  private collectMatchedPartnerUids(uid: string, sourceMatches: DatingMatch[]): Set<string> {
-    const out = new Set<string>();
-    const combined = [...sourceMatches, ...loadLocalDatingMatches(uid)];
-    for (const m of combined) {
-      if (m.participantA === uid && m.participantB) {
-        out.add(m.participantB);
-      } else if (m.participantB === uid && m.participantA) {
-        out.add(m.participantA);
-      }
-    }
-    return out;
+    return await handleLoadDatingWorkspaceFlow(this.createDatingSafetyContext());
   }
 
   private async handleSaveDatingProfile(
@@ -4535,41 +3164,18 @@ export class Talk2TMApp {
     discovery: DatingDiscoveryResult | null;
     pendingOfflineSync: boolean;
   }> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const talk2tmId = this.currentSession?.talk2tmId;
-    if (!talk2tmId) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    const baseHint = existingProfile !== undefined ? existingProfile : loadSavedDatingProfile(uid) ?? undefined;
-    const { profile, pendingOfflineSync } = await upsertOwnDatingProfileWithSyncMeta(
-      uid,
-      talk2tmId,
+    return await handleSaveDatingProfileFlow(
+      this.createDatingSafetyContext(),
       input,
-      { existingProfile: baseHint }
+      existingProfile
     );
-    void recordUserWeeklyActivityIfNeeded({
-      uid,
-      city: profile.city,
-      cityKey: profile.cityKey,
-      countryCode: profile.countryCode,
-      forceCitySync: true,
-    });
-    void recordFunnelMilestoneIfNeeded(uid, 'onboarding');
-    const filters = loadSavedDatingFilters(uid, profile.seeking, profile.countryCode);
-    saveLocalDatingFilters(uid, filters);
-
-    // Descoberta nunca bloqueia o cadastro/edição do perfil; executa depois em segundo plano na UI
-    return { profile, discovery: null, pendingOfflineSync };
   }
 
   private async handleSetDatingVisibility(opts: {
     discoverable?: boolean;
     paused?: boolean;
   }): Promise<DatingProfile> {
-    const uid = await this.ensureActiveNonAnonUid();
-    return await setDatingProfileVisibility(uid, opts, {
-      existingProfile: loadSavedDatingProfile(uid),
-    });
+    return await handleSetDatingVisibilityFlow(this.createDatingSafetyContext(), opts);
   }
 
   private async handleUploadDatingPhoto(params: {
@@ -4579,160 +3185,45 @@ export class Talk2TMApp {
     expectedGeneration?: number;
     onProgress?: (percent: number) => void;
   }): Promise<DatingProfile> {
-    const startNonce = this.activeSwitchNonce;
-    const uid = await this.ensureActiveNonAnonUid();
-    this.abortActiveDatingPhotoUpload();
-    const controller = new AbortController();
-    this.datingPhotoAbortController = controller;
-
-    try {
-      const updated = await updateOwnDatingPhoto({
-        uid,
-        fileBlob: params.blob,
-        blurDataUrl: params.blurDataUrl,
-        existingProfile: params.existingProfile ?? loadSavedDatingProfile(uid),
-        expectedGeneration: params.expectedGeneration,
-        signal: controller.signal,
-        onProgress: params.onProgress,
-      });
-      if (this.activeSwitchNonce !== startNonce || this.currentSession?.userId !== uid) {
-        throw new DatingPhotoError('STORAGE_UPLOAD_ABORTED');
-      }
-      this.ui.refreshAccountAvatars(uid, getOwnCachedPhotoUrl(uid) ?? updated.photoUrl ?? null);
-      if (this.currentSession?.talk2tmId) {
-        const publicPhotoUrl =
-          updated.photoStatus === 'approved' ? (updated.photoUrl ?? null) : null;
-        void syncPublicDirectoryPhotoIfEnabled({
-          uid,
-          talk2tmId: this.currentSession.talk2tmId,
-          displayName: this.currentSession.displayName,
-          username: this.currentSession.username,
-          photoUrl: publicPhotoUrl,
-          photoStatus: updated.photoStatus ?? 'pending',
-        });
-      }
-      return updated;
-    } finally {
-      if (this.datingPhotoAbortController === controller) {
-        this.datingPhotoAbortController = null;
-      }
-    }
+    return await handleUploadDatingPhotoFlow(this.createDatingSafetyContext(), params);
   }
 
   private async handleRemoveDatingPhoto(): Promise<DatingProfile> {
-    const uid = await this.ensureActiveNonAnonUid();
-    this.abortActiveDatingPhotoUpload();
-    await clearPendingPhotoUpload(uid).catch(() => {});
-    const updated = await removeOwnDatingPhoto(uid, {
-      existingProfile: loadSavedDatingProfile(uid),
-    });
-    this.ui.refreshAccountAvatars(uid, null);
-    if (this.currentSession?.talk2tmId) {
-      void syncPublicDirectoryPhotoIfEnabled({
-        uid,
-        talk2tmId: this.currentSession.talk2tmId,
-        displayName: this.currentSession.displayName,
-        username: this.currentSession.username,
-        photoUrl: null,
-        photoStatus: 'none',
-      });
-    }
-    return updated;
+    return await handleRemoveDatingPhotoFlow(this.createDatingSafetyContext());
   }
 
   private async handleDiscoverDating(
     filters: DatingDiscoveryFilters,
     cursorUpdatedAt?: string
   ): Promise<DatingDiscoveryResult> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const profile = loadSavedDatingProfile(uid) ?? (await getOwnDatingProfile(uid));
-    const cleanFilters = validateDatingFilters(filters, profile?.countryCode || '');
-    saveLocalDatingFilters(uid, cleanFilters);
-    const matchedPartnerUids = this.collectMatchedPartnerUids(uid, this.hubDatingMatches);
-    return await discoverDatingProfiles({
-      viewerUid: uid,
-      viewerProfile: profile,
-      filters: cleanFilters,
-      cursorUpdatedAt,
-      matchedPartnerUids,
-    });
+    return await handleDiscoverDatingFlow(
+      this.createDatingSafetyContext(),
+      filters,
+      cursorUpdatedAt
+    );
   }
 
   private async handleEvaluateDatingProfile(
     targetUid: string,
     decision: DatingEvaluationDecision
   ): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    await recordDatingEvaluation(uid, targetUid, decision);
+    await handleEvaluateDatingProfileFlow(this.createDatingSafetyContext(), targetUid, decision);
   }
 
   private async handleLikeDatingCandidate(candidate: DatingProfile): Promise<DatingLikeResult> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const viewerProfile = await getOwnDatingProfile(uid);
-    if (!viewerProfile) {
-      throw new Error(t('dating.errProfileNotFound'));
-    }
-    const res = await sendSecretDatingLike({ viewerProfile, candidate });
-    void recordFunnelMilestoneIfNeeded(uid, 'primeira_interacao');
-    if (res.matched && res.match) {
-      this.notifiedUnseenMatchIds.add(res.match.matchId);
-      const nextMatches = this.hubDatingMatches.some((m) => m.matchId === res.match!.matchId)
-        ? this.hubDatingMatches.map((m) => (m.matchId === res.match!.matchId ? res.match! : m))
-        : [res.match, ...this.hubDatingMatches];
-      this.hubDatingMatches = nextMatches;
-      saveLocalDatingMatches(uid, nextMatches);
-      if (res.conversation) {
-        await saveLocalConversation(res.conversation).catch(() => {});
-        await saveLocalRoom(conversationToRoom(res.conversation)).catch(() => {});
-        if (!this.hubConversations.some((c) => c.conversationId === res.conversation!.conversationId)) {
-          this.hubConversations = [res.conversation, ...this.hubConversations];
-        }
-      }
-      this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(nextMatches, uid), uid);
-      this.renderConnectHubData();
-    } else {
-      this.maybePromptJitNotifications();
-    }
-    return res;
+    return await handleLikeDatingCandidateFlow(this.createDatingSafetyContext(), candidate);
   }
 
   private async handleOpenDatingMatchChat(match: DatingMatch): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const updatedMatch = await markDatingMatchSeen(match, uid);
-    if (updatedMatch) {
-      this.hubDatingMatches = this.hubDatingMatches.map((m) =>
-        m.matchId === updatedMatch.matchId ? updatedMatch : m
-      );
-      this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(this.hubDatingMatches, uid), uid);
-    }
-    const conv = await ensureConversationForDatingMatch(match);
-    await saveLocalConversation(conv).catch(() => {});
-    await saveLocalRoom(conversationToRoom(conv)).catch(() => {});
-    await this.connectToConversation(conv.conversationId);
+    await handleOpenDatingMatchChatFlow(this.createDatingSafetyContext(), match);
   }
 
   private async handleUnmatchDating(matchId: string): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const updated = await unmatchDatingConnection(matchId, uid);
-    const nextMatches = this.hubDatingMatches.some((m) => m.matchId === updated.matchId)
-      ? this.hubDatingMatches.map((m) => (m.matchId === updated.matchId ? updated : m))
-      : [updated, ...this.hubDatingMatches];
-    this.hubDatingMatches = nextMatches;
-    saveLocalDatingMatches(uid, nextMatches);
-    this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(nextMatches, uid), uid);
-    this.renderConnectHubData();
-    this.ui.showTemporaryNotice(t('dating.unmatchDoneNotice'));
+    await handleUnmatchDatingFlow(this.createDatingSafetyContext(), matchId);
   }
 
   private async handleMarkDatingMatchSeen(match: DatingMatch): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const updated = await markDatingMatchSeen(match, uid);
-    if (updated) {
-      this.hubDatingMatches = this.hubDatingMatches.map((m) =>
-        m.matchId === updated.matchId ? updated : m
-      );
-      this.ui.updateDatingMatches(this.filterUnblockedDatingMatches(this.hubDatingMatches, uid), uid);
-    }
+    await handleMarkDatingMatchSeenFlow(this.createDatingSafetyContext(), match);
   }
 
   private async handleReportTarget(params: {
@@ -4746,74 +3237,15 @@ export class Talk2TMApp {
     details?: string;
     evidenceSnapshot: string;
   }): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    const talk2tmId = this.currentSession?.talk2tmId;
-    if (!talk2tmId) {
-      throw new Error(t('err.identityNeededInvite'));
-    }
-    await submitModerationReport({
-      reporterUid: uid,
-      reporterTalk2tmId: talk2tmId,
-      ...params,
-    });
+    await handleReportTargetFlow(this.createDatingSafetyContext(), params);
   }
 
-  private async handleBlockUser(targetUid: string, _targetName: string): Promise<void> {
-    const uid = await this.ensureActiveNonAnonUid();
-    await blockUserConnection({
-      blockerUid: uid,
-      blockerTalk2tmId: this.currentSession?.talk2tmId,
-      blockedUid: targetUid,
-    });
-    this.blockedPeerUids.add(targetUid);
-
-    const activeConvPartner =
-      this.currentSession?.conversationId && this.currentRoom
-        ? this.getConversationPartnerUid(this.currentRoom, uid)
-        : null;
-
-    if (activeConvPartner && activeConvPartner === targetUid && this.currentSession) {
-      await this.openBilateralHub(this.currentSession);
-      this.ui.showTemporaryNotice(t('safety.blockedDoneNotice'));
-      return;
-    }
-
-    this.syncBlockedStateAcrossViews(uid);
-    if (this.ui.getActiveConnectTab() !== 'dating') {
-      this.ui.showConnectFeedback(t('safety.blockedDoneNotice'));
-    }
+  private async handleBlockUser(targetUid: string, targetName: string): Promise<void> {
+    await handleBlockUserFlow(this.createDatingSafetyContext(), targetUid, targetName);
   }
 
   private async handleDeleteOwnAccount(currentPin: string): Promise<void> {
-    if (!this.currentSession || !this.currentSession.talk2tmId) {
-      throw new Error(t('safety.errCannotDeleteLegacy'));
-    }
-    const uid = this.currentSession.userId;
-    const convIds = Array.from(
-      new Set([
-        ...this.hubConversations.map((c) => c.conversationId),
-        ...(this.currentSession.conversationId ? [this.currentSession.conversationId] : []),
-      ])
-    );
-
-    this.abortActiveDatingPhotoUpload();
-    await deleteOwnAccountCompletely({
-      uid,
-      currentPin,
-      conversationIds: convIds,
-    });
-
-    clearReloadDraft();
-    this.resetSessionStateForSwitch();
-
-    const monitor = getMonitorContext();
-    if (monitor && monitor.userId === uid) {
-      clearMonitorContext();
-    }
-
-    this.ui.hideAllPrimaryViews();
-    this.ui.showLockView();
-    this.ui.showTemporaryNotice(t('safety.deleteAccountDoneNotice'));
+    await handleDeleteOwnAccountFlow(this.createAuthOnboardingContext(), currentPin);
   }
 
   /**
@@ -4838,7 +3270,6 @@ export class Talk2TMApp {
     }
     this.stopBackgroundMonitor();
 
-    // Garante consolidação do Firebase Auth antes de consultar metadados/listeners na conversa
     if (!isAuthValidAndNonAnonymous()) {
       await waitForAuthCompletion(3000);
     }
@@ -4850,7 +3281,6 @@ export class Talk2TMApp {
     this.attachActivitiesSubscription(effectiveUid);
     this.startMediaCoordinatorIfEligible(this.currentSession);
 
-    // Carrega metadados da conversa bilateral para resolver nomes de participantA/participantB e lastRead
     let resolvedConv: Conversation | null =
       this.hubConversations.find((c) => c.conversationId === conversationId) || null;
     let convRoom: Room | null = await getLocalRoom(conversationId).catch(() => null);
@@ -4894,7 +3324,6 @@ export class Talk2TMApp {
     this.resetInactivityTimer();
     this.startActiveChatSyncLoop();
 
-    // Carrega mensagens locais do IndexedDB para a conversa respeitando tombstones
     let latestLocalIso: string | null = null;
     try {
       await loadHiddenMessagesFromDB(conversationId);
@@ -4935,7 +3364,6 @@ export class Talk2TMApp {
       await this.markChatAsRead(false, latestLocalIso || undefined);
     }
 
-    // Configura listeners em tempo real para conversations/{conversationId} e sincroniza do servidor
     this.setupRealtimeListeners(conversationId);
     await this.refreshLatestChannelFromServer(conversationId, true, effectiveUid);
     if (this.ui.isChatActive() && document.visibilityState === 'visible') {

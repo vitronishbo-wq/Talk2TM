@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T16:40:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (LOCAL) · AGUARDANDO PUSH` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T17:15:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -555,5 +555,39 @@
 - **Pendência humana irredutível:** executar `git push` para `main` (e garantir o secret `SUPABASE_DB_PASSWORD` ou `SUPABASE_DB_URL` em GitHub Actions) para validar em CI a execução real de `supabase-deploy.yml`.
 - **Gates atuais após `§21`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (LOCAL) · AGUARDANDO PUSH` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
+## 22. Fecho `INF-CI-AUTO`/`DEC-011` (`00b7307`) & Abertura `PERF-001-F06/F07` + `ARQ-002-F11`
 
+> **Base:** `INF-CI-AUTO` / `DEC-011` fechado em `main` (`00b7307`, CI/CD verde reportado pelo operador).
+> **Mandatos Abertos (`LOCKED → OPEN`):** `PERF-001-F06/F07` (P2) e `ARQ-002-F11` (P2) — zero alterações em `.github/workflows/*`, `firestore.rules`, `supabase/`, `package.json` ou `vite.config.ts`.
 
+### 22.1 Plano Mínimo (Whitelist & Critérios de Sucesso)
+- **Whitelist funcional e de testes:**
+  - `src/app.ts` e submódulos coesos em `src/app/*`
+  - `src/ui/dom.ts` e submódulos coesos em `src/ui/dom/*`
+  - `src/ui/dating-panel.ts` e submódulos coesos em `src/ui/dating/*`
+  - `tests/talk2tm.test.ts` (testes de regressão para deferimento pré-unlock, criação preguiçosa de modais e contratos modulares)
+  - `doc/{architecture,audits,execution,governance,planning}/*`
+- **Critérios de Sucesso:**
+  1. **`PERF-001-F06/F07`:** `Talk2TMApp` não executa `prefetchLocaleChunks()` nem `warmAdminIsolatedClient()` antes do desbloqueio (movidos para warmup pós-unlock com `import('./firebase/admin')` dinâmico); `ChatUI.buildBaseDOM()` não instancia nem anexa os 9 modais pós-unlock no arranque (inicialização lazy via `ensure*Modal()` apenas na abertura).
+  2. **`ARQ-002-F11`:** Redução substancial dos monolitos `src/app.ts`, `src/ui/dom.ts` e `src/ui/dating-panel.ts` por extração de módulos coesos sem regressão funcional, mantendo integridade dos seletores E2E (`ISO-01..08`) e API pública.
+  3. **Verificação:** `npm run check:governance` (`PASS`), `npm run lint` (`PASS`), `npm test` (`PASS`), `npm run build` (`PASS`), e regresso final de `Implementação funcional` para `LOCKED`.
+
+### 22.2 Fecho Local `PERF-001-F06/F07` & `ARQ-002-F11` (`DEC-012` — `2026-12-31T17:15:00Z`)
+
+> **Estado:** **`PERF-001-F06/F07: DONE (LOCAL)`** · **`ARQ-002-F11: DONE (LOCAL)`** · **`Implementação funcional: LOCKED`** *(validação Playwright `ISO-01..08` em browser CI pendente apenas do `git push` em `main`; zero alteração em `.github/workflows/*`, `firestore.rules`, `supabase/`, `package.json`, `vite.config.ts` ou `scripts/check-governance*`)*.
+
+- **Alterações executadas sob whitelist:**
+  - **`PERF-001-F06` (`src/app.ts`):** removidos `prefetchLocaleChunks()` do `constructor()` e `warmAdminIsolatedClient()` de `init()`; `./firebase/admin` passado a `import type` estático com `await import('./firebase/admin')` sob demanda em `handleAdminCameraTrigger()`; `schedulePostUnlockWarmups()` agendado após desbloqueio dentro de `unlockWithLocalIdentity()` (e confirmado chunk separado de admin em `dist/assets/`).
+  - **`PERF-001-F07` (`src/ui/dom.ts`):** os `9` modais pós-desbloqueio deixam de ser instanciados/anexados em `ChatUI.buildBaseDOM()` e passam a usar construtores preguiçosos `ensureSettingsModal()`, `ensureReportModal()`, `ensureShareSheetModal()`, `ensureBlockedDoneModal()`, `ensureAccountPickerModal()`, `ensureEmailActivationGateModal()`, `ensureCompleteRegistrationModal()`, `ensurePublicProfileModal()` e `ensureActivityProposalModal()`, com guardas condicionais em `refreshLocale()`.
+  - **`ARQ-002-F11` (`16` novos submódulos):**
+    - `src/ui/dating/{types,avatar,photo-helpers,dom-builder,renderers}.ts` (`src/ui/dating-panel.ts`: `3917 → 2476` linhas).
+    - `src/ui/dom/{modals-core,modals-onboarding,profile-drawer,activity-modal,entry-views,connect-builder,chat-renderer}.ts` (`src/ui/dom.ts`: `10014 → 5022` linhas).
+    - `src/app/{auth-onboarding,connect-hub,dating-safety,media-notifications}.ts` (`src/app.ts`: `4969 → 3396` linhas; preservados contratos públicos e assinaturas exigidas por `QA-P1-ISO-03`).
+  - **Regressões (`tests/talk2tm.test.ts`):** adicionados `3` testes específicos para `PERF-001-F06`, `PERF-001-F07` e `ARQ-002-F11` + leitura modular via `readModuleBundle()`.
+  - **Documentação (`doc/`):** atualizados `TREE.md`, `ARCHITECTURE.md`, `DEPENDENCY-MAP.md`, `DECISIONS.md` (`DEC-012`), `CHANGELOG.md`, `TASKS.md` e `VALIDATION.md`.
+- **Resultados individuais de verificação pós-edição:**
+  - `npm run check:governance` → **`PASS`** (`exit 0`, `7/7 INV-* PASS`; `ENV-GIT-CHECK`: `NÃO EXECUTADO` por `.git AUSENTE`).
+  - `npm run lint` (`tsc --noEmit`) → **`PASS`** (`exit 0`, `0` erros).
+  - `npm test` (`NODE_ENV=test tsx tests/talk2tm.test.ts`) → **`PASS`** (`74/74` síncronos + `8/8` Media Engine + `77/77` assíncronos).
+  - `npm run build` (`vite build`) → **`PASS`** (`454 modules transformed`, chunks lazy de admin separados do bundle inicial).
+- **Gates finais após `§22.2`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.

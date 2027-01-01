@@ -409,6 +409,24 @@ function assert(condition: boolean, description: string): void {
   }
 }
 
+function readModuleBundle(entryRelPath: string, subDirRelPath?: string): string {
+  const root = process.cwd();
+  const chunks: string[] = [fs.readFileSync(path.resolve(root, entryRelPath), 'utf8')];
+  if (subDirRelPath) {
+    const dir = path.resolve(root, subDirRelPath);
+    if (fs.existsSync(dir)) {
+      const files = fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.ts'))
+        .sort();
+      for (const f of files) {
+        chunks.push(fs.readFileSync(path.join(dir, f), 'utf8'));
+      }
+    }
+  }
+  return chunks.join('\n');
+}
+
 export function runTalk2TMTests(): { passed: number; total: number } {
   let passed = 0;
   let total = 0;
@@ -511,7 +529,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
   // 8. Expurgo de verificação legada de senha fixa em app.ts (SEC-001-F06)
   check('app.ts: credenciais e fluxos de login legados removidos', () => {
     const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/config.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     assert(!cfgSrc.includes('USER_AUTH_CREDENTIALS'), 'USER_AUTH_CREDENTIALS deve estar ausente em src/config.ts');
     assert(!cfgSrc.includes('LEGACY_MIGRATION_CONFIG'), 'LEGACY_MIGRATION_CONFIG deve estar ausente em src/config.ts');
     assert(!appSrc.includes('verifyPassword'), 'verifyPassword deve estar ausente em src/app.ts');
@@ -1763,8 +1781,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
   // 59. Fluxos separados de Ativação e Recuperação por E-mail + eliminação de duplicidades
   check('Auth E-mail Único: ativação/recuperação separadas, retorno na app e remoção de chaves duplicadas', () => {
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
 
     assert(appSrc.includes("mode === 'verifyEmail'") && appSrc.includes("mode === 'resetPassword'"), 'app.ts deve rotear mode=verifyEmail e mode=resetPassword separadamente');
@@ -1777,8 +1795,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
   // 60. Remoção integral da rota USSD *123456789*# e substituição por gatilho discreto de câmara
   check('Admin Camera Route: *123456789*# removido, sem adminKeyBuffer/isAdminRouteSequence, e fluxo isolado por ícone de câmara', () => {
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     assert(!fs.existsSync(path.resolve(process.cwd(), 'src/utils/admin-route.ts')), 'src/utils/admin-route.ts deve ser removido');
     assert(!lockSrc.includes('isAdminRouteSequence') && !lockSrc.includes('adminKeyBuffer') && !lockSrc.includes('123456789'), 'LockScreen não pode conter rota USSD *123456789*# nem buffer global de teclado');
     assert(!domSrc.includes('isAdminRouteSequence') && !domSrc.includes('123456789'), 'dom.ts não pode conter verificações de *123456789*#');
@@ -1955,7 +1973,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       'Tela padrão Talk2TM deve ser limpa sem atalhos de PIN legados e manter gatilho discreto por ícone de câmara'
     );
 
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     assert(
       !domSrc.includes("val: 'calculator'") &&
       !domSrc.includes('Modo Notas'),
@@ -2008,7 +2026,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
     assert(maskPhoneNumber('+244923456789') === '+244 ••• 789', 'Mascaramento legado +244 deve permanecer intacto');
 
     // 5. Componente único reutilizado no registo, conclusão de migração e convites; recuperação usa apenas e-mail
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const occurrences = domSrc.match(/createPhoneInputField\(/g)?.length ?? 0;
     assert(occurrences === 3, `createPhoneInputField deve ser reutilizado exatamente 3 vezes (registo, conclusão de cadastro e convites; encontradas: ${occurrences})`);
     assert(
@@ -2318,8 +2336,8 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
     // Preservação do Talk2TM e ausência de GPS contínuo
     const datingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/dating.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     assert(!datingSrc.includes('geolocation') && !panelSrc.includes('geolocation'), 'Módulo Dating não deve usar GPS contínuo');
     assert(domSrc.includes("this.connectionsBtnEl.style.display = session.talk2tmId ? 'inline-flex' : 'none'"), 'Contas legadas Truman/Mãezinha não devem exibir Hub/Dating');
     clearDatingMemoryFallbackForTests();
@@ -2465,7 +2483,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
       assert(burstBlocked, '13ª mensagem na janela de 15s deve ser travada');
 
       // Garante estaticamente que syncPendingOutbox em src/app.ts não aplica trava interativa de rajada
-      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      const appSrc = readModuleBundle('src/app.ts', 'src/app');
       const syncOutboxIdx = appSrc.indexOf('async syncPendingOutbox');
       const syncOutboxEnd = appSrc.indexOf('async handleSendMessage');
       const syncOutboxBlock = syncOutboxIdx >= 0 && syncOutboxEnd > syncOutboxIdx
@@ -3685,8 +3703,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 65. Hub Comercial: entrada direta na Descoberta, navegação em 4 destinos, cartão retrato e Match com avatares duplos
   await checkAsync('Hub Comercial: Descoberta como destino padrão, cartão retrato e avatares sem geolocation', async () => {
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const datingPanelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const datingPanelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
 
     assert(domSrc.includes("activeHubDest: 'discover' | 'matches' | 'connections' | 'account' = 'discover'"), 'Hub deve abrir em Descobrir por padrão');
@@ -4139,8 +4157,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   await checkAsync('Integridade Estrutural: Admin isolado, cofre sem credenciais legadas e isolamento multi-perfil', async () => {
 
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
 
     assert(identitySrc.includes('cred.user.uid !== currentIdentity.uid'), 'authenticateVaultIdentity deve validar que Firebase Auth corresponde ao UID selecionado');
@@ -4688,8 +4706,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const firestoreRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     const supabaseSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/migrations/20261204_photo_storage_quota.sql'), 'utf8');
     const photoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/media/photo.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
 
     assert(
       firestoreRules.includes("[a-zA-Z0-9_-]{6,64}\\\\.webp$") && firestoreRules.includes('photoUrl.size() <= 700'),
@@ -4708,7 +4726,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       appSrc.includes('upsertOwnDatingProfileWithSyncMeta') &&
         !appSrc
-          .slice(appSrc.indexOf('private async handleSaveDatingProfile'), appSrc.indexOf('private async handleSetDatingVisibility'))
+          .slice(appSrc.indexOf('export async function handleSaveDatingProfileFlow('), appSrc.indexOf('export async function handleSetDatingVisibilityFlow('))
           .includes('discoverDatingProfiles'),
       'handleSaveDatingProfile não pode aguardar discoverDatingProfiles'
     );
@@ -4865,8 +4883,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   // 85. Integridade estrutural: entrada limpa unificada com faixa compacta de perfis locais, cartão Contas neste aparelho, sessão temporária e regras loginDirectory
   await checkAsync('Integridade Estrutural Multi-Dispositivo: Entrada limpa unificada, perfis compactos e regras loginDirectory', async () => {
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
 
     assert(rulesSrc.includes('match /loginDirectory/{lookupId}') && rulesSrc.includes('allow list: if false;') && rulesSrc.includes('isValidLoginDirectoryData'), 'firestore.rules deve proteger loginDirectory sem permitir listagem');
@@ -4930,8 +4948,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 86. Consolidação das 8 Regras de Resiliência & Design "Contas neste aparelho"
   await checkAsync('Consolidação Final: 8 Regras de Resiliência e Design Contas neste aparelho', async () => {
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
 
     // Regras 1 & 2: Mesmo PIN em contas diferentes gera credenciais Auth distintas por accountSalt e UID independente
@@ -5108,8 +5126,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     const ciSrc = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/firebase-deploy.yml'), 'utf8');
     const keepaliveSrc = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/supabase-keepalive.yml'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
 
     assert(
       !rulesSrc.includes("data.photoStatus in ['approved', 'pending']") &&
@@ -5329,7 +5347,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 90. Garantias de interface e integridade: sem falso sucesso, confirmação para apagar e bloqueio anti-loop
   await checkAsync('Integridade UI/Fluxo Fotos: sem falso sucesso global, confirmação dupla de descarte e bloqueio anti-loop', async () => {
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const photoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/media/photo.ts'), 'utf8');
     const ptLocale = fs.readFileSync(path.resolve(process.cwd(), 'src/i18n/locales/pt.ts'), 'utf8');
     const enLocale = fs.readFileSync(path.resolve(process.cwd(), 'src/i18n/locales/en.ts'), 'utf8');
@@ -5750,8 +5768,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         fnUserInvite.includes("directoryEntry.visibility === 'private'"),
       'sendConversationInviteByUsername deve devolver err.usernameNotFound neutro para permission-denied ou visibility=private'
     );
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     assert(
       panelSrc.includes('shouldDisplayCandidatePhoto') &&
         !panelSrc.includes('ttm-discover-card-initials') &&
@@ -5856,7 +5874,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     }
     assert(offlineThrew, 'Cenário 1: Modo offline deve falhar de imediato com err.inviteOfflineUnavailable');
     const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     assert(
       fsSrc.includes('{ includeMetadataChanges: true }') &&
         fsSrc.includes('pendingSync: d.metadata.hasPendingWrites') &&
@@ -6089,11 +6107,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     // 2. Registo SW com updateViaCache: 'none', visibilitychange em document e preservação de rascunho no controllerchange
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     assert(
       appSrc.includes(".register('/sw.js', { updateViaCache: 'none' })") &&
         appSrc.includes("document.addEventListener('visibilitychange'") &&
-        appSrc.includes('this.ui.persistUnsentDraftBeforeReload()') &&
+        (appSrc.includes('this.ui.persistUnsentDraftBeforeReload()') ||
+          appSrc.includes('ui.persistUnsentDraftBeforeReload()')) &&
         appSrc.includes('window.location.reload()'),
       'app.ts deve registar /sw.js com updateViaCache: none, monitorizar visibilitychange no document e guardar rascunho antes do reload'
     );
@@ -6136,7 +6155,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     // 4. Exibição da versão ativa nas Definições/Conta (com módulo da Calculadora totalmente removido) e separação real UI Conversas vs Convites & Explorar
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const calcPath = path.resolve(process.cwd(), 'src/ui/calculator.ts');
     const privacySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
     assert(
@@ -6150,8 +6169,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       domSrc.includes('ttm-subtab-chats') &&
         domSrc.includes('ttm-subtab-invites') &&
-        domSrc.includes('this.chatsOnlyWrapEl.appendChild(convCard)') &&
-        domSrc.includes('this.invitesExploreWrapEl.appendChild(inviteCard)') &&
+        (domSrc.includes('this.chatsOnlyWrapEl.appendChild(convCard)') ||
+          domSrc.includes('chatsOnlyWrapEl.appendChild(convCard)')) &&
+        (domSrc.includes('this.invitesExploreWrapEl.appendChild(inviteCard)') ||
+          domSrc.includes('invitesExploreWrapEl.appendChild(inviteCard)')) &&
         domSrc.includes('setDirectoryEntries') &&
         privacySrc.includes('unavailable: true'),
       'Conversas (chatsOnlyWrapEl) devem operar em sub-aba separada de Pedidos, e Descobrir unificado deve alimentar DatingPanel como fonte única em memória'
@@ -6247,7 +6268,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     // Verifica arranque direto em Descobrir -> Encontros para Hub, preservando contas legadas e ?u=@username
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     const unlockSlice = appSrc.slice(
       appSrc.indexOf('private async unlockWithLocalIdentity('),
       appSrc.indexOf('private async restoreExistingSession(')
@@ -6347,19 +6368,19 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'Com allowBroadFallback explícito, rankDiscoveryCandidatesWithFallback deve sugerir apenas perfis elegíveis com foto aprovada ordenados por proximidade'
     );
 
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
     const workspaceSlice = appSrc.slice(
-      appSrc.indexOf('private async handleLoadDatingWorkspace('),
-      appSrc.indexOf('private async handleSaveDatingProfile(')
+      appSrc.indexOf('export async function handleLoadDatingWorkspaceFlow('),
+      appSrc.indexOf('export async function handleSaveDatingProfileFlow(')
     );
     assert(
       workspaceSlice.includes('if (!profile?.suspended)') &&
         workspaceSlice.includes('viewerUid: uid') &&
         appSrc.slice(
-          appSrc.indexOf('private async handleDiscoverDating('),
-          appSrc.indexOf('private async handleEvaluateDatingProfile(')
+          appSrc.indexOf('export async function handleDiscoverDatingFlow('),
+          appSrc.indexOf('export async function handleEvaluateDatingProfileFlow(')
         ).includes('viewerUid: uid'),
       'app.ts deve carregar descoberta pública mesmo antes do utilizador criar perfil Dating próprio'
     );
@@ -6448,9 +6469,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   // 102. Cadastro ~1s + Abertura Imediata com Notificação Discreta Bloqueante + Dating Simplificado
   await checkAsync('Onboarding 1s: cofre unificado, abertura imediata com gate discreto de e-mail, sem Confirmar PIN e cidade/bio opcionais no Dating', async () => {
     const idSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
 
     assert(
       idSrc.includes('async function sealVaultCredentialsBundle') &&
@@ -6464,7 +6485,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'registerAccountWithEmail deve paralelizar userProfiles/usernames e delegar loginDirectory/privacy/publicDirectory/email para segundo plano'
     );
     assert(
-      !domSrc.includes('onboardingPinConfirmInput') && domSrc.includes('onboardingPhoneField'),
+      !domSrc.includes('onboardingPinConfirmInput') &&
+        (domSrc.includes('onboardingPhoneField') || domSrc.includes('ttm-onboarding-phone')),
       'Formulário de cadastro deve manter telefone obrigatório e remover redundância de Confirmar PIN'
     );
     assert(
@@ -6474,7 +6496,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'dom.ts deve exibir gate discreto bloqueante sobre o Hub aberto com autoverificação ao retornar do e-mail'
     );
     assert(
-      appSrc.includes('await this.unlockWithLocalIdentity(result.identity, params.pin.trim())') &&
+      (appSrc.includes('await this.unlockWithLocalIdentity(result.identity, params.pin.trim())') ||
+        appSrc.includes('await ctx.unlockWithLocalIdentity(result.identity, params.pin.trim())')) &&
         appSrc.includes('this.ui.showEmailActivationGate'),
       'app.ts deve abrir Discover imediatamente após cadastro e exibir confirmação discreta bloqueante'
     );
@@ -6600,9 +6623,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'buildProfileIcebreakerSuggestions deve gerar quebra-gelo genérico quando não houver cidade ou intenção pública'
     );
 
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     assert(
       panelSrc.includes('onInspectDiscoveryItem') &&
         panelSrc.includes('onInspectMatchPartner') &&
@@ -6965,7 +6988,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     // UI + Locales: grelha mosaico unificada, texto de estado vazio e fallback server-first
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
     const datingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/dating.ts'), 'utf8');
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
@@ -6987,8 +7010,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   await checkAsync('Elevação Visual Editorial: temas Obsidian/Alabaster, tipografia, cor ambiente, desk desktop e preservação de invariantes', async () => {
     const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const pwaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/pwa-prompt.ts'), 'utf8');
 
     // 1. Tipografia editorial e theme-color Obsidian
@@ -7102,8 +7125,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   await checkAsync('Portal Midnight Silk & Smoked Glass: layout, acessibilidade, vidro fumado e troca real de idioma', async () => {
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
 
     assert(
       lockSrc.includes('ttm-lock-topbar') &&
@@ -7152,8 +7175,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 117. Regressão: Identidade Premium Lightweight no Hub & Dating (Zero imagem/vídeo no fundo, SVG minimalista e prefers-reduced-motion)
   await checkAsync('Hub & Dating Premium Lightweight: fundo CSS/SVG sem imagem, emblema, rodapé editorial e reduced-motion', async () => {
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
 
     assert(
@@ -7329,8 +7352,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       );
 
       // 5. Regressão de UI, CSS e Locales
-      const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-      const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+      const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+      const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
       const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
 
       assert(
@@ -7340,7 +7363,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           panelSrc.includes('triggerLikeForCandidate') &&
           panelSrc.includes('triggerPassForCandidate') &&
           domSrc.includes('ttm-profile-drawer') &&
-          domSrc.includes('profileGroupSlotEl'),
+          (domSrc.includes('profileGroupSlotEl') ||
+            (domSrc.includes('groupSlotEl') && domSrc.includes('ttm-profile-group-slot'))),
         'DatingPanel e DOM devem expor recuperação de descoberta, revisão de passados, legenda da cota e gaveta universal extensível'
       );
 
@@ -7572,7 +7596,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         'firestore.rules deve blindar activities, checkIn self-append, confirmações e privateFeedback isolado'
       );
 
-      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      const appSrc = readModuleBundle('src/app.ts', 'src/app');
       assert(
         appSrc.includes('subscribeToUserActivities') &&
           appSrc.includes('stopActivitiesSubscription') &&
@@ -7610,8 +7634,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
   // 120. Limpeza Arquitetural & UI/UX: Login 6-caixas + Trocar, Descobrir unificado em Mosaico e Gaveta Universal
   await checkAsync('Limpeza Arquitetural & UI/UX: PIN 6 caixas + olho SVG, ocultação de conta selecionada, Descobrir único X/5 e Gaveta Universal', async () => {
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
 
     assert(
@@ -7633,8 +7657,10 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         !domSrc.includes('renderPublicDirectoryList') &&
         !domSrc.includes('exploreCard') &&
         domSrc.includes('onInspectDiscoveryItem') &&
-        domSrc.includes('publicProfileInviteBtnEl') &&
-        domSrc.includes('profileGroupSlotEl') &&
+        (domSrc.includes('publicProfileInviteBtnEl') ||
+          (domSrc.includes('inviteBtnEl') && domSrc.includes('publicProfileModalRefs'))) &&
+        (domSrc.includes('profileGroupSlotEl') ||
+          (domSrc.includes('groupSlotEl') && domSrc.includes('ttm-profile-group-slot'))) &&
         domSrc.includes('ttm-profile-drawer'),
       'ChatUI deve remover botão Bloquear do cabeçalho global, consolidar Explorar/Pessoas na fonte única DatingPanel e expor Gaveta Universal com slot para grupos'
     );
@@ -7670,8 +7696,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(!fs.existsSync(calcIcon), 'public/icon-calc.svg deve ter sido removido');
 
     const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/config.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
     const fsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/firestore.ts'), 'utf8');
     const identitySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/identity.ts'), 'utf8');
 
@@ -7707,8 +7733,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 122. Navegação Voltar + Cadeado de Bloqueio, Ocultação do Bloqueio Excessivo e Timestamps apenas no Início/Fim
   await checkAsync('Navegação Voltar + Cadeado no cabeçalho, Bloqueio discreto em menu··· e Data/Hora apenas no início e fim da conversa', async () => {
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
 
@@ -7728,8 +7754,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       !domSrc.includes('chatBlockBtnEl') &&
         !domSrc.includes('publicProfileSafetyRowEl') &&
-        domSrc.includes('publicProfileMoreBtnEl') &&
-        domSrc.includes('publicProfileMoreMenuEl') &&
+        (domSrc.includes('publicProfileMoreBtnEl') || domSrc.includes('publicProfileModalRefs?.moreBtnEl')) &&
+        (domSrc.includes('publicProfileMoreMenuEl') || domSrc.includes('publicProfileModalRefs?.moreMenuEl')) &&
         domSrc.includes('isPublicProfileBlockConfirmPending'),
       'Chat TopBar e Perfil Público não devem expor botão permanente de bloquear interlocutor; ação deve ficar recolhida no menu ··· com confirmação em 2 passos'
     );
@@ -8416,13 +8442,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
     const adminModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/admin.ts'), 'utf8');
     const privModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/privacy.ts'), 'utf8');
-    const domModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
-    const panelModSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
+    const domModSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
+    const panelModSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
     assert(
       adminModSrc.includes("doc(db, 'datingProfiles', params.uid)") &&
         adminModSrc.includes('suspended: true') &&
         privModSrc.includes("dp.suspended === true || dp.photoStatus !== 'approved'") &&
-        domModSrc.includes('this.resolveAccountAvatarPhoto(acc.uid, isCurrent)') &&
+        (domModSrc.includes('this.resolveAccountAvatarPhoto(acc.uid, isCurrent)') ||
+          (domModSrc.includes('opts.resolveAccountPhoto(acc.uid, isCurrent)') &&
+            domModSrc.includes('this.resolveAccountAvatarPhoto(uid, allowPreview)'))) &&
         domModSrc.includes('getOwnApprovedPhotoUrl(cleanUid)') &&
         panelModSrc.includes("profilePhotoStatus !== 'rejected' && profilePhotoStatus !== 'none'"),
       'Sincronia admin de suspensão, limpeza de photoUrl não aprovado, isolamento de avatares e guarda do editor devem estar integrados'
@@ -8786,7 +8814,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       assert(cameraCalls === 1, 'Clique no ponto de câmara deve disparar onOpenAdminCamera');
 
       // c) Isolamento estrutural app.ts / admin.ts / firebase/admin.ts + comportamento só-Google inicial & fallback sob demanda em #ttm-admin-view
-      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+      const appSrc = readModuleBundle('src/app.ts', 'src/app');
       const adminFbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase/admin.ts'), 'utf8');
       const adminUiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
       const openAdminSlice = appSrc.slice(
@@ -8846,12 +8874,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
   // 132. Gaveta universal de perfil público (#ttm-public-profile-modal > div): layout editorial em 3 zonas
   await checkAsync('Gaveta Universal de Perfil Público: layout editorial em 3 zonas, sem ttm-commercial-sheet e alvos >=44px', async () => {
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const styleSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
-    const modalSlice = domSrc.slice(
-      domSrc.indexOf('private buildPublicProfileModal(): void'),
+    const profileDrawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom/profile-drawer.ts'), 'utf8');
+    const modalSlice = `${profileDrawerSrc}\n${domSrc.slice(
+      domSrc.indexOf('public openUniversalProfileSheet('),
       domSrc.indexOf('private resetPublicProfileBlockConfirmState(): void')
-    );
+    )}`;
     assert(
       !modalSlice.includes('ttm-commercial-sheet') &&
         modalSlice.includes('ttm-profile-drawer-scroll') &&
@@ -8862,7 +8891,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         modalSlice.includes('ttm-profile-footer-dismiss') &&
         modalSlice.includes("classList.add('is-no-photo')") &&
         modalSlice.includes('has-username-before'),
-      'buildPublicProfileModal/renderUniversalProfileSheet devem estruturar 3 zonas claras sem herdar centralização de ttm-commercial-sheet'
+      'buildPublicProfileModalDom/renderUniversalProfileSheet devem estruturar 3 zonas claras sem herdar centralização de ttm-commercial-sheet'
     );
     assert(
       styleSrc.includes('.ttm-profile-drawer-scroll') &&
@@ -9037,8 +9066,8 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     }
 
     // Verificar elevação de Atividades no Hub, Funil no Admin e Selo 3+ em DatingPanel/Dom
-    const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const adminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/admin.ts'), 'utf8');
     assert(
       panelSrc.indexOf('this.matchesCardEl.appendChild(this.activitiesBoxEl);') <
@@ -10348,15 +10377,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       'findFirstMissingDatingStepForWizard deve apontar corretamente para o primeiro passo obrigatório em falta'
     );
 
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const wizSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/ui/google-onboarding-wizard.ts'),
       'utf8'
     );
     const googleAuthSlice = appSrc.slice(
-      appSrc.indexOf('public async handleGoogleOneClickAuth('),
-      appSrc.indexOf('public async handleLoginWithIdentifier(')
+      appSrc.indexOf('export async function handleGoogleOneClickAuthFlow('),
+      appSrc.indexOf('export async function handleLoginWithIdentifierFlow(')
     );
     assert(
       googleAuthSlice.includes('closeGoogleOnboardingWizard()') &&
@@ -11062,12 +11091,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
 
     // 3. Contratos da UI integrada (lockscreen, dom, wizard, app) + seletores ISO-01..08 + i18n
     const lockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/lockscreen.ts'), 'utf8');
-    const domSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
     const wizSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/ui/google-onboarding-wizard.ts'),
       'utf8'
     );
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const appSrc = readModuleBundle('src/app.ts', 'src/app');
 
     assert(
       lockSrc.includes("id = 'ttm-lock-screen'") &&
@@ -11096,12 +11125,12 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     );
 
     const emailLinkSlice = appSrc.slice(
-      appSrc.indexOf('public async handleCompleteEmailPasswordlessLink('),
-      appSrc.indexOf('public async handleGoogleOneClickAuth(')
+      appSrc.indexOf('export async function handleCompleteEmailPasswordlessLinkFlow('),
+      appSrc.indexOf('export async function handleGoogleOneClickAuthFlow(')
     );
     const changePinSlice = appSrc.slice(
-      appSrc.indexOf('public async handleChangeLocalPin('),
-      appSrc.indexOf('private stopActiveChatMatchSubscription(')
+      appSrc.indexOf('export async function handleChangeLocalPinFlow('),
+      appSrc.indexOf('export async function handleDeleteOwnAccountFlow(')
     );
     assert(
       appSrc.includes("authFlow === 'emailSignIn' || (mode === 'signIn' && oobCode)") &&
@@ -11407,6 +11436,141 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       (globalThis as any).document = prevDoc;
       (globalThis as any).localStorage = prevLS;
     }
+  });
+
+  await checkAsync('PERF-001-F06: Deferir warmups pós-desbloqueio e carregar firebase/admin de forma lazy', async () => {
+    const appEntrySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
+    const ctorSlice = appEntrySrc.slice(
+      appEntrySrc.indexOf('constructor(container: HTMLElement)'),
+      appEntrySrc.indexOf('private schedulePostUnlockWarmups(')
+    );
+    const initSlice = appEntrySrc.slice(
+      appEntrySrc.indexOf('public async init(): Promise<void>'),
+      appEntrySrc.indexOf('private getLastConversationStorageKey(')
+    );
+    const camSlice = appEntrySrc.slice(
+      appEntrySrc.indexOf('private async handleAdminCameraTrigger('),
+      appEntrySrc.indexOf('private async openAdminOverlay(')
+    );
+    const unlockSlice = appEntrySrc.slice(
+      appEntrySrc.indexOf('private async unlockWithLocalIdentity('),
+      appEntrySrc.indexOf('public handlePwaInstalledTrigger(')
+    );
+
+    assert(
+      appEntrySrc.includes("import type { AdminUsersPageResult } from './firebase/admin';") &&
+        !/^\s*import\s*\{[^}]*attemptAdminCameraAccess[^}]*\}\s*from\s*['"]\.\/firebase\/admin['"]/m.test(appEntrySrc),
+      'src/app.ts não deve importar runtime de ./firebase/admin no bundle inicial'
+    );
+    assert(
+      !ctorSlice.includes('prefetchLocaleChunks()'),
+      'Talk2TMApp.constructor() não deve executar prefetchLocaleChunks() antes do desbloqueio'
+    );
+    assert(
+      !initSlice.includes('warmAdminIsolatedClient()'),
+      'Talk2TMApp.init() não deve executar warmAdminIsolatedClient() no arranque frio'
+    );
+    assert(
+      camSlice.includes("await import('./firebase/admin')"),
+      'handleAdminCameraTrigger() deve carregar ./firebase/admin dinamicamente sob demanda'
+    );
+    assert(
+      appEntrySrc.includes('private schedulePostUnlockWarmups(): void') &&
+        appEntrySrc.includes("import('./firebase/admin')") &&
+        unlockSlice.includes('this.schedulePostUnlockWarmups()'),
+      'unlockWithLocalIdentity() deve agendar warmups (locales + admin) apenas após desbloqueio bem-sucedido'
+    );
+  });
+
+  await checkAsync('PERF-001-F07: Construção lazy dos 9 modais pós-desbloqueio em ChatUI', async () => {
+    const domEntrySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8');
+    const buildDomSlice = domEntrySrc.slice(
+      domEntrySrc.indexOf('private buildBaseDOM(): void'),
+      domEntrySrc.indexOf('private buildHeaderDOM(): void')
+    );
+    const lazyHelpers = [
+      'private ensureSettingsModal(',
+      'private ensureReportModal(',
+      'private ensureShareSheetModal(',
+      'private ensureBlockedDoneModal(',
+      'private ensureAccountPickerModal(',
+      'private ensureEmailActivationGateModal(',
+      'private ensureCompleteRegistrationModal(',
+      'private ensurePublicProfileModal(',
+      'private ensureActivityProposalModal(',
+    ];
+    for (const helperSig of lazyHelpers) {
+      assert(
+        domEntrySrc.includes(helperSig),
+        `src/ui/dom.ts deve implementar construtor lazy ${helperSig}`
+      );
+    }
+    const eagerBuilders = [
+      'buildSettingsModalDom(',
+      'buildReportModalDom(',
+      'buildShareSheetModalDom(',
+      'buildBlockedDoneModalDom(',
+      'buildAccountPickerModalDom(',
+      'buildEmailActivationGateModalDom(',
+      'buildCompleteRegistrationModalDom(',
+      'buildPublicProfileModalDom(',
+      'buildActivityProposalModalDom(',
+    ];
+    for (const builderCall of eagerBuilders) {
+      assert(
+        !buildDomSlice.includes(builderCall),
+        `buildBaseDOM() não deve construir ${builderCall} no arranque frio`
+      );
+    }
+    const refreshLocaleSlice = domEntrySrc.slice(
+      domEntrySrc.indexOf('public refreshLocale(): void'),
+      domEntrySrc.indexOf('public deleteSingleMessage(messageId: string): void')
+    );
+    assert(
+      refreshLocaleSlice.includes('if (this.settingsModalRefs)') &&
+        refreshLocaleSlice.includes('if (this.reportModalRefs)') &&
+        refreshLocaleSlice.includes('if (this.accountPickerModalRefs)') &&
+        refreshLocaleSlice.includes('if (this.emailGateModalRefs)') &&
+        refreshLocaleSlice.includes('if (this.shareSheetModalRefs)') &&
+        refreshLocaleSlice.includes('if (this.blockedDoneModalRefs)') &&
+        refreshLocaleSlice.includes('this.publicProfileModalRefs?.modalEl') &&
+        !refreshLocaleSlice.includes('ensureSettingsModal(') &&
+        !refreshLocaleSlice.includes('ensureReportModal(') &&
+        !refreshLocaleSlice.includes('ensureActivityProposalModal(') &&
+        !refreshLocaleSlice.includes('ensurePublicProfileModal('),
+      'refreshLocale() deve atualizar modais pós-desbloqueio apenas quando já instanciados'
+    );
+  });
+
+  await checkAsync('ARQ-002-F11: Decomposição modular de dating-panel.ts, dom.ts e app.ts preservando contratos', async () => {
+    const requiredSubmodules = [
+      'src/ui/dating/types.ts',
+      'src/ui/dating/avatar.ts',
+      'src/ui/dating/photo-helpers.ts',
+      'src/ui/dating/dom-builder.ts',
+      'src/ui/dating/renderers.ts',
+      'src/ui/dom/modals-core.ts',
+      'src/ui/dom/modals-onboarding.ts',
+      'src/ui/dom/profile-drawer.ts',
+      'src/ui/dom/activity-modal.ts',
+      'src/ui/dom/entry-views.ts',
+      'src/ui/dom/connect-builder.ts',
+      'src/ui/dom/chat-renderer.ts',
+      'src/app/auth-onboarding.ts',
+      'src/app/connect-hub.ts',
+      'src/app/dating-safety.ts',
+      'src/app/media-notifications.ts',
+    ];
+    for (const rel of requiredSubmodules) {
+      assert(fs.existsSync(path.resolve(process.cwd(), rel)), `Submódulo obrigatório ausente: ${rel}`);
+    }
+    const panelLines = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dating-panel.ts'), 'utf8').split('\n').length;
+    const domLines = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/dom.ts'), 'utf8').split('\n').length;
+    const appLines = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8').split('\n').length;
+    assert(
+      panelLines < 2700 && domLines < 5500 && appLines < 3500,
+      `Orquestradores devem manter redução estrutural após ARQ-002-F11 (dating-panel=${panelLines}, dom=${domLines}, app=${appLines})`
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Zero-Cost Async: ${passed}/${total} testes assíncronos executados com 100% de aprovação.\x1b[0m`);

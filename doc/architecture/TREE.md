@@ -1,6 +1,6 @@
 # TREE — Estrutura Real em Disco (Talk2TM)
 
-> **Gerada do disco (`find . -maxdepth 4 -not -path '*/node_modules*' -not -path '*/.aistudio*'`) em `2026-12-30`**.
+> **Gerada do disco (`find . -maxdepth 4 -not -path '*/node_modules*' -not -path '*/.aistudio*'`) em `2026-12-31`**.
 > **`.git`:** `AUSENTE` | **Localização:** `doc/architecture/TREE.md` | **Referência estável:** artefactos com hash em `dist/assets/` são omitidos nominalmente por volatilidade entre builds.
 
 ```text
@@ -75,6 +75,11 @@
 │   └── sync-phone-metadata.mjs
 ├── src/
 │   ├── activities.ts
+│   ├── app/
+│   │   ├── auth-onboarding.ts
+│   │   ├── connect-hub.ts
+│   │   ├── dating-safety.ts
+│   │   └── media-notifications.ts
 │   ├── app.ts
 │   ├── config.ts
 │   ├── conversation.ts
@@ -116,7 +121,21 @@
 │   ├── types.ts
 │   ├── ui/
 │   │   ├── admin.ts
+│   │   ├── dating/
+│   │   │   ├── avatar.ts
+│   │   │   ├── dom-builder.ts
+│   │   │   ├── photo-helpers.ts
+│   │   │   ├── renderers.ts
+│   │   │   └── types.ts
 │   │   ├── dating-panel.ts
+│   │   ├── dom/
+│   │   │   ├── activity-modal.ts
+│   │   │   ├── chat-renderer.ts
+│   │   │   ├── connect-builder.ts
+│   │   │   ├── entry-views.ts
+│   │   │   ├── modals-core.ts
+│   │   │   ├── modals-onboarding.ts
+│   │   │   └── profile-drawer.ts
 │   │   ├── dom.ts
 │   │   ├── google-onboarding-wizard.ts
 │   │   ├── lockscreen.ts

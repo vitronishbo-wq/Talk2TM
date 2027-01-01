@@ -65,3 +65,15 @@ fix(isolation,outbox): purge cross-account caches on forget and reconcile lost-A
 - **`tests/talk2tm.test.ts`**: atualizado o contrato de `.github/workflows/supabase-deploy.yml` para validar migrations e deploy automático no `push` em `main`.
 - **Governação & Plano (`AGENTS.md`, `AEG-CONSTITUTION.md`, `OPERATING-PROTOCOL.md`, `DECISIONS.md`, `MASTER-PLAN.md`, `TASKS.md`, `CHECKIN-LIVE-RUNBOOK.md`, `supabase/README.md`, `VALIDATION.md`):** eliminadas etapas manuais automatizáveis; humano limitado ao tecnicamente impossível à máquina (`git push`, gestão de `secrets`, `workflow_dispatch` apenas onde o deploy automático não cobre e decisão `LOCKED → OPEN`). `Implementação funcional` regressa a `LOCKED`.
 
+## Deferimento Pós-Unlock, Modais Lazy (`PERF-001-F06/F07`) & Decomposição Modular (`ARQ-002-F11` / `DEC-012`)
+- **`PERF-001-F06` (`src/app.ts`):**
+  - Removidos `prefetchLocaleChunks()` do `constructor()` e `warmAdminIsolatedClient()` de `init()`.
+  - `./firebase/admin` convertido em `import type` estático com `await import('./firebase/admin')` sob demanda em `handleAdminCameraTrigger()`, e `schedulePostUnlockWarmups()` agendado após desbloqueio dentro de `unlockWithLocalIdentity()`.
+- **`PERF-001-F07` (`src/ui/dom.ts`):**
+  - Removida a criação/anexação antecipada dos `9` modais pós-desbloqueio em `ChatUI.buildBaseDOM()`, substituída pelos construtores preguiçosos `ensure*Modal()` apenas na primeira abertura e guarda em `refreshLocale()`.
+- **`ARQ-002-F11` (Decomposição de `dating-panel.ts`, `dom.ts` e `app.ts`):**
+  - **`src/ui/dating/*`** (`types`, `avatar`, `photo-helpers`, `dom-builder`, `renderers`): `src/ui/dating-panel.ts` reduzido de `3917` para `2476` linhas.
+  - **`src/ui/dom/*`** (`modals-core`, `modals-onboarding`, `profile-drawer`, `activity-modal`, `entry-views`, `connect-builder`, `chat-renderer`): `src/ui/dom.ts` reduzido de `10014` para `5022` linhas.
+  - **`src/app/*`** (`auth-onboarding`, `connect-hub`, `dating-safety`, `media-notifications`): `src/app.ts` reduzido de `4969` para `3396` linhas mantendo contratos públicos e `QA-P1-ISO-03`.
+- **Testes & Documentação (`tests/talk2tm.test.ts`, `doc/`):**
+  - Adicionados `3` testes de regressão (`PERF-001-F06`, `PERF-001-F07`, `ARQ-002-F11`), elevando a suite assíncrona para `77/77` (`74/74` síncronos + `8/8` Media Engine + `77/77` assíncronos); atualizados `TREE.md`, `ARCHITECTURE.md`, `DEPENDENCY-MAP.md`, `DECISIONS.md` (`DEC-012`), `TASKS.md` e `VALIDATION.md` com regresso a `Implementação funcional: LOCKED`.

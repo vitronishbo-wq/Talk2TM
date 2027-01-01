@@ -69,7 +69,10 @@
   3. Reajustar a fronteira humano-máquina: nada automatizável é executado manualmente; o operador humano limita-se ao tecnicamente impossível à máquina (`git push` em `main`, gestão de `secrets`, `workflow_dispatch` quando o trigger automático não cobre — ex. `reset-accounts.yml` / `verify_live_checkin` — e decisão de abertura de gate `LOCKED → OPEN`).
 - **Decisão de Gate:** **`INF-CI-AUTO`: `DONE (LOCAL) · AGUARDANDO PUSH`** *(evidência CI pendente do `git push` para `main`; `Implementação funcional` regressa a `LOCKED`, `GOVERNANCE-L4: PARTIAL` e `L5: BLOQUEADO` preservados).*
 
-
-
-
-
+## DEC-012 — Deferimento Pós-Unlock, Modais Lazy (`PERF-001-F06/F07`) & Decomposição Modular (`ARQ-002-F11`)
+- **Contexto:** Com `INF-CI-AUTO` / `DEC-011` fechado em `main` (`00b7307`), os dois mandatos P2 abertos (`PERF-001-F06/F07` e `ARQ-002-F11`) visavam eliminar trabalho e importações desnecessárias antes do desbloqueio e decompor os três monolitos de cliente (`src/ui/dating-panel.ts`, `src/ui/dom.ts`, `src/app.ts`) sem alterar contratos públicos, seletores E2E (`ISO-01..08`), workflows CI, regras do Firestore ou Supabase.
+- **Decisão:**
+  1. **`PERF-001-F06` (`src/app.ts`):** remover `prefetchLocaleChunks()` do `constructor()` e `warmAdminIsolatedClient()` de `init()`, converter `./firebase/admin` em `import type` no topo + `await import('./firebase/admin')` sob demanda em `handleAdminCameraTrigger()`, e agendar ambos os warmups apenas pós-desbloqueio via `schedulePostUnlockWarmups()` dentro de `unlockWithLocalIdentity()` (`requestIdleCallback` / `setTimeout(..., 0)`).
+  2. **`PERF-001-F07` (`src/ui/dom.ts`):** retirar a criação e anexação antecipada dos `9` modais pós-desbloqueio de `ChatUI.buildBaseDOM()`, introduzindo construtores preguiçosos `ensureSettingsModal()`, `ensureReportModal()`, `ensureShareSheetModal()`, `ensureBlockedDoneModal()`, `ensureAccountPickerModal()`, `ensureEmailActivationGateModal()`, `ensureCompleteRegistrationModal()`, `ensurePublicProfileModal()` e `ensureActivityProposalModal()` com guarda condicional em `refreshLocale()` para nunca instanciar modais fechados.
+  3. **`ARQ-002-F11`:** extrair `16` submódulos coesos mantendo APIs públicas, seletores E2E e corpos estruturais exigidos por `QA-P1-ISO-03` e `tests/talk2tm.test.ts`: `src/ui/dating/{types,avatar,photo-helpers,dom-builder,renderers}.ts` (`dating-panel.ts`: `3917 → 2476` linhas), `src/ui/dom/{modals-core,modals-onboarding,profile-drawer,activity-modal,entry-views,connect-builder,chat-renderer}.ts` (`dom.ts`: `10014 → 5022` linhas) e `src/app/{auth-onboarding,connect-hub,dating-safety,media-notifications}.ts` (`app.ts`: `4969 → 3396` linhas).
+- **Decisão de Gate:** **`PERF-001-F06/F07`: `DONE (LOCAL)`** · **`ARQ-002-F11`: `DONE (LOCAL)`** · **`Implementação funcional`: regressa a `LOCKED`** *(preservando `GOVERNANCE-L4: PARTIAL` e `L5: BLOQUEADO`; validação em browser CI pendente apenas do `git push` para `main`).*
