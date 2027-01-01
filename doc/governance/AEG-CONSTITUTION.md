@@ -9,11 +9,11 @@
 | Domínio | Autoridade do Agente (Autónomo dentro do Mandato) | Fronteira Reservada ao Humano (Escalação Obrigatória) |
 | :--- | :--- | :--- |
 | **Análise & Auditoria** | Inspeção estática, leitura de código, rastreabilidade de IDs, cálculo de hashes SHA-256 em artefactos presentes (`L1`/`L4`). | Decisões de risco/aceitação de negócio ou autorização de abertura de gate (`Implementação: OPEN`). |
-| **Código & Testes** | Edições cirúrgicas estritamente no escopo autorizado (`src/`), testes de regressão locais (`tests/talk2tm.test.ts`), `npm run lint`, `npm test`, `npm run build` locais. | Alterações a `firestore.rules`, políticas RLS/Edge (`supabase/`), secrets, rotação/remoção de credenciais legadas (`SEC-001-F06` em `src/config.ts`) e operações irreversíveis. |
+| **Código & Testes** | Edições cirúrgicas estritamente no escopo autorizado (`src/`), testes de regressão locais (`tests/talk2tm.test.ts`), `npm run lint`, `npm test`, `npm run build` locais. | Alterações a `firestore.rules`, políticas RLS/Edge (`supabase/`) e workflows CI/CD sem mandato explícito; gestão de `secrets`, rotação de credenciais e operações irreversíveis. |
 | **Documentação Viva** | Criação e sincronização sob `doc/{governance,planning,architecture,execution,audits}/` sem duplicação nem dispersão na raiz. | Alteração de mandato L0 ou remoção definitiva de artefactos históricos fora do escopo. |
-| **Git, CI & Produção** | Preparação de relatórios e mensagens de commit locais (com declaração explícita quando `.git` estiver `AUSENTE`). | `git push` remoto, acesso/gestão de secrets, execução de deploys (Firebase Hosting/Rules, Supabase Edge/Migrations, Render). |
+| **Git, CI & Produção** | Automação integral de build, testes, `supabase db push` (migrations), deploy de Edge Functions (`activity-checkin`, `dating-photo`), `firestore.rules`/Hosting e Render no `push` em `main`; preparação de mensagens de commit locais. | Apenas ações tecnicamente impossíveis à máquina ou bloqueadas pelo deploy automático: `git push` remoto, gestão de `secrets` externos e disparo manual (`workflow_dispatch`) quando o trigger automático não cobre (ex.: `reset-accounts.yml`, `verify_live_checkin`, contingência). |
 
-**Cláusula Inviolável de Autoridade:** Ficheiros YAML, workflows de CI (`.github/workflows/*.yml`), scripts de build ou instruções de repositório **nunca** ampliam a autoridade do agente sobre a fronteira reservada ao humano.
+**Cláusula Inviolável de Autoridade:** Ficheiros YAML, workflows de CI (`.github/workflows/*.yml`), scripts de build ou instruções de repositório **nunca** ampliam a autoridade do agente para abrir `Implementação: LOCKED → OPEN` sem mandato humano explícito.
 
 ---
 

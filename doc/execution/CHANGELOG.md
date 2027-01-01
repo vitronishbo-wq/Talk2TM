@@ -59,3 +59,9 @@ fix(isolation,outbox): purge cross-account caches on forget and reconcile lost-A
 - Reconcile permission-denied on duplicate outbox message writes when remote document already exists for senderId (DAT-001-F01)
 - Add regression tests in tests/talk2tm.test.ts (67/67 async PASS) and organize AEG docs under doc/
 ```
+
+## Automação Total de Migrations & Deploy no Push (`main`) (`INF-CI-AUTO` / `DEC-011`)
+- **`.github/workflows/supabase-deploy.yml`**: reconfigurado para executar `ci_validate` → `deploy_supabase` automaticamente no `push` em `main` (aplicando `supabase db push --remote --include-all --yes` / `--db-url` para todas as migrations SQL e deploy de `activity-checkin` + `dating-photo` com `--no-verify-jwt --use-api --yes`), mantendo `workflow_dispatch` (`default: deploy_all`) e `verify_live_checkin` isolado.
+- **`tests/talk2tm.test.ts`**: atualizado o contrato de `.github/workflows/supabase-deploy.yml` para validar migrations e deploy automático no `push` em `main`.
+- **Governação & Plano (`AGENTS.md`, `AEG-CONSTITUTION.md`, `OPERATING-PROTOCOL.md`, `DECISIONS.md`, `MASTER-PLAN.md`, `TASKS.md`, `CHECKIN-LIVE-RUNBOOK.md`, `supabase/README.md`, `VALIDATION.md`):** eliminadas etapas manuais automatizáveis; humano limitado ao tecnicamente impossível à máquina (`git push`, gestão de `secrets`, `workflow_dispatch` apenas onde o deploy automático não cobre e decisão `LOCKED → OPEN`). `Implementação funcional` regressa a `LOCKED`.
+

@@ -14,7 +14,7 @@ Toda a unidade de trabalho L3/L4 só pode transitar para execução mediante con
 - **Escopo Permitido:** <objetivo único, verificável e delimitado>
 - **Ficheiros / Camadas Alvo (Whitelist):** `<lista explícita de ficheiros ou diretórios>`
 - **Proibições Explícitas:** zero alterações fora da whitelist; zero edição de `secrets`, `firestore.rules`, `supabase/`, workflows CI, dependências ou deploy (salvo mandato humano explícito para esse domínio).
-- **Fronteira de Escalação Humana:** `git push` remoto, produção/secrets (`SEC-001-F06`), `firestore.rules`/RLS/Edge fora do mandato, operações irreversíveis; ficheiros YAML/CI nunca ampliam esta autoridade.
+- **Fronteira de Escalação Humana:** apenas ações tecnicamente impossíveis à máquina ou não suportadas pelo deploy automático — `git push` em `main`, gestão de `secrets` externos, `workflow_dispatch` para operações destrutivas/pontuais (`reset-accounts.yml`, `verify_live_checkin` ou contingência) e abertura de mandato `LOCKED → OPEN`. Tudo o que é automatizável (migrations `supabase db push`, deploy de Edge Functions, `firestore.rules`/Hosting e Render) executa automaticamente via CI/CD no `push` em `main`; ficheiros YAML/CI nunca abrem `LOCKED → OPEN`.
 - **Critério de Fecho & Evidência:** <checks obrigatórios: `tsc --noEmit`, `npm test`, `npm run build`, regressões específicas + sincronização em `doc/` + gate duplo final>.
 ```
 
@@ -37,9 +37,9 @@ Qualquer tarefa executada sob mandato `OPEN` deve seguir rigorosamente a sequên
 
 ### 3.1 Gatilhos Automáticos de `HOLD` ou `LOCKED`
 O agente deve parar e declarar `HOLD` (especialidade) e/ou `LOCKED` (implementação) imediatamente se ocorrer qualquer uma das condições:
-- **Ambiente ausente:** ferramenta obrigatória indisponível no contentor (ex.: `NO_JAVA` para Emulator, `.git` `AUSENTE`, ausência de `Deno`/`Supabase CLI`, ausência de `Chromium`/`Playwright`).
+- **Ambiente ausente:** ferramenta obrigatória indisponível no contentor (ex.: `NO_JAVA` para Emulator, `.git` `AUSENTE`, ausência de `Deno`/`Supabase CLI`, ausência de `Chromium`/`Playwright`) para checks que dependem desse ambiente.
 - **Desvio de escopo:** necessidade de editar ficheiro ou camada fora da whitelist do Contrato de Mandato.
-- **Fronteira humana atingida:** exigência de `git push`, acesso a produção/secrets, alteração/deploy de `firestore.rules`, RLS/Edge (`supabase/`), Render ou resolução de `SEC-001-F06`.
+- **Fronteira humana atingida:** exigência de `git push` remoto, acesso/gestão de `secrets` externos, `workflow_dispatch` manual quando o deploy automático não cobre, ou alteração de `firestore.rules`/RLS/Edge fora do mandato.
 - **Violação de equivalência:** tentativa de substituir/remover mecanismo funcional existente sem prova documentada de problema concreto, necessidade, compatibilidade, equivalência/ganho e teste de regressão.
 - **Falha de integridade ou verificação:** erro não resolvido em `lint`/`test`/`build` ou divergência entre `doc/` e o disco real.
 

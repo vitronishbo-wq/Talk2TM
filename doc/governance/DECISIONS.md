@@ -61,6 +61,15 @@
   3. **Pin `firebase-tools`:** resolvido anteriormente em `INF-CI-PIN` (`firebase-tools 16.0.1` e Supabase CLI `3.6.0` — `DONE (CI)`).
 - **Decisão de Gate:** **`DEC-010`: FECHADA** · **`CFG-VITE-REV`: `DONE`** · **`INF/DOC-001`: `DONE / PASS`** *(evidência consolidada em `doc/audits/VALIDATION.md §20`; preservados `GOVERNANCE-L4: PARTIAL`, `Implementação funcional: LOCKED` e `L5: BLOQUEADO`).*
 
+## DEC-011 — Automação Total de Migrations & Deploy no Push (`main`) e Reajuste da Fronteira Humana (`INF-CI-AUTO`)
+- **Contexto:** `.github/workflows/supabase-deploy.yml` mantinha `deploy_function` manual por `workflow_dispatch` (default `none`) e desativava `supabase db push`, exigindo aplicação manual de SQL no painel Supabase e seleção manual de cada Edge Function. Entretanto, `firebase-deploy.yml`, `ci.yml`, `sync-lockfile.yml` e `render.yaml` já automatizavam o restante no `push` em `main`.
+- **Decisão:**
+  1. Reajustar `.github/workflows/supabase-deploy.yml` para executar automaticamente no `push` em `main` (`ci_validate` → `deploy_supabase`: `supabase db push --remote --include-all --yes` ou `--db-url` + `supabase functions deploy` de `activity-checkin` e `dating-photo`), preservando `workflow_dispatch` (`default: deploy_all`) e `verify_live_checkin` isolado.
+  2. Alinhar o teste de contrato em `tests/talk2tm.test.ts` e a documentação (`AGENTS.md`, `AEG-CONSTITUTION.md`, `OPERATING-PROTOCOL.md`, `MASTER-PLAN.md`, `TASKS.md`, `CHECKIN-LIVE-RUNBOOK.md`, `supabase/README.md`).
+  3. Reajustar a fronteira humano-máquina: nada automatizável é executado manualmente; o operador humano limita-se ao tecnicamente impossível à máquina (`git push` em `main`, gestão de `secrets`, `workflow_dispatch` quando o trigger automático não cobre — ex. `reset-accounts.yml` / `verify_live_checkin` — e decisão de abertura de gate `LOCKED → OPEN`).
+- **Decisão de Gate:** **`INF-CI-AUTO`: `DONE (LOCAL) · AGUARDANDO PUSH`** *(evidência CI pendente do `git push` para `main`; `Implementação funcional` regressa a `LOCKED`, `GOVERNANCE-L4: PARTIAL` e `L5: BLOQUEADO` preservados).*
+
+
 
 
 

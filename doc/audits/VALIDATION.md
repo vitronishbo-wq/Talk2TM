@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T12:47:31Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `INF/DOC-001: HOLD` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T16:40:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (LOCAL) · AGUARDANDO PUSH` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -537,5 +537,23 @@
 - **Consolidação de `INF/DOC-001`:** com `INF-CI-LOCK` (`DONE (CI)`), `INF-CI-PIN` (`DONE (CI)`), `ARQ-002-F10` / `ARQ-001` (`DONE (LOCAL) · LOCKFILE REMOTO`) e agora `CFG-VITE-REV` (`DONE`), todos os pendentes de `DEC-010` estão resolvidos e **`INF/DOC-001`** transiciona de `HOLD` para **`DONE / PASS`**.
 - **Limite local mantido:** `.git` permanece `AUSENTE` neste contentor (`ENV-GIT-CHECK` / whitelist Git não executados localmente); `npm run check:governance` valida os invariantes estruturais de `doc/`, `TREE.md` e `.gitignore`.
 - **Gates atuais após `§20`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+
+## 21. Automação Total de Migrations & Deploy no Push (`main`) & Alinhamento de Gate/Mandator (`INF-CI-AUTO` / `DEC-011`)
+
+> **Estado:** **`INF-CI-AUTO: DONE (LOCAL) · AGUARDANDO PUSH`** *(registo local validado; promoção a `DONE (CI)` depende do `git push` para `main` e da execução verde de `.github/workflows/supabase-deploy.yml`)*.
+> **Nota de escopo:** `§1–§20` preservadas integralmente; zero alteração de código funcional em `src/` ou `firestore.rules`; `Implementação funcional: LOCKED` preservado no fecho.
+
+- **Alterações aplicadas sob mandato explícito:**
+  - `.github/workflows/supabase-deploy.yml`: substituído o fluxo manual (`target_function` default `none`, sem `db push`) por pipeline automático no `push` em `main` (`ci_validate` → `deploy_supabase`: `supabase db push --remote --include-all --yes` ou `--db-url` + `supabase functions deploy` de `activity-checkin` e `dating-photo`), preservando `workflow_dispatch` (`default: deploy_all`) e `verify_live_checkin` isolado.
+  - `tests/talk2tm.test.ts`: atualizado o teste de contrato do workflow Supabase para refletir `supabase db push`, `SUPABASE_DB_PASSWORD`, `default: 'deploy_all'` e publicação de ambas as Edge Functions no `push` em `main`.
+  - Alinhamento documental e de mandator (`DEC-011`): atualizados `AGENTS.md`, `doc/governance/AEG-CONSTITUTION.md`, `doc/governance/OPERATING-PROTOCOL.md`, `doc/governance/DECISIONS.md`, `doc/planning/MASTER-PLAN.md`, `doc/planning/TASKS.md`, `doc/execution/CHECKIN-LIVE-RUNBOOK.md`, `doc/execution/CHANGELOG.md` e `supabase/README.md` para restringir o papel humano ao que é tecnicamente impossível à máquina (`git push`, `secrets`, `workflow_dispatch` quando o deploy automático não cobre e abertura de mandato `LOCKED → OPEN`).
+- **Verificações locais pós-edição:**
+  - `npm run check:governance` → **`PASS`** (`exit 0`, `7/7 INV-* PASS`; `ENV-GIT-CHECK`: `NÃO EXECUTADO` por `.git AUSENTE`).
+  - `npm run lint` (`tsc --noEmit`) → **`PASS`** (`0` erros).
+  - `npm test` → **`PASS`** (`74/74` síncronos + `8/8` Media Engine + `74/74` assíncronos).
+  - `npm run build` (`vite build`) → **`PASS`**.
+- **Pendência humana irredutível:** executar `git push` para `main` (e garantir o secret `SUPABASE_DB_PASSWORD` ou `SUPABASE_DB_URL` em GitHub Actions) para validar em CI a execução real de `supabase-deploy.yml`.
+- **Gates atuais após `§21`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (LOCAL) · AGUARDANDO PUSH` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+
 
 

@@ -5536,18 +5536,18 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     const supaDeployWorkflow = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/supabase-deploy.yml'), 'utf8');
     assert(
       supaDeployWorkflow.includes('supabase functions deploy dating-photo') &&
+        supaDeployWorkflow.includes('supabase functions deploy activity-checkin') &&
         supaDeployWorkflow.includes('--no-verify-jwt') &&
         supaDeployWorkflow.includes('--use-api') &&
         supaDeployWorkflow.includes('--yes') &&
         supaDeployWorkflow.includes('SUPABASE_ACCESS_TOKEN') &&
         supaDeployWorkflow.includes('SUPABASE_PROJECT_REF') &&
-        !supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD') &&
-        !supaDeployWorkflow.includes('supabase db push') &&
-        supaDeployWorkflow.includes('target_function:') &&
-        supaDeployWorkflow.includes("default: 'none'") &&
+        supaDeployWorkflow.includes('SUPABASE_DB_PASSWORD') &&
+        supaDeployWorkflow.includes('supabase db push') &&
+        supaDeployWorkflow.includes("default: 'deploy_all'") &&
         supaDeployWorkflow.includes('action:') &&
         supaDeployWorkflow.includes('verify_live_checkin:'),
-      'Workflow supabase-deploy.yml deve implantar dating-photo via target_function (default none) com --no-verify-jwt, --use-api, --yes, sem SUPABASE_DB_PASSWORD/db push automático e com action/verify_live_checkin isolado'
+      'Workflow supabase-deploy.yml deve executar migrations (supabase db push) e deploy automático das Edge Functions no push em main, mantendo action/verify_live_checkin isolado'
     );
     const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
     assert(
