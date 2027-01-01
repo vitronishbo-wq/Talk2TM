@@ -1,12 +1,11 @@
 import { LOCALE_REGISTRY, getCurrentLocale, t } from '../../i18n';
-import { LocalIdentity, buildPickerAccountSummary } from '../../identity';
+import { LocalIdentity } from '../../identity';
 import { MediaSignalingDocument, TransferProgressEvent, VaultManifestRecord } from '../../media/engine';
 import {
   Conversation,
   ConversationInvite,
   ExplorableProfileTarget,
   Message,
-  ReportReason,
   ReportSourceType,
   UserSession,
 } from '../../types';
@@ -744,7 +743,7 @@ export function renderDeviceAccountsCardDom(opts: {
   }
 }
 
-export function createMessageReportButtonDom(opts: {
+function createMessageReportButtonDom(opts: {
   msg: Message;
   isSelf: boolean;
   sessionConversationId?: string;

@@ -1,6 +1,6 @@
 import { t } from '../../i18n';
 
-export function computeMonogramInitials(name: string): string {
+function computeMonogramInitials(name: string): string {
   const clean = (name || '').trim();
   if (!clean) return '?';
   const parts = clean.split(/\s+/).filter(Boolean);

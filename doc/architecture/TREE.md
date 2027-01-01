@@ -144,7 +144,6 @@
 │   │   └── pwa-prompt.ts
 │   ├── utils/
 │   │   ├── build-info.ts
-│   │   ├── color.ts
 │   │   ├── phone-metadata.ts
 │   │   ├── phone.ts
 │   │   ├── sanitize.ts

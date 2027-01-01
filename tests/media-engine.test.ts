@@ -6,7 +6,6 @@ import {
   DataChannelLike,
   decryptMediaChunk,
   deleteAccountVaultMemory,
-  deriveChunkIv,
   deriveTransferAesKey,
   detectAdaptiveNetworkProfile,
   encryptMediaChunk,

@@ -16,7 +16,6 @@ import {
   normalizeNotificationSettings,
   normalizeSettingsLanguage,
 } from '../src/config';
-import { extractAmbientRgbFromDataUrl, getFallbackAmbientRgb } from '../src/utils/color';
 import { getTalk2TMIconSvg, resolveLocalProfileIdentifier, Talk2TMLockScreen } from '../src/ui/lockscreen';
 import {
   sanitizeMessageText,
@@ -183,7 +182,6 @@ import {
   normalizePhoneNumber,
   maskPhoneNumber,
   hashPhoneNumber,
-  phoneHashToInternalEmail,
   searchPhoneCountries,
 } from '../src/utils/phone';
 import { testIdentityAcceptanceFlow } from '../src/firebase/diagnostic';
@@ -248,7 +246,6 @@ import {
   inspectActiveDatingFilters,
   isActiveDatingProfile,
   isConfirmedNonHumanAccount,
-  isExactDiscoveryMatch,
   isGenderCompatible,
   isPlaceholderDatingBio,
   loadLocalDatingMatches,
@@ -487,7 +484,7 @@ export function runTalk2TMTests(): { passed: number; total: number } {
 
   // 6. Limite de 2 Participantes
   check('Regra de 2 participantes por sala', () => {
-    function tryJoin(room: Room | null, userId: string, userName: string): { success: boolean; error?: string } {
+    function tryJoin(room: Room | null, userId: string, _userName: string): { success: boolean; error?: string } {
       if (!room) return { success: true };
       if (room.participantA === userId || room.participantB === userId) return { success: true };
       if (!room.participantB || room.participantB === '') return { success: true };
@@ -7055,17 +7052,6 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     } finally {
       globalThis.localStorage = origLs;
     }
-
-    // 3. Utilitário de cor ambiente zero-custo (Node-safe e determinístico)
-    const fallbackRgb = getFallbackAmbientRgb(0);
-    const invalidUrlRgb = await extractAmbientRgbFromDataUrl('https://evil.example/a.jpg', 2);
-    const nullUrlRgb = await extractAmbientRgbFromDataUrl(null, 1);
-    assert(
-      /^\d+,\s*\d+,\s*\d+$/.test(fallbackRgb) &&
-        invalidUrlRgb === getFallbackAmbientRgb(2) &&
-        nullUrlRgb === getFallbackAmbientRgb(1),
-      'extractAmbientRgbFromDataUrl deve rejeitar URLs externas sem CORS e devolver paleta editorial determinística'
-    );
 
     // 4. Mosaico editorial Discover, barras segmentadas de cota e formato explícito "X/5 curtidas hoje"
     assert(

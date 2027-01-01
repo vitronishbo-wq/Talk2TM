@@ -65,8 +65,8 @@ export interface VaultProvider {
 }
 
 export const PWA_VAULT_STORAGE_KEY = 'talk2tm_vault_v3';
-export const PWA_VAULT_VERSION = 3 as const;
-export const PWA_VAULT_PBKDF2_ITERATIONS = 210_000;
+const PWA_VAULT_VERSION = 3 as const;
+const PWA_VAULT_PBKDF2_ITERATIONS = 210_000;
 
 interface StoredPwaVaultRecord {
   v: typeof PWA_VAULT_VERSION;

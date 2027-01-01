@@ -1,6 +1,5 @@
 import {
   Conversation,
-  ConversationMessage,
   Message,
   PendingPhotoUploadRecord,
   Room,
@@ -451,7 +450,7 @@ export async function getLocalConversation(conversationId: string): Promise<Conv
   });
 }
 
-export async function getAllLocalConversations(): Promise<Conversation[]> {
+async function getAllLocalConversations(): Promise<Conversation[]> {
   const db = await getLocalDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('conversations', 'readonly');
@@ -494,38 +493,6 @@ export async function getLocalConversationsForUser(uid: string): Promise<Convers
   } catch {
     return [];
   }
-}
-
-/**
- * Salva mensagem de conversa unificada com idempotência e suporte offline
- */
-export async function saveLocalConversationMessage(msg: ConversationMessage | Message): Promise<void> {
-  const channelId = ('conversationId' in msg && msg.conversationId) ? msg.conversationId : ('room' in msg ? msg.room : '');
-  const unifiedMsg: Message = {
-    messageId: msg.messageId,
-    room: channelId,
-    conversationId: channelId,
-    sender: ('sender' in msg && msg.sender) ? msg.sender : (('senderTalk2tmId' in msg && msg.senderTalk2tmId) ? msg.senderTalk2tmId : ''),
-    senderId: msg.senderId,
-    senderTalk2tmId: ('senderTalk2tmId' in msg && msg.senderTalk2tmId) ? msg.senderTalk2tmId : undefined,
-    text: msg.text,
-    clientId: msg.clientId,
-    createdAt: msg.createdAt,
-    status: msg.status || 'synced',
-  };
-  return saveLocalMessage(unifiedMsg);
-}
-
-export async function getLocalConversationMessages(conversationId: string, limitCount = 50): Promise<Message[]> {
-  return getLocalMessages(conversationId, limitCount);
-}
-
-export async function getOlderLocalConversationMessages(
-  conversationId: string,
-  beforeIsoDate: string,
-  limitCount = 50
-): Promise<Message[]> {
-  return getOlderLocalMessages(conversationId, beforeIsoDate, limitCount);
 }
 
 // ============================================================================

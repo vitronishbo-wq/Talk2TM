@@ -25,7 +25,7 @@ export const PWA_COOLDOWNS = {
 // Fallback em memória caso localStorage esteja indisponível (ex: navegação anônima estrita)
 let inMemoryFallback: string | null = null;
 
-export function getSafeStorage(): {
+function getSafeStorage(): {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
   removeItem: (key: string) => void;

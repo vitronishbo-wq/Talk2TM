@@ -3,7 +3,6 @@ import {
   ActiveCaptureHandle,
   captureLiveVideoFrameToWebP,
   MediaEngineError,
-  MediaEngineKind,
   ProcessedMediaAsset,
   processMediaForExchange,
   PROFILE_MICRO_MEDIA_MAX_DURATION_SEC,

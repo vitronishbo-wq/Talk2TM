@@ -48,7 +48,7 @@ import {
 import { generateId } from './utils/sanitize';
 import { sha256FallbackHex } from './utils/phone';
 
-export const ACTIVITY_MAX_PARTICIPANTS = 8;
+const ACTIVITY_MAX_PARTICIPANTS = 8;
 export const ACTIVITY_DESCRIPTION_MAX_LENGTH = 140;
 export const ACTIVITY_CITY_MAX_LENGTH = 60;
 export const ACTIVITY_SPOT_MAX_LENGTH = 100;
@@ -243,7 +243,7 @@ function sanitizeShortText(raw: string, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-export function normalizeActivityCheckInCode(raw: string): string {
+function normalizeActivityCheckInCode(raw: string): string {
   return String(raw || '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
@@ -595,7 +595,7 @@ function feedbackCacheKey(uid: string, activityId: string): string {
   return `${ACTIVITY_FEEDBACK_KEY_PREFIX}${uid}_${activityId}`;
 }
 
-export function getLocalSubmittedActivityFeedback(
+function getLocalSubmittedActivityFeedback(
   uid: string,
   activityId: string
 ): ActivityPrivateFeedback | null {
@@ -630,7 +630,7 @@ function saveLocalSubmittedActivityFeedback(
 // NORMALIZAÇÃO & FILTROS PUROS
 // ====================================================================
 
-export function normalizeActivityDoc(docId: string, data: Record<string, unknown>): Activity {
+function normalizeActivityDoc(docId: string, data: Record<string, unknown>): Activity {
   const participantIdsRaw = Array.isArray(data.participantIds) ? data.participantIds : [];
   const participantIds = Array.from(
     new Set(participantIdsRaw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))
@@ -1175,49 +1175,6 @@ export async function cancelActivityProposal(myUid: string, activityId: string):
   return cancelledActivity!;
 }
 
-export async function completeActivityProposal(myUid: string, activityId: string): Promise<Activity> {
-  const db = await requireReadyFirestore();
-  const docRef = doc(db, 'activities', activityId);
-
-  let completedActivity: Activity | null = null;
-  try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) {
-        throw new Error('activity/not-found');
-      }
-      const current = normalizeActivityDoc(snap.id, snap.data() as Record<string, unknown>);
-      if (!current.participantIds.includes(myUid)) {
-        throw new Error('activity/not-participant');
-      }
-      if (current.status !== 'confirmed') {
-        throw new Error('activity/not-confirmed');
-      }
-      if (Date.now() < toActivityMillis(current.scheduledAt)) {
-        throw new Error('activity/not-started-yet');
-      }
-
-      tx.update(docRef, {
-        status: 'completed',
-        updatedAt: serverTimestamp(),
-      });
-
-      completedActivity = {
-        ...current,
-        status: 'completed',
-        updatedAt: new Date().toISOString(),
-      };
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('activity/')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.UPDATE, `activities/${activityId}`);
-  }
-
-  return completedActivity!;
-}
-
 export async function verifyActivityCheckIn(
   myUid: string,
   activityId: string,
@@ -1431,62 +1388,6 @@ export async function inviteActivityParticipant(
   return updatedActivity!;
 }
 
-export async function leaveActivityProposal(myUid: string, activityId: string): Promise<Activity> {
-  const db = await requireReadyFirestore();
-  const docRef = doc(db, 'activities', activityId);
-
-  let updatedActivity: Activity | null = null;
-  try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) {
-        throw new Error('activity/not-found');
-      }
-      const current = normalizeActivityDoc(snap.id, snap.data() as Record<string, unknown>);
-      if (current.creatorId === myUid) {
-        throw new Error('activity/creator-must-cancel');
-      }
-      if (!current.participantIds.includes(myUid)) {
-        throw new Error('activity/not-participant');
-      }
-      if (current.status === 'cancelled' || current.status === 'completed') {
-        throw new Error('activity/immutable-terminal-status');
-      }
-
-      const nextParticipantIds = current.participantIds.filter((uid) => uid !== myUid);
-      const nextConfirmations: Record<string, ActivityConfirmationState> = { ...current.confirmations };
-      delete nextConfirmations[myUid];
-
-      const nextCheckIn: ActivityCheckIn = {
-        codeHash: current.checkIn.codeHash,
-        verifiedBy: current.checkIn.verifiedBy.filter((uid) => uid !== myUid),
-      };
-
-      tx.update(docRef, {
-        participantIds: nextParticipantIds,
-        confirmations: nextConfirmations,
-        checkIn: nextCheckIn,
-        updatedAt: serverTimestamp(),
-      });
-
-      updatedActivity = {
-        ...current,
-        participantIds: nextParticipantIds,
-        confirmations: nextConfirmations,
-        checkIn: nextCheckIn,
-        updatedAt: new Date().toISOString(),
-      };
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('activity/')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.UPDATE, `activities/${activityId}`);
-  }
-
-  return updatedActivity!;
-}
-
 export async function submitActivityPrivateFeedback(
   myUid: string,
   activityId: string,
@@ -1512,31 +1413,6 @@ export async function submitActivityPrivateFeedback(
   };
   saveLocalSubmittedActivityFeedback(myUid, activityId, saved);
   return saved;
-}
-
-export async function getOwnActivityPrivateFeedback(
-  myUid: string,
-  activityId: string
-): Promise<ActivityPrivateFeedback | null> {
-  const local = getLocalSubmittedActivityFeedback(myUid, activityId);
-  if (local) return local;
-
-  const db = await requireReadyFirestore();
-  const feedbackRef = doc(db, 'activities', activityId, 'privateFeedback', myUid);
-  try {
-    const snap = await getDoc(feedbackRef);
-    if (!snap.exists()) return null;
-    const raw = snap.data() as Record<string, unknown>;
-    const fb: ActivityPrivateFeedback = {
-      attended: Boolean(raw.attended),
-      aligned: Boolean(raw.aligned),
-      createdAt: timestampToIso(raw.createdAt, new Date().toISOString()),
-    };
-    saveLocalSubmittedActivityFeedback(myUid, activityId, fb);
-    return fb;
-  } catch {
-    return null;
-  }
 }
 
 /**

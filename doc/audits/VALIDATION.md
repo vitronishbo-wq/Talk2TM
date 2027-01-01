@@ -694,6 +694,49 @@
   - `.github/workflows/firebase-deploy.yml`: `paths-ignore: ['doc/**']` em `on.push` (mantendo `workflow_dispatch` ativo).
 - **Ritual 1-commit:** `AGENTS.md` e `.github/copilot-instructions.md` atualizados com fluxo 1-commit e template curto `ALVO | WL | TESTES | DEPLOY?`.
 
+## 28. Auditoria `HYG-AUDIT-01` — Higiene & Código Morto (`doc/architecture/TREE.md`, `2026-12-31`)
+
+> **Escopo:** auditoria estática **read-only** sobre o índice canónico `doc/architecture/TREE.md` (`src/`, `tests/`, `scripts/`, `supabase/`), com `0` alterações em código ou testes. Tarefas priorizadas registadas em `doc/planning/TASKS.md` (`HYG-UNUSED-LOCALS-01`, `HYG-DEAD-EXPORTS-01`, `HYG-IMPORTS-01`, `HYG-ORPHAN-01`, `HYG-EXPORT-SURFACE-01`).
+
+### 28.1 Ficheiros Órfãos (`HYG-ORPHAN-01` — P3)
+- **`src/utils/color.ts` (test-only):** `0` callers em `src/`; importado apenas em `tests/talk2tm.test.ts:19` (`extractAmbientRgbFromDataUrl`, `getFallbackAmbientRgb`).
+- **`src/style.css`:** ativo via side-effect `import './style.css'` em `src/main.ts:8` (não é órfão).
+- **`scripts/` e `tests/`:** `0` ficheiros órfãos (`check-governance.mjs`, `check-governance.test.mjs`, `reset-accounts.mjs`, `sync-phone-metadata.mjs` e todos os testes estão referenciados em `package.json`, workflows ou testes).
+
+### 28.2 Exports Mortos & Superfície Pública (`HYG-DEAD-EXPORTS-01` P2 / `HYG-EXPORT-SURFACE-01` P3)
+- **`16` funções exportadas sem uso** (`0` refs externas, `selfRefs <= 1`):
+  - `src/utils/phone.ts:331` `findCountryByDialCode`
+  - `src/safety.ts:403` `unblockUserConnection`
+  - `src/activities.ts:1178` `completeActivityProposal`, `:1434` `leaveActivityProposal`, `:1517` `getOwnActivityPrivateFeedback`
+  - `src/storage/indexeddb.ts:502` `saveLocalConversationMessage`, `:519` `getLocalConversationMessages`, `:523` `getOlderLocalConversationMessages`
+  - `src/conversation.ts:64` `sendChannelMessage`, `:112` `deleteChannelMessagesLocally`, `:126` `loadChannelHistory`
+  - `src/media/photo.ts:666` `getCachedStorageAvailability`
+  - `src/dating.ts:655` `isDiscoveryCandidateBaseEligible`, `:1765` `upsertOwnDatingProfile`
+  - `src/privacy.ts:601` `clearExplorableProfileCache`
+  - `src/identity.ts:2221` `findProfileByPhone`
+- **`2` interfaces exportadas sem uso:** `src/media/engine/types.ts:133` `EphemeralPublicKeyBundle`, `:174` `ChunkAckCheckpoint`.
+- **`68` value exports só-internos** (`0` refs externas, `selfRefs > 1`): candidatos a encapsulamento (ex.: `src/dating.ts`, `src/activities.ts`, `src/safety.ts`, `src/media/engine/*`).
+
+### 28.3 Locais, Imports & Campos Não Usados (`HYG-UNUSED-LOCALS-01` — P2)
+- `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` detetou **`28` `TS6133`**:
+  - **`24` em `src/`:** `src/app.ts` (`5`: `getDefaultUserPrivacy`, `loadUserPrivacySettings`, `currentPrivacySettings`, `userId`, `syncBlockedStateAcrossViews`), `src/firebase/diagnostic.ts` (`1`: `serverTimestamp`), `src/firebase/firestore.ts` (`2`: `signInWithEmailAndPassword`, `serverTimestamp`), `src/identity.ts` (`1`: `verifyBeforeUpdateEmail`), `src/ui/dating-panel.ts` (`7`: `DatingLikeResult`, `pendingBlockCandidateUid`, `quotaSegmentsEl`, `profileBtn`, `activitiesHeadEl`, `profileFormEl`, `photoFileInput`), `src/ui/dom.ts` (`5`: `DatingIntent`, `getWebNotificationPermission`, `getLocalDateKey`, `publicDirUnavailable`, `currentPrivacyState`), `src/ui/dom/chat-renderer.ts` (`2`: `buildPickerAccountSummary`, `ReportReason`), `src/ui/media-exchange-modal.ts` (`1`: `MediaEngineKind`).
+  - **`4` em `tests/`:** `tests/media-engine.test.ts:9` (`deriveChunkIv`), `tests/talk2tm.test.ts` (`:186` `phoneHashToInternalEmail`, `:251` `isExactDiscoveryMatch`, `:490` `userName`).
+
+### 28.4 Imports Duplicados e Mistos Estático + Dinâmico (`HYG-IMPORTS-01` — P2)
+- **Import estático duplicado no mesmo ficheiro:** `src/media/engine/index.ts:15-16` importa `./processor` em 2 instruções separadas (`detectMediaEngineCapabilities` e `processMediaForExchange`).
+- **Mistos estático-valor + dinâmico no mesmo ficheiro:**
+  - `src/app.ts` importa `./dating` estaticamente (`:58`) e dinamicamente (`:1516`).
+  - `src/app/connect-hub.ts` importa `../dating` estaticamente (`:15`) e dinamicamente (`:396`).
+- **Mistos estático-valor + dinâmico entre ficheiros** (correspondentes aos avisos de chunking do Vite):
+  - `src/dating.ts` (`11` estáticos + dinâmicos em `src/app.ts`, `src/app/connect-hub.ts`, `src/identity.ts`).
+  - `src/activities.ts` (`7` estáticos + dinâmico em `src/identity.ts`).
+  - `src/media/engine/vault.ts` (`4` estáticos + dinâmico em `src/identity.ts`).
+  - `src/safety.ts` (`6` estáticos + dinâmico em `src/app.ts:1485`).
+- **Lazy-split correto (sem ação):** `src/firebase/admin.ts` usa apenas `import type` em `src/app.ts:128`, `import()` dinâmico em `src/app.ts:678,939`, e import estático apenas em `src/ui/admin.ts:38` (carregado via `import('./ui/admin')` em `src/app.ts:961`). Os `import()` em `src/identity.ts` preservam a quebra de ciclos estáticos (`DEC-001`).
+
+### 28.5 `TODO` / `FIXME` / `HACK` / `XXX`
+- **`0` ocorrências reais** em `src/`, `tests/`, `scripts/` e `supabase/` (apenas falsos positivos lexicais: `TODOS` em comentário PT, formato `TM-XXXX-XXXX` e guarda `'XXXXXX'` em `scripts/check-governance.mjs`).
+
 
 
 

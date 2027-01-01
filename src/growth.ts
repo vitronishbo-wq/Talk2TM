@@ -47,7 +47,7 @@ export function clearGrowthFunnelCacheForTests(): void {
   inFlightWriteChainByUid.clear();
 }
 
-export function pickEarlierFunnelTimestamp(
+function pickEarlierFunnelTimestamp(
   a?: string | null,
   b?: string | null
 ): string | undefined {
@@ -363,7 +363,7 @@ export async function recordFunnelMilestoneIfNeeded(
   return result;
 }
 
-export function roundPercent(numerator: number, denominator: number): number {
+function roundPercent(numerator: number, denominator: number): number {
   if (!denominator || denominator <= 0 || !numerator || numerator <= 0) return 0;
   return Number(((numerator / denominator) * 100).toFixed(1));
 }

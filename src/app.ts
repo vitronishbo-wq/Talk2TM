@@ -48,14 +48,14 @@ import {
 } from './activities';
 import {
   clearLocalCachedUserPrivacy,
-  getDefaultUserPrivacy,
-  loadUserPrivacySettings,
 } from './privacy';
 import {
   clearLocalDatingCachesForUser,
   clearDatingSessionMemory,
   loadSavedDatingProfile,
+  markDatingMatchChatStarted,
 } from './dating';
+import { checkAndRecordMessageBurst } from './safety';
 import { StorageAvailabilityResult } from './media/photo';
 import { MediaExchangeCoordinator, type ProcessedMediaAsset } from './media/engine';
 import { deleteAccountVaultMemory } from './media/engine/vault';
@@ -215,7 +215,6 @@ import {
   handleUnmatchDatingFlow,
   handleUploadDatingPhotoFlow,
   isPeerBlockedHelper,
-  syncBlockedStateAcrossViewsHelper,
   upsertLocalHubActivityFlow,
 } from './app/dating-safety';
 import {
@@ -310,7 +309,6 @@ export class Talk2TMApp {
   private activeSwitchNonce: number = 0;
   private isEphemeralSession: boolean = false;
   private activeUnlockPin: string | null = null;
-  private currentPrivacySettings: UserPrivacySettings | null = null;
   private resolvedDirectLinkKey: string | null = null;
   private mediaCoordinator: MediaExchangeCoordinator = new MediaExchangeCoordinator();
   private hasScheduledPostUnlockWarmups: boolean = false;
@@ -782,9 +780,7 @@ export class Talk2TMApp {
       setResolvedDirectLinkKey: (key) => {
         this.resolvedDirectLinkKey = key;
       },
-      setCurrentPrivacySettings: (privacy) => {
-        this.currentPrivacySettings = privacy;
-      },
+      setCurrentPrivacySettings: () => {},
       getUnsubscribeMessages: () => this.unsubscribeMessages,
       setUnsubscribeMessages: (unsub) => {
         this.unsubscribeMessages = unsub;
@@ -1013,7 +1009,7 @@ export class Talk2TMApp {
    * 2. Confirma a existência/gravação do participante na sala com o UID real
    * 3. Apenas depois inicia os listeners do Firestore em tempo real
    */
-  private async connectFirestoreBackground(roomId: string, userId: string, user: string): Promise<void> {
+  private async connectFirestoreBackground(roomId: string, user: string): Promise<void> {
     if (this.unsubscribeLegacyBgAuthWait) {
       this.unsubscribeLegacyBgAuthWait();
       this.unsubscribeLegacyBgAuthWait = null;
@@ -1041,7 +1037,7 @@ export class Talk2TMApp {
             if (this.activeSwitchNonce !== switchNonce || !this.currentSession || this.currentSession.talk2tmId) {
               return;
             }
-            this.connectFirestoreBackground(roomId, resolvedUser.uid, user);
+            this.connectFirestoreBackground(roomId, user);
           }
         });
       }
@@ -1167,10 +1163,6 @@ export class Talk2TMApp {
     return filterUnblockedDatingMatchesHelper(this.createDatingSafetyContext(), matches, myUid);
   }
 
-  private syncBlockedStateAcrossViews(myUid: string): void {
-    syncBlockedStateAcrossViewsHelper(this.createDatingSafetyContext(), myUid);
-  }
-
   private attachUserBlocksSubscription(uid?: string): void {
     attachUserBlocksSubscriptionFlow(this.createDatingSafetyContext(), uid);
   }
@@ -1281,7 +1273,6 @@ export class Talk2TMApp {
 
     this.isEphemeralSession = false;
     this.activeUnlockPin = null;
-    this.currentPrivacySettings = null;
     this.resolvedDirectLinkKey = null;
     this.currentSession = null;
     this.currentRoom = null;
@@ -1482,7 +1473,6 @@ export class Talk2TMApp {
       }
     }
 
-    const { checkAndRecordMessageBurst } = await import('./safety');
     try {
       checkAndRecordMessageBurst(effectiveSenderId, sanitized.text);
     } catch (rateErr: unknown) {
@@ -1513,7 +1503,6 @@ export class Talk2TMApp {
     this.ui.appendOrUpdateMessage(msg, true);
     this.markChatAsRead();
     if (this.currentSession.conversationId && hasMatchingAuth) {
-      const { markDatingMatchChatStarted } = await import('./dating');
       void markDatingMatchChatStarted({
         conversationId: this.currentSession.conversationId,
         myUid: effectiveSenderId,

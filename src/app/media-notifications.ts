@@ -217,7 +217,7 @@ export function maybePromptJitNotificationsFlow(ctx: MediaNotificationsContext):
   });
 }
 
-export function resolveMediaPeerNameFlow(
+function resolveMediaPeerNameFlow(
   ctx: MediaNotificationsContext,
   peerUid: string
 ): string {

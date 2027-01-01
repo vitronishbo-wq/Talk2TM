@@ -11,7 +11,6 @@ import {
   DatingDiscoveryFilters,
   DatingDiscoveryResult,
   DatingEvaluationDecision,
-  DatingIntent,
   DatingLikeResult,
   DatingMatch,
   DatingProfile,
@@ -57,10 +56,9 @@ import {
   normalizeThemeMode,
 } from '../config';
 import {
-  getWebNotificationPermission,
   requestWebNotificationPermission,
 } from '../notifications';
-import { formatFullDateTime, getLocalDateKey } from '../utils/sanitize';
+import { formatFullDateTime } from '../utils/sanitize';
 import { Talk2TMLockScreen } from './lockscreen';
 import { createMonogramAvatar, DatingPanel } from './dating-panel';
 import { formatDatingActivityStatusLabel, formatDatingActivityTypeLabel } from './dating/renderers';
@@ -400,10 +398,8 @@ export class ChatUI {
   private publicDirHasMore = false;
   private publicDirNextCursor?: string;
   private publicDirLoading = false;
-  private publicDirUnavailable = false;
   private pendingDirectInviteUsername: string | null = null;
   private inviteMode: 'username' | 'phone' = 'username';
-  private currentPrivacyState: UserPrivacySettings | null = null;
 
   private incomingMediaRequests: MediaSignalingDocument[] = [];
   private pendingMediaRequestsSent: Set<string> = new Set();
@@ -1730,8 +1726,6 @@ export class ChatUI {
     this.publicDirHasMore = false;
     this.publicDirNextCursor = undefined;
     this.publicDirLoading = false;
-    this.publicDirUnavailable = false;
-    this.currentPrivacyState = null;
     this.directProfileUrl = null;
     this.pendingDirectInviteUsername = null;
     this.updateDirectProfileLink(null);
@@ -2660,7 +2654,6 @@ export class ChatUI {
   }
 
   public updateAccountPrivacyState(privacy: UserPrivacySettings): void {
-    this.currentPrivacyState = privacy;
     if (!this.connectRefs?.privacyCardEl) return;
     const isLegacy = false;
 
@@ -2717,9 +2710,8 @@ export class ChatUI {
       nextEntries = res.entries || [];
       this.publicDirHasMore = Boolean(res.hasMore);
       this.publicDirNextCursor = res.nextCursorUpdatedAt;
-      this.publicDirUnavailable = Boolean(res.unavailable);
     } catch {
-      this.publicDirUnavailable = true;
+      // noop: diretório permanece com entradas anteriores/vazias
     } finally {
       this.publicDirLoading = false;
       this.datingPanel?.setDirectoryEntries(nextEntries, this.publicDirHasMore);
@@ -2738,13 +2730,12 @@ export class ChatUI {
       const nextEntries = (res.entries || []).filter((e) => !existingUids.has(e.uid));
       this.publicDirHasMore = Boolean(res.hasMore);
       this.publicDirNextCursor = res.nextCursorUpdatedAt;
-      this.publicDirUnavailable = Boolean(res.unavailable);
       this.datingPanel?.setDirectoryEntries(
         [...currentEntries, ...nextEntries],
         this.publicDirHasMore
       );
     } catch {
-      this.publicDirUnavailable = true;
+      // noop: preserva entradas já carregadas
     } finally {
       this.publicDirLoading = false;
     }

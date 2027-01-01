@@ -6,6 +6,7 @@ import {
   getDatingMatchPartner,
   getOwnApprovedPhotoUrl,
   getOwnCachedPhotoUrl,
+  getOwnDatingProfile,
   getUnmatchedConversationIds,
   getUnseenDatingMatches,
   invalidateCandidatePhotoUrl,
@@ -209,7 +210,7 @@ export async function preloadLocalHubConversationsFlow(
   }
 }
 
-export function refreshDirectProfileLinkStateFlow(
+function refreshDirectProfileLinkStateFlow(
   ctx: ConnectHubContext,
   uid: string,
   privacy: UserPrivacySettings
@@ -226,7 +227,7 @@ export function refreshDirectProfileLinkStateFlow(
   ctx.ui.updateDirectProfileLink(directUrl);
 }
 
-export function renderImmediateReferralMetricsFlow(ctx: ConnectHubContext, uid: string): void {
+function renderImmediateReferralMetricsFlow(ctx: ConnectHubContext, uid: string): void {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const cached = loadCachedReferralMetrics(uid);
   if (cached) {
@@ -245,7 +246,7 @@ export function renderImmediateReferralMetricsFlow(ctx: ConnectHubContext, uid: 
   });
 }
 
-export async function refreshOwnReferralMetricsFlow(
+async function refreshOwnReferralMetricsFlow(
   ctx: ConnectHubContext,
   uid: string,
   displayName: string
@@ -393,8 +394,7 @@ export async function openBilateralHubFlow(
         })
         .catch(() => {});
       void ctx.ui.refreshPublicDirectory();
-      void import('../dating')
-        .then((m) => m.getOwnDatingProfile(effectiveUid))
+      void getOwnDatingProfile(effectiveUid)
         .then((profile) => {
           if (
             profile &&
@@ -595,7 +595,7 @@ export function attachConnectHubListenersFlow(
   );
 }
 
-export async function openAcceptedConversationFromInviteFlow(
+async function openAcceptedConversationFromInviteFlow(
   ctx: ConnectHubContext,
   invite: ConversationInvite,
   session: UserSession

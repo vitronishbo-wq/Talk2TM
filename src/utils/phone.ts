@@ -49,9 +49,9 @@ interface CompiledTerritory {
 }
 
 export const DEFAULT_COUNTRY_ISO = 'AO';
-export const DEFAULT_COUNTRY_DIAL_CODE = '+244';
+const DEFAULT_COUNTRY_DIAL_CODE = '+244';
 
-export function isoToFlag(iso: string): string {
+function isoToFlag(iso: string): string {
   const clean = (iso || '').trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(clean)) return '🌐';
   return String.fromCodePoint(0x1f1e6 + clean.charCodeAt(0) - 65, 0x1f1e6 + clean.charCodeAt(1) - 65);
@@ -326,14 +326,6 @@ export function getCountryByIso(iso?: string): PhoneCountry {
     if (found) return found.country;
   }
   return COMPILED_BY_ISO.get(DEFAULT_COUNTRY_ISO)!.country;
-}
-
-export function findCountryByDialCode(dialCode?: string): PhoneCountry | undefined {
-  const clean = (dialCode || '').trim().replace(/[^\d]/g, '');
-  if (!clean) return undefined;
-  const group = COMPILED_BY_CC.get(clean);
-  if (!group || group.length === 0) return undefined;
-  return group.find((t) => t.country.main)?.country ?? group[0].country;
 }
 
 export function getCountriesByDialCode(dialCode?: string): readonly PhoneCountry[] {

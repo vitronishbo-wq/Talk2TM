@@ -52,7 +52,6 @@ import {
   browserPopupRedirectResolver,
   linkWithPopup,
   reauthenticateWithCredential,
-  verifyBeforeUpdateEmail,
   User,
 } from 'firebase/auth';
 import {
@@ -279,7 +278,7 @@ export function validateAccountEmail(
 /**
  * Hash rápido com sal por conta para verificação instantânea (<2ms) de PIN na calculadora.
  */
-export async function hashPinFast(pin: string, pinSalt: string): Promise<string> {
+async function hashPinFast(pin: string, pinSalt: string): Promise<string> {
   const webCrypto = getWebCrypto();
   const payload = new TextEncoder().encode(`talk2tm:pin:v1:${pinSalt}:${pin}`);
   const digest = await webCrypto.subtle.digest('SHA-256', toArrayBuffer(payload));
@@ -665,7 +664,7 @@ export async function unsealLoginDirectoryEmail(
   }
 }
 
-export async function writeLoginDirectoryEntries(
+async function writeLoginDirectoryEntries(
   db: NonNullable<ReturnType<typeof getFirebaseDB>>,
   params: {
     uid: string;
@@ -1183,7 +1182,7 @@ export async function findLocalIdentityByPin(
   return matches[0] || null;
 }
 
-export function getAuthActionContinueUrl(flow: 'verifyEmail' | 'resetPassword'): string {
+function getAuthActionContinueUrl(flow: 'verifyEmail' | 'resetPassword'): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
@@ -2212,26 +2211,6 @@ export async function findProfileByTalk2TMId(talk2tmId: string): Promise<UserPro
   if (!snap.exists()) return null;
 
   return snap.data() as UserProfile;
-}
-
-/**
- * Consulta exata de utilizador por número de telefone declarado (via SHA-256 phoneHash em phoneLookup).
- * Não expõe números brutos nem permite enumeração/listagem.
- */
-export async function findProfileByPhone(rawPhone: string): Promise<PhoneDirectoryEntry | null> {
-  const phoneCheck = normalizePhoneNumber(rawPhone);
-  if (!phoneCheck.valid || !phoneCheck.e164) {
-    throw new Error(phoneCheck.error || t('onboarding.errPhoneInvalid'));
-  }
-
-  const { db, configured } = await initFirebase();
-  if (!configured || !db) return null;
-
-  const phoneHash = await hashPhoneNumber(phoneCheck.e164);
-  const snap = await getDoc(doc(db, 'phoneLookup', phoneHash));
-  if (!snap.exists()) return null;
-
-  return snap.data() as PhoneDirectoryEntry;
 }
 
 /**

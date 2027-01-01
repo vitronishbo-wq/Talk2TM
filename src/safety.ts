@@ -158,7 +158,7 @@ export function loadLocalBlockedUids(uid: string): string[] {
   return Array.from(merged);
 }
 
-export function saveLocalBlockedUids(uid: string, blockedUids: string[]): void {
+function saveLocalBlockedUids(uid: string, blockedUids: string[]): void {
   if (!uid) return;
   const clean = Array.from(
     new Set(blockedUids.map((u) => u.trim()).filter((u) => Boolean(u) && u !== uid))
@@ -400,29 +400,6 @@ export async function blockUserConnection(params: {
   return blockDoc;
 }
 
-export async function unblockUserConnection(params: {
-  blockerUid: string;
-  blockedUid: string;
-}): Promise<void> {
-  const { blockerUid, blockedUid } = params;
-  if (!blockerUid || !blockedUid) return;
-
-  await initFirebase();
-  const db = getFirebaseDB();
-  const auth = getFirebaseAuth();
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== blockerUid) {
-    throw new Error(t('err.firebaseUnavailable'));
-  }
-
-  const blockId = buildUserBlockId(blockerUid, blockedUid);
-  try {
-    await deleteDoc(doc(db, 'userBlocks', blockId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `userBlocks/${blockId}`);
-  }
-  removeBlockedUidLocally(blockerUid, blockedUid);
-}
-
 // ====================================================================
 // 2. RATE LIMITING ANTI-SPAM (CLIENTE + FIRESTORE)
 // ====================================================================
@@ -442,7 +419,7 @@ export function createEmptyRateLimitState(uid: string, now: Date = new Date()): 
   };
 }
 
-export function loadLocalRateLimitState(uid: string): UserRateLimitState {
+function loadLocalRateLimitState(uid: string): UserRateLimitState {
   if (!uid) return createEmptyRateLimitState('');
   const raw = readStorage(`${RATELIMIT_CACHE_PREFIX}${uid}`);
   if (!raw) return createEmptyRateLimitState(uid);
@@ -673,7 +650,7 @@ export function recordAccountCreationAttempt(nowMs: number = Date.now()): void {
 // 3. SISTEMA DE DENÚNCIAS (MODERATION REPORTS)
 // ====================================================================
 
-export function generateReportId(reporterUid: string, nowMs: number = Date.now()): string {
+function generateReportId(reporterUid: string, nowMs: number = Date.now()): string {
   const suffix = Math.random().toString(36).slice(2, 8);
   const uidFrag = reporterUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'usr';
   return `rep_${uidFrag}_${nowMs}_${suffix}`;

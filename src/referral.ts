@@ -13,8 +13,8 @@ import {
 import { getFirebaseDB, initFirebase } from './firebase/firestore';
 import { ReferralAttribution, ReferralLink, ReferralMetricsSummary, ReferralStats } from './types';
 
-export const REFERRAL_CODE_REGEX = /^[A-Z0-9]{6,12}$/;
-export const INVITE_USERNAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._]{2,23}$/;
+const REFERRAL_CODE_REGEX = /^[A-Z0-9]{6,12}$/;
+const INVITE_USERNAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._]{2,23}$/;
 const PENDING_REF_KEY = 'talk2tm_pending_ref_v1';
 const PENDING_INVITE_U_KEY = 'talk2tm_pending_invite_u_v1';
 const REF_SUMMARY_PREFIX = 'talk2tm_ref_summary_v1_';
@@ -262,7 +262,7 @@ export async function fetchPublicReferralInvite(rawCode: string): Promise<Referr
   }
 }
 
-export async function ensureOwnReferralLink(uid: string, displayName: string): Promise<ReferralLink | null> {
+async function ensureOwnReferralLink(uid: string, displayName: string): Promise<ReferralLink | null> {
   if (!uid) return null;
   await initFirebase();
   const db = getFirebaseDB();

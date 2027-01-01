@@ -76,8 +76,8 @@ export const DATING_MIN_AGE = 18;
 export const DATING_MAX_AGE = 99;
 export const DATING_BIO_MAX_LENGTH = 160;
 export const DATING_CITY_MAX_LENGTH = 60;
-export const DATING_TERMS_VERSION = '2026-11';
-export const DATING_FETCH_PAGE_SIZE = 25;
+const DATING_TERMS_VERSION = '2026-11';
+const DATING_FETCH_PAGE_SIZE = 25;
 const DATING_MAX_PAGES_PER_DISCOVERY = 3;
 
 const DATING_PROFILE_CACHE_PREFIX = 'talk2tm_dating_profile_v1_';
@@ -347,7 +347,7 @@ export function getLocalDayKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-export function normalizeCityName(rawCity: string): string {
+function normalizeCityName(rawCity: string): string {
   if (!rawCity) return '';
   return rawCity
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
@@ -362,7 +362,7 @@ export function normalizeCityKey(rawCity: string): string {
   return normalizeSearchText(clean).slice(0, DATING_CITY_MAX_LENGTH);
 }
 
-export function sanitizeDatingBio(rawBio: string): string {
+function sanitizeDatingBio(rawBio: string): string {
   if (!rawBio) return '';
   return rawBio
     .replace(/[\u0000\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
@@ -371,22 +371,22 @@ export function sanitizeDatingBio(rawBio: string): string {
     .trim();
 }
 
-export function normalizeDatingCountryCode(rawCode?: string): string {
+function normalizeDatingCountryCode(rawCode?: string): string {
   const code = (rawCode || '').trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) return '';
   if (VALID_COUNTRY_CODES.size > 0 && !VALID_COUNTRY_CODES.has(code)) return '';
   return code;
 }
 
-export function isValidGender(val: unknown): val is DatingGender {
+function isValidGender(val: unknown): val is DatingGender {
   return typeof val === 'string' && VALID_GENDERS.has(val as DatingGender);
 }
 
-export function isValidSeeking(val: unknown): val is DatingSeeking {
+function isValidSeeking(val: unknown): val is DatingSeeking {
   return typeof val === 'string' && VALID_SEEKING.has(val as DatingSeeking);
 }
 
-export function isValidIntent(val: unknown): val is DatingIntent {
+function isValidIntent(val: unknown): val is DatingIntent {
   return typeof val === 'string' && VALID_INTENTS.has(val as DatingIntent);
 }
 
@@ -623,7 +623,7 @@ export function getDiscoveryRecycleTier(
   return 1;
 }
 
-export function isDiscoveryCandidateCollectible(
+function isDiscoveryCandidateCollectible(
   candidate: DatingProfile,
   viewer: {
     uid: string;
@@ -652,18 +652,6 @@ export function isDiscoveryCandidateCollectible(
   return getDiscoveryRecycleTier(candidate.uid, viewer, options) !== null;
 }
 
-export function isDiscoveryCandidateBaseEligible(
-  candidate: DatingProfile,
-  viewer: {
-    uid: string;
-    blockedUids?: ReadonlySet<string>;
-    evaluatedUids?: ReadonlySet<string>;
-    matchedPartnerUids?: ReadonlySet<string>;
-  }
-): boolean {
-  return isDiscoveryCandidateCollectible(candidate, viewer, { allowRecycleEvaluated: false });
-}
-
 export function doesCandidateMatchActiveFilters(
   candidate: DatingProfile,
   viewerGender: DatingGender | undefined,
@@ -688,7 +676,7 @@ export function doesCandidateMatchActiveFilters(
   return true;
 }
 
-export function isExactDiscoveryMatch(
+function isExactDiscoveryMatch(
   candidate: DatingProfile,
   viewer: {
     uid: string;
@@ -765,7 +753,7 @@ export function scoreDiscoveryCandidate(
   return score;
 }
 
-export function scoreDiscoveryCandidateWithFallback(
+function scoreDiscoveryCandidateWithFallback(
   candidate: DatingProfile,
   viewer: {
     uid: string;
@@ -1040,7 +1028,7 @@ export function loadSavedDatingFilters(
   }
 }
 
-export function loadLocalEvaluations(uid: string): Record<string, DatingEvaluationRecord> {
+function loadLocalEvaluations(uid: string): Record<string, DatingEvaluationRecord> {
   if (!uid) return {};
   const raw = readStorageItem(`${DATING_EVALUATIONS_CACHE_PREFIX}${uid}`);
   if (!raw) return {};
@@ -1056,7 +1044,7 @@ function saveLocalEvaluationsMap(uid: string, map: Record<string, DatingEvaluati
   writeStorageItem(`${DATING_EVALUATIONS_CACHE_PREFIX}${uid}`, JSON.stringify(map));
 }
 
-export function loadBlockedUids(uid: string): Set<string> {
+function loadBlockedUids(uid: string): Set<string> {
   if (!uid) return new Set();
   const blocked = new Set<string>();
   const rawBlocks = readStorageItem(`${DATING_BLOCKS_CACHE_PREFIX}${uid}`);
@@ -1439,7 +1427,7 @@ export function bumpDatingPhotoGeneration(uid: string): number {
   return next;
 }
 
-export function enqueueDatingProfileMutation<T>(uid: string, task: () => Promise<T>): Promise<T> {
+function enqueueDatingProfileMutation<T>(uid: string, task: () => Promise<T>): Promise<T> {
   const cleanUid = (uid || '').trim();
   const prev = profileMutationQueueByUid.get(cleanUid) || Promise.resolve();
   const run = prev.catch(() => undefined).then(task);
@@ -1762,16 +1750,6 @@ export async function upsertOwnDatingProfileWithSyncMeta(
   });
 }
 
-export async function upsertOwnDatingProfile(
-  uid: string,
-  talk2tmId: string,
-  input: DatingProfileInput,
-  options?: UpsertDatingProfileOptions
-): Promise<DatingProfile> {
-  const res = await upsertOwnDatingProfileWithSyncMeta(uid, talk2tmId, input, options);
-  return res.profile;
-}
-
 /**
  * Curadoria estrita do mosaico principal Descobrir:
  * exibe apenas fotografias HTTPS válidas explicitamente aprovadas (photoStatus === 'approved').
@@ -2000,7 +1978,7 @@ export async function setDatingProfileVisibility(
   });
 }
 
-export async function syncEvaluationsFromFirestore(uid: string): Promise<void> {
+async function syncEvaluationsFromFirestore(uid: string): Promise<void> {
   await initFirebase();
   const db = getFirebaseDB();
   const auth = getFirebaseAuth();

@@ -45,7 +45,6 @@ import {
   DatingEvaluationDecision,
   DatingGender,
   DatingIntent,
-  DatingLikeResult,
   DatingMatch,
   DatingProfile,
   DatingProfileInput,
@@ -109,7 +108,6 @@ export class DatingPanel {
   private celebratingMatch: DatingMatch | null = null;
   private pendingUnmatchId: string | null = null;
   private pendingUnmatchTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingBlockCandidateUid: string | null = null;
   private pendingBlockMatchId: string | null = null;
   private pendingBlockTimer: ReturnType<typeof setTimeout> | null = null;
   private openMatchMenuId: string | null = null;
@@ -141,13 +139,11 @@ export class DatingPanel {
   private discoveryWrapEl!: HTMLElement;
   private topBarEl!: HTMLElement;
   private quotaWrapEl!: HTMLElement;
-  private quotaSegmentsEl!: HTMLElement;
   private quotaSegmentBars: HTMLElement[] = [];
   private quotaEl!: HTMLElement;
   private quotaHintEl!: HTMLElement;
   private filtersToggleBtn!: HTMLButtonElement;
   private filtersToggleLabelEl!: HTMLSpanElement;
-  private profileBtn!: HTMLButtonElement;
   private profileBtnLabelEl!: HTMLSpanElement;
   private statusBannerEl!: HTMLElement;
   private statusBannerTextEl!: HTMLElement;
@@ -210,7 +206,6 @@ export class DatingPanel {
   private matchesHintEl!: HTMLElement;
   private matchesListEl!: HTMLElement;
   private activitiesBoxEl!: HTMLElement;
-  private activitiesHeadEl!: HTMLElement;
   private activitiesTitleEl!: HTMLElement;
   private activitiesListEl!: HTMLElement;
 
@@ -219,7 +214,6 @@ export class DatingPanel {
   private profileBackBtn!: HTMLButtonElement;
   private profileTitleEl!: HTMLElement;
   private profileHintEl!: HTMLElement;
-  private profileFormEl!: HTMLFormElement;
   private nameLabelEl!: HTMLElement;
   private nameInput!: HTMLInputElement;
   private ageLabelEl!: HTMLElement;
@@ -240,7 +234,6 @@ export class DatingPanel {
   private photoLabelEl!: HTMLElement;
   private photoPreviewImgEl!: HTMLImageElement;
   private photoPlaceholderEl!: HTMLElement;
-  private photoFileInput!: HTMLInputElement;
   private photoChooseBtn!: HTMLButtonElement;
   private photoRetryBtn!: HTMLButtonElement;
   private photoDiscardLocalBtn!: HTMLButtonElement;
@@ -1284,7 +1277,6 @@ export class DatingPanel {
       clearTimeout(this.pendingUnmatchTimer);
       this.pendingUnmatchTimer = null;
     }
-    this.pendingBlockCandidateUid = null;
     this.pendingBlockMatchId = null;
     if (this.pendingBlockTimer) {
       clearTimeout(this.pendingBlockTimer);
@@ -2084,7 +2076,6 @@ export class DatingPanel {
       getPendingBlockMatchId: () => this.pendingBlockMatchId,
       onStartBlockConfirm: (matchId) => {
         this.pendingBlockMatchId = matchId;
-        this.pendingBlockCandidateUid = null;
         this.openMatchMenuId = matchId;
         if (this.pendingBlockTimer) clearTimeout(this.pendingBlockTimer);
         this.pendingBlockTimer = setTimeout(() => {

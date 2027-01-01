@@ -9,7 +9,7 @@ import {
 import { createPhoneInputField, PhoneInputField } from '../phone-input';
 import { updatePhonePreviewDom } from './modals-onboarding';
 
-export function createHubNavButtonDom(
+function createHubNavButtonDom(
   svgPathMarkup: string,
   labelText: string,
   onClick: () => void,

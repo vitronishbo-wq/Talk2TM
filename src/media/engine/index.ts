@@ -12,8 +12,10 @@ import {
   ProcessedMediaAsset,
   TransferProgressEvent,
 } from './types';
-import { detectMediaEngineCapabilities } from './processor';
-import { processMediaForExchange } from './processor';
+import {
+  detectMediaEngineCapabilities,
+  processMediaForExchange,
+} from './processor';
 import { UniversalMediaRouter } from './transport';
 import { LocalMediaVault } from './vault';
 

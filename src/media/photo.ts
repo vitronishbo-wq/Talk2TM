@@ -10,8 +10,8 @@ export const DATING_PHOTO_MAX_BYTES = 180 * 1024;
 export const DATING_PHOTO_MAX_RAW_BYTES = 25 * 1024 * 1024;
 export const DATING_PHOTO_BLUR_MAX_LEN = 700;
 export const DATING_PHOTO_UPLOAD_TIMEOUT_MS = 15_000;
-export const DATING_PHOTO_ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
-export const STORAGE_PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const DATING_PHOTO_ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const STORAGE_PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
 export const STALE_FAILED_PHOTO_BANNER_MS = 24 * 60 * 60 * 1000;
 
 export type DatingPhotoErrorCode =
@@ -155,7 +155,7 @@ export function buildDatingPhotoStoragePath(uid: string, versionId?: string): st
   return `datingPhotos/${cleanUid}/${cleanVer}.webp`;
 }
 
-export const DEFAULT_PHOTO_STORAGE_ENDPOINT =
+const DEFAULT_PHOTO_STORAGE_ENDPOINT =
   'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo';
 
 function normalizePhotoStorageEndpointUrl(raw: string): string {
@@ -662,10 +662,6 @@ export interface ProbeStorageOptions {
 let cachedStorageAvailability: StorageAvailabilityResult | null = null;
 let cachedStorageAvailabilityKey: string | null = null;
 let ongoingStorageProbe: Promise<StorageAvailabilityResult> | null = null;
-
-export function getCachedStorageAvailability(): StorageAvailabilityResult | null {
-  return cachedStorageAvailability;
-}
 
 export function clearStorageAvailabilityCacheForTests(): void {
   cachedStorageAvailability = null;

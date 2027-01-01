@@ -31,11 +31,11 @@ import {
 } from './dating';
 
 export const PUBLIC_NOTE_MAX_LENGTH = 100;
-export const EXPLORABLE_PROFILE_CACHE_TTL_MS = 120_000;
+const EXPLORABLE_PROFILE_CACHE_TTL_MS = 120_000;
 const PRIVACY_STORAGE_PREFIX = 'talk2tm_privacy_v1_';
 const memoryPrivacyCache = new Map<string, UserPrivacySettings>();
 
-export function sanitizePublicNote(raw?: string | null): string {
+function sanitizePublicNote(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
   return raw
     .replace(/[\r\n\t]+/g, ' ')
@@ -57,7 +57,7 @@ export function getDefaultUserPrivacy(uid: string): UserPrivacySettings {
   };
 }
 
-export function normalizeVisibilityLevel(
+function normalizeVisibilityLevel(
   value: unknown,
   fallback: AccountVisibilityLevel = 'public'
 ): AccountVisibilityLevel {
@@ -596,14 +596,6 @@ export function buildProfileIcebreakerSuggestions(
     pushUnique(strings.generic(firstName));
   }
   return out.slice(0, 3);
-}
-
-export function clearExplorableProfileCache(uid?: string): void {
-  if (uid) {
-    memoryExplorableCache.delete(uid);
-  } else {
-    memoryExplorableCache.clear();
-  }
 }
 
 export async function fetchExplorableProfileDetails(

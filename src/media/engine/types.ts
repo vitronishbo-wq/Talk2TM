@@ -130,11 +130,6 @@ export interface ProcessedMediaAsset {
   p2pEligible: boolean;
 }
 
-export interface EphemeralPublicKeyBundle {
-  alg: 'ECDH-P256';
-  jwk: JsonWebKey;
-}
-
 export interface EncryptedChunkPacket {
   transferId: string;
   index: number;
@@ -169,13 +164,6 @@ export interface MediaTransferManifest {
   viewOnce?: boolean;
   createdAt: string;
   expiresAt: string;
-}
-
-export interface ChunkAckCheckpoint {
-  transferId: string;
-  confirmedChunks: number[];
-  highestContiguousIndex: number;
-  updatedAt: string;
 }
 
 export interface QuotaGuardSnapshot {

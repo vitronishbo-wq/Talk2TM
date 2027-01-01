@@ -124,7 +124,7 @@ export function filterUnblockedDatingMatchesHelper(
   return matches.filter((m) => !isPeerBlockedHelper(ctx, myUid, getDatingMatchPartner(m, myUid).uid));
 }
 
-export function syncBlockedStateAcrossViewsHelper(
+function syncBlockedStateAcrossViewsHelper(
   ctx: DatingSafetyContext,
   myUid: string
 ): void {
@@ -224,7 +224,7 @@ export function upsertLocalHubActivityFlow(
   }
 }
 
-export function stopActivitiesSubscriptionFlow(ctx: DatingSafetyContext): void {
+function stopActivitiesSubscriptionFlow(ctx: DatingSafetyContext): void {
   const unsubAct = ctx.getUnsubscribeActivities();
   if (unsubAct) {
     unsubAct();
@@ -314,7 +314,7 @@ export function attachActiveChatMatchGuardFlow(
   ctx.setUnsubscribeActiveChatMatch(unsub);
 }
 
-export function collectMatchedPartnerUids(uid: string, sourceMatches: DatingMatch[]): Set<string> {
+function collectMatchedPartnerUids(uid: string, sourceMatches: DatingMatch[]): Set<string> {
   const out = new Set<string>();
   const combined = [...sourceMatches, ...loadLocalDatingMatches(uid)];
   for (const m of combined) {

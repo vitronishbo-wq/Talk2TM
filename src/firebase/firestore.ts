@@ -2,7 +2,6 @@ import { initializeApp, deleteApp, getApps, FirebaseApp, FirebaseOptions } from 
 import {
   getAuth,
   connectAuthEmulator,
-  signInWithEmailAndPassword,
   signOut,
   setPersistence,
   browserLocalPersistence,
@@ -32,7 +31,6 @@ import {
   limit,
   onSnapshot,
   Unsubscribe,
-  serverTimestamp,
   arrayUnion,
   writeBatch,
   runTransaction,
