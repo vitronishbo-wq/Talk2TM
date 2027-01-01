@@ -873,6 +873,8 @@ export class ChatUI {
           city: item.city,
           intent: item.intent,
           bio: item.bio,
+          interests: item.interests,
+          prompts: item.prompts,
           publicNote: item.publicNote,
           recentActivityLabel: item.recentActivityLabel || null,
           source: item.source,
@@ -2896,9 +2898,15 @@ export class ChatUI {
 
       if (this.events.onPrefillChatConversation) {
         const icebreakers = buildProfileIcebreakerSuggestions(target, {
+          byPrompt: (question, answer, name) =>
+            t('explore.icebreakerPrompt', { name, question, answer }),
+          byInterest: (interest, name) =>
+            t('explore.icebreakerInterest', { name, interest }),
           byCity: (city, name) => t('explore.icebreakerCity', { name, city }),
           byIntent: (intentLabel, name) => t('explore.icebreakerIntent', { name, intent: intentLabel }),
           generic: (name) => t('explore.icebreakerGeneric', { name }),
+          resolvePromptLabel: (qId) => t(`dating.promptQuestion.${qId}`),
+          resolveInterestLabel: (tag) => t(`dating.interestTag.${tag}`),
           intentLabels: {
             serious: t('dating.intentSerious'),
             meet_people: t('dating.intentMeetPeople'),

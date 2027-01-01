@@ -264,6 +264,39 @@ export interface PendingPhotoUploadRecord {
   lastCheckedAt?: string | null;
 }
 
+export type DatingInterestTag =
+  | 'coffee'
+  | 'music'
+  | 'travel'
+  | 'books'
+  | 'cinema'
+  | 'cooking'
+  | 'fitness'
+  | 'nature'
+  | 'art'
+  | 'tech'
+  | 'podcasts'
+  | 'photography'
+  | 'sports'
+  | 'languages'
+  | 'games'
+  | 'volunteering';
+
+export type DatingPromptQuestionId =
+  | 'perfect_weekend'
+  | 'talk_about'
+  | 'simple_joy'
+  | 'first_date'
+  | 'favorite_spot'
+  | 'unpopular_opinion'
+  | 'learning_now'
+  | 'green_flag';
+
+export interface DatingProfilePrompt {
+  questionId: DatingPromptQuestionId;
+  answer: string;
+}
+
 export interface DatingProfile {
   uid: string;
   talk2tmId: string;
@@ -276,6 +309,8 @@ export interface DatingProfile {
   cityKey: string;
   bio: string;
   intent: DatingIntent;
+  interests?: DatingInterestTag[];
+  prompts?: DatingProfilePrompt[];
   adultConfirmed: boolean;
   termsAcceptedAt: string;
   termsVersion: string;
@@ -319,6 +354,8 @@ export interface DatingProfileInput {
   city: string;
   bio: string;
   intent: DatingIntent;
+  interests?: DatingInterestTag[];
+  prompts?: DatingProfilePrompt[];
   adultConfirmed: boolean;
   termsAccepted: boolean;
   discoverable?: boolean;
@@ -584,6 +621,8 @@ export interface ExplorableProfileTarget {
   city?: string;
   intent?: DatingIntent;
   bio?: string;
+  interests?: DatingInterestTag[];
+  prompts?: DatingProfilePrompt[];
   publicNote?: string;
   matchId?: string;
   conversationId?: string;

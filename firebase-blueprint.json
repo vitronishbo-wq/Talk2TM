@@ -408,6 +408,37 @@
         "cityKey": { "type": "string", "minLength": 1, "maxLength": 60 },
         "bio": { "type": "string", "minLength": 1, "maxLength": 160 },
         "intent": { "type": "string", "enum": ["serious", "meet_people", "chat"] },
+        "interests": {
+          "type": "array",
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "coffee", "music", "travel", "books", "cinema", "cooking",
+              "fitness", "nature", "art", "tech", "podcasts", "photography",
+              "sports", "languages", "games", "volunteering"
+            ]
+          }
+        },
+        "prompts": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "questionId": {
+                "type": "string",
+                "enum": [
+                  "perfect_weekend", "talk_about", "simple_joy", "first_date",
+                  "favorite_spot", "unpopular_opinion", "learning_now", "green_flag"
+                ]
+              },
+              "answer": { "type": "string", "minLength": 1, "maxLength": 120 }
+            },
+            "required": ["questionId", "answer"]
+          }
+        },
         "adultConfirmed": { "type": "boolean" },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
         "termsVersion": { "type": "string", "minLength": 1, "maxLength": 20 },

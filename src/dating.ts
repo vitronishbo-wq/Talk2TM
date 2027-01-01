@@ -36,11 +36,14 @@ import {
   DatingEvaluationRecord,
   DatingGender,
   DatingIntent,
+  DatingInterestTag,
   DatingLike,
   DatingLikeResult,
   DatingMatch,
   DatingProfile,
   DatingProfileInput,
+  DatingProfilePrompt,
+  DatingPromptQuestionId,
   DatingSeeking,
 } from './types';
 import {
@@ -76,6 +79,40 @@ export const DATING_MIN_AGE = 18;
 export const DATING_MAX_AGE = 99;
 export const DATING_BIO_MAX_LENGTH = 160;
 export const DATING_CITY_MAX_LENGTH = 60;
+export const DATING_MAX_INTERESTS = 5;
+export const DATING_MAX_PROMPTS = 3;
+export const DATING_PROMPT_ANSWER_MAX_LENGTH = 120;
+
+export const DATING_INTEREST_TAG_KEYS: readonly DatingInterestTag[] = [
+  'coffee',
+  'music',
+  'travel',
+  'books',
+  'cinema',
+  'cooking',
+  'fitness',
+  'nature',
+  'art',
+  'tech',
+  'podcasts',
+  'photography',
+  'sports',
+  'languages',
+  'games',
+  'volunteering',
+] as const;
+
+export const DATING_PROMPT_QUESTION_IDS: readonly DatingPromptQuestionId[] = [
+  'perfect_weekend',
+  'talk_about',
+  'simple_joy',
+  'first_date',
+  'favorite_spot',
+  'unpopular_opinion',
+  'learning_now',
+  'green_flag',
+] as const;
+
 const DATING_TERMS_VERSION = '2026-11';
 const DATING_FETCH_PAGE_SIZE = 25;
 const DATING_MAX_PAGES_PER_DISCOVERY = 3;
@@ -94,6 +131,8 @@ const VALID_COUNTRY_CODES = new Set(PHONE_COUNTRIES.map((c) => c.iso));
 const VALID_GENDERS = new Set<DatingGender>(['woman', 'man', 'non_binary']);
 const VALID_SEEKING = new Set<DatingSeeking>(['women', 'men', 'all']);
 const VALID_INTENTS = new Set<DatingIntent>(['serious', 'meet_people', 'chat']);
+const VALID_INTEREST_TAGS = new Set<DatingInterestTag>(DATING_INTEREST_TAG_KEYS);
+const VALID_PROMPT_QUESTION_IDS = new Set<DatingPromptQuestionId>(DATING_PROMPT_QUESTION_IDS);
 
 const memoryStorageFallback = new Map<string, string>();
 const partnerPhotoMemoryCache = new Map<string, string>();
@@ -390,6 +429,42 @@ function isValidIntent(val: unknown): val is DatingIntent {
   return typeof val === 'string' && VALID_INTENTS.has(val as DatingIntent);
 }
 
+export function normalizeDatingInterests(raw: unknown): DatingInterestTag[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DatingInterestTag[] = [];
+  const seen = new Set<DatingInterestTag>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const key = item.trim().toLowerCase() as DatingInterestTag;
+    if (!VALID_INTEREST_TAGS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= DATING_MAX_INTERESTS) break;
+  }
+  return out;
+}
+
+export function normalizeDatingPrompts(raw: unknown): DatingProfilePrompt[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DatingProfilePrompt[] = [];
+  const seen = new Set<DatingPromptQuestionId>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const qId = typeof rec.questionId === 'string' ? (rec.questionId.trim() as DatingPromptQuestionId) : null;
+    if (!qId || !VALID_PROMPT_QUESTION_IDS.has(qId) || seen.has(qId)) continue;
+    const answer = typeof rec.answer === 'string' ? sanitizeDatingBio(rec.answer) : '';
+    if (!answer) continue;
+    seen.add(qId);
+    out.push({
+      questionId: qId,
+      answer: answer.slice(0, DATING_PROMPT_ANSWER_MAX_LENGTH),
+    });
+    if (out.length >= DATING_MAX_PROMPTS) break;
+  }
+  return out;
+}
+
 export interface ValidatedDatingProfilePayload {
   displayName: string;
   age: number;
@@ -400,6 +475,8 @@ export interface ValidatedDatingProfilePayload {
   cityKey: string;
   bio: string;
   intent: DatingIntent;
+  interests?: DatingInterestTag[];
+  prompts?: DatingProfilePrompt[];
   adultConfirmed: true;
   discoverable: boolean;
   paused: boolean;
@@ -462,22 +539,73 @@ export function validateDatingProfileInput(input: DatingProfileInput): {
     return { valid: false, error: t('dating.errIntentRequired') };
   }
 
+  let normalizedInterests: DatingInterestTag[] | undefined;
+  if (input.interests !== undefined) {
+    if (!Array.isArray(input.interests)) {
+      return { valid: false, error: t('dating.errInterestsInvalid', { max: DATING_MAX_INTERESTS }) };
+    }
+    const cleanInterests = normalizeDatingInterests(input.interests);
+    if (input.interests.length > DATING_MAX_INTERESTS || cleanInterests.length !== input.interests.length) {
+      return { valid: false, error: t('dating.errInterestsInvalid', { max: DATING_MAX_INTERESTS }) };
+    }
+    normalizedInterests = cleanInterests;
+  }
+
+  let normalizedPrompts: DatingProfilePrompt[] | undefined;
+  if (input.prompts !== undefined) {
+    if (!Array.isArray(input.prompts) || input.prompts.length > DATING_MAX_PROMPTS) {
+      return { valid: false, error: t('dating.errPromptsInvalid', { max: DATING_MAX_PROMPTS }) };
+    }
+    const seenPromptIds = new Set<DatingPromptQuestionId>();
+    const cleanPrompts: DatingProfilePrompt[] = [];
+    for (const item of input.prompts) {
+      if (!item || typeof item !== 'object') {
+        return { valid: false, error: t('dating.errPromptsInvalid', { max: DATING_MAX_PROMPTS }) };
+      }
+      const qId = typeof item.questionId === 'string' ? (item.questionId.trim() as DatingPromptQuestionId) : null;
+      if (!qId || !VALID_PROMPT_QUESTION_IDS.has(qId) || seenPromptIds.has(qId)) {
+        return { valid: false, error: t('dating.errPromptsInvalid', { max: DATING_MAX_PROMPTS }) };
+      }
+      const cleanAnswer = sanitizeDatingBio(typeof item.answer === 'string' ? item.answer : '');
+      if (!cleanAnswer) {
+        return { valid: false, error: t('dating.errPromptsInvalid', { max: DATING_MAX_PROMPTS }) };
+      }
+      if (cleanAnswer.length > DATING_PROMPT_ANSWER_MAX_LENGTH) {
+        return {
+          valid: false,
+          error: t('dating.errPromptAnswerTooLong', { max: DATING_PROMPT_ANSWER_MAX_LENGTH }),
+        };
+      }
+      seenPromptIds.add(qId);
+      cleanPrompts.push({ questionId: qId, answer: cleanAnswer });
+    }
+    normalizedPrompts = cleanPrompts;
+  }
+
+  const normalized: ValidatedDatingProfilePayload = {
+    displayName,
+    age: parsedAge,
+    gender: input.gender,
+    seeking: input.seeking,
+    countryCode,
+    city,
+    cityKey,
+    bio,
+    intent: input.intent,
+    adultConfirmed: true,
+    discoverable: input.discoverable !== false,
+    paused: input.paused === true,
+  };
+  if (normalizedInterests !== undefined) {
+    normalized.interests = normalizedInterests;
+  }
+  if (normalizedPrompts !== undefined) {
+    normalized.prompts = normalizedPrompts;
+  }
+
   return {
     valid: true,
-    normalized: {
-      displayName,
-      age: parsedAge,
-      gender: input.gender,
-      seeking: input.seeking,
-      countryCode,
-      city,
-      cityKey,
-      bio,
-      intent: input.intent,
-      adultConfirmed: true,
-      discoverable: input.discoverable !== false,
-      paused: input.paused === true,
-    },
+    normalized,
   };
 }
 
@@ -1322,6 +1450,7 @@ export type CandidateCompatibilityKind =
 export interface CandidateCompatibilitySignal {
   kind: CandidateCompatibilityKind;
   sharedInterest?: string;
+  isStructuredInterest?: boolean;
   city?: string;
   countryCode?: string;
   intent: DatingIntent;
@@ -1351,6 +1480,20 @@ export function computeCandidateCompatibilityReason(params: {
       city: candidateCity,
       intent: candidateIntent,
     };
+  }
+
+  // Prioridade: tags estruturadas (independente de idioma) antes do fallback textual na bio
+  const viewerTags = new Set(normalizeDatingInterests(viewerProfile?.interests));
+  const candidateTags = normalizeDatingInterests(candidate.interests);
+  for (const tag of candidateTags) {
+    if (viewerTags.has(tag)) {
+      return {
+        kind: 'shared_interest',
+        sharedInterest: tag,
+        isStructuredInterest: true,
+        intent: candidateIntent,
+      };
+    }
   }
 
   const viewerInterests = extractBioInterestKeywords(sanitizeVisibleDatingBio(viewerProfile?.bio));
@@ -1622,6 +1765,8 @@ function buildUpdatedDatingProfileFields(
     cityKey: norm.cityKey,
     bio: norm.bio,
     intent: norm.intent,
+    ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
+    ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
     adultConfirmed: true,
     termsAcceptedAt: base.termsAcceptedAt || nowIso,
     termsVersion: base.termsVersion || DATING_TERMS_VERSION,
@@ -1641,6 +1786,8 @@ function buildUpdatedDatingProfileFields(
     cityKey: merged.cityKey,
     bio: merged.bio,
     intent: merged.intent,
+    ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
+    ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
     adultConfirmed: true,
     termsAcceptedAt: merged.termsAcceptedAt,
     termsVersion: merged.termsVersion,
@@ -1703,6 +1850,8 @@ export async function upsertOwnDatingProfileWithSyncMeta(
         cityKey: norm.cityKey,
         bio: norm.bio,
         intent: norm.intent,
+        ...(norm.interests !== undefined ? { interests: norm.interests } : {}),
+        ...(norm.prompts !== undefined ? { prompts: norm.prompts } : {}),
         adultConfirmed: true,
         termsAcceptedAt: nowIso,
         termsVersion: DATING_TERMS_VERSION,

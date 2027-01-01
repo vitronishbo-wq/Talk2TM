@@ -270,6 +270,8 @@ import {
   upsertOwnDatingProfileWithSyncMeta,
   validateDatingFilters,
   validateDatingProfileInput,
+  normalizeDatingInterests,
+  normalizeDatingPrompts,
   buildWizardDatingProfileInput,
   canCreateRemoteDatingProfileFromWizardState,
 } from '../src/dating';
@@ -7337,6 +7339,143 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         'Sem perfil local ou bio preenchida, deve usar fallback seguro general_discovery'
       );
 
+      // 4b. FEAT-DAT-PROMPTS-01: Tags estruturadas e Prompts interativos
+      const normTags = normalizeDatingInterests([
+        'coffee',
+        'COFFEE',
+        'invalid_tag',
+        'music',
+        'travel',
+        'books',
+        'cinema',
+        'cooking',
+      ]);
+      assert(
+        normTags.length === 5 &&
+          normTags[0] === 'coffee' &&
+          !normTags.includes('cooking' as never) &&
+          !normTags.includes('invalid_tag' as never),
+        'normalizeDatingInterests deve deduplicar, filtrar inválidos e limitar a 5 tags'
+      );
+
+      const normPrompts = normalizeDatingPrompts([
+        { questionId: 'perfect_weekend', answer: 'Café\n  e   livros' },
+        { questionId: 'perfect_weekend', answer: 'Duplicado' },
+        { questionId: 'invalid_q', answer: 'Ignorar' },
+        { questionId: 'talk_about', answer: 'x'.repeat(150) },
+        { questionId: 'green_flag', answer: '   ' },
+        { questionId: 'first_date', answer: 'Um passeio à beira-mar' },
+        { questionId: 'simple_joy', answer: 'Excesso >3' },
+      ]);
+      assert(
+        normPrompts.length === 3 &&
+          normPrompts[0].answer === 'Café e livros' &&
+          normPrompts[1].questionId === 'talk_about' &&
+          normPrompts[1].answer.length === 120 &&
+          normPrompts[2].questionId === 'first_date',
+        'normalizeDatingPrompts deve sanitizar, deduplicar questionId, truncar em 120 chars e limitar a 3'
+      );
+
+      const baseProfileInput = {
+        displayName: 'Sofia',
+        age: 26,
+        gender: 'woman' as const,
+        seeking: 'all' as const,
+        countryCode: 'PT',
+        city: 'Lisboa',
+        bio: 'Gosto de conversar.',
+        intent: 'meet_people' as const,
+        adultConfirmed: true,
+        termsAccepted: true,
+      };
+      assert(
+        validateDatingProfileInput({
+          ...baseProfileInput,
+          interests: ['coffee', 'books'],
+          prompts: [{ questionId: 'perfect_weekend', answer: 'Ler e caminhar.' }],
+        }).valid === true &&
+          validateDatingProfileInput({
+            ...baseProfileInput,
+            interests: ['coffee', 'coffee'],
+          }).valid === false &&
+          validateDatingProfileInput({
+            ...baseProfileInput,
+            interests: ['coffee', 'music', 'travel', 'books', 'cinema', 'cooking'],
+          }).valid === false &&
+          validateDatingProfileInput({
+            ...baseProfileInput,
+            prompts: [
+              { questionId: 'perfect_weekend', answer: 'A' },
+              { questionId: 'perfect_weekend', answer: 'B' },
+            ],
+          }).valid === false &&
+          validateDatingProfileInput({
+            ...baseProfileInput,
+            prompts: [{ questionId: 'perfect_weekend', answer: 'x'.repeat(121) }],
+          }).valid === false,
+        'validateDatingProfileInput deve aceitar tags/prompts válidos e rejeitar duplicados ou excessos'
+      );
+
+      const structuredOverlap = computeCandidateCompatibilityReason({
+        candidate: makeProfile('c_tag', {
+          city: 'Porto',
+          cityKey: 'porto',
+          intent: 'meet_people',
+          bio: 'Sem palavras iguais',
+          interests: ['coffee', 'art'],
+        }),
+        viewerProfile: { ...viewer, bio: 'cinema', interests: ['art', 'tech'] },
+        filters: openFilters,
+      });
+      assert(
+        structuredOverlap.kind === 'shared_interest' &&
+          structuredOverlap.sharedInterest === 'art' &&
+          structuredOverlap.isStructuredInterest === true,
+        'computeCandidateCompatibilityReason deve priorizar tags estruturadas sobre a bio'
+      );
+
+      const promptIcebreakers = buildProfileIcebreakerSuggestions(
+        {
+          displayName: 'Sofia Martins',
+          city: 'Lisboa',
+          intent: 'meet_people',
+          interests: ['coffee'],
+          prompts: [{ questionId: 'perfect_weekend', answer: 'Café e livros' }],
+        },
+        {
+          byPrompt: (q, a, name) => `${name}: ${q} -> ${a}`,
+          byInterest: (tag, name) => `${name} likes ${tag}`,
+          byCity: (city, name) => `${name} in ${city}`,
+          byIntent: (intent, name) => `${name} (${intent})`,
+          generic: (name) => `Hi ${name}`,
+          resolvePromptLabel: (qId) => `Q:${qId}`,
+          resolveInterestLabel: (tag) => `Tag:${tag}`,
+          intentLabels: { serious: 'Sério', meet_people: 'Conhecer', chat: 'Conversa' },
+        }
+      );
+      assert(
+        promptIcebreakers.length === 3 &&
+          promptIcebreakers[0] === 'Sofia: Q:perfect_weekend -> Café e livros' &&
+          promptIcebreakers[1] === 'Sofia likes Tag:coffee' &&
+          promptIcebreakers[2] === 'Sofia in Lisboa',
+        'buildProfileIcebreakerSuggestions deve priorizar prompt e interesse antes de cidade/intenção'
+      );
+
+      const mergedTarget = mergeExplorableProfileTarget(
+        { uid: 'u1', displayName: 'Sofia', source: 'match' },
+        {
+          uid: 'u1',
+          displayName: 'Sofia',
+          interests: ['coffee'],
+          prompts: [{ questionId: 'green_flag', answer: 'Humor' }],
+        }
+      );
+      assert(
+        mergedTarget.interests?.[0] === 'coffee' &&
+          mergedTarget.prompts?.[0].questionId === 'green_flag',
+        'mergeExplorableProfileTarget deve propagar interests e prompts do perfil enriquecido'
+      );
+
       // 5. Regressão de UI, CSS e Locales
       const panelSrc = readModuleBundle('src/ui/dating-panel.ts', 'src/ui/dating');
       const domSrc = readModuleBundle('src/ui/dom.ts', 'src/ui/dom');
@@ -9578,10 +9717,13 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;
 
-    const observedUrls: string[] = [];
-    const runPatchCase = async (status: number, bodyText: string) => {
-      const mockFetch = async (input: string) => {
-        observedUrls.push(input);
+    const observedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const runPatchCase = async (status: number, bodyText: string, nextStatus?: 'completed') => {
+      const mockFetch = async (input: string, init?: { body?: string }) => {
+        observedRequests.push({
+          url: input,
+          body: init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+        });
         return {
           ok: status >= 200 && status < 300,
           status,
@@ -9594,14 +9736,23 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
           activityId: string,
           accessToken: string,
           nextVerifiedBy: string[],
-          expectedUpdateTime: string
+          expectedUpdateTime: string,
+          nextStatus?: 'completed'
         ) => Promise<'ok' | 'conflict' | 'error'>;
       };
-      return await realPatch('proj-1', 'act_test_001', 'tok', ['uid_b'], '2026-12-31T02:00:00.000Z');
+      return await realPatch(
+        'proj-1',
+        'act_test_001',
+        'tok',
+        nextStatus === 'completed' ? ['uid_a', 'uid_b'] : ['uid_b'],
+        '2026-12-31T02:00:00.000Z',
+        nextStatus
+      );
     };
 
     const [
       resOk,
+      resOkCompleted,
       res400Precond,
       res400Aborted,
       res400InvalidArg,
@@ -9611,6 +9762,7 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       res500,
     ] = await Promise.all([
       runPatchCase(200, '{}'),
+      runPatchCase(200, '{}', 'completed'),
       runPatchCase(400, JSON.stringify({ error: { status: 'FAILED_PRECONDITION' } })),
       runPatchCase(400, JSON.stringify({ error: { status: 'ABORTED' } })),
       runPatchCase(400, JSON.stringify({ error: { status: 'INVALID_ARGUMENT' } })),
@@ -9619,10 +9771,15 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
       runPatchCase(412, '{}'),
       runPatchCase(500, '{}'),
     ]);
-    const parsedPatchUrl = new URL(observedUrls[0]);
+    const parsedPatchUrl = new URL(observedRequests[0].url);
     const fieldPaths = parsedPatchUrl.searchParams.getAll('updateMask.fieldPaths');
+    const singleBodyFields = (observedRequests[0].body.fields || {}) as Record<string, unknown>;
+    const parsedPromoteUrl = new URL(observedRequests[1].url);
+    const promoteFieldPaths = parsedPromoteUrl.searchParams.getAll('updateMask.fieldPaths');
+    const promoteBodyFields = (observedRequests[1].body.fields || {}) as Record<string, { stringValue?: string }>;
     assert(
       resOk === 'ok' &&
+        resOkCompleted === 'ok' &&
         res400Precond === 'conflict' &&
         res400Aborted === 'conflict' &&
         res400InvalidArg === 'error' &&
@@ -9633,8 +9790,27 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
         fieldPaths.length === 2 &&
         fieldPaths[0] === 'checkIn.verifiedBy' &&
         fieldPaths[1] === 'updatedAt' &&
-        parsedPatchUrl.searchParams.get('currentDocument.updateTime') === '2026-12-31T02:00:00.000Z',
-      'patchActivityVerifiedBy deve classificar HTTP 400 como conflict apenas em FAILED_PRECONDITION/ABORTED e atualizar apenas checkIn.verifiedBy e updatedAt'
+        !('status' in singleBodyFields) &&
+        parsedPatchUrl.searchParams.get('currentDocument.updateTime') === '2026-12-31T02:00:00.000Z' &&
+        promoteFieldPaths.length === 3 &&
+        promoteFieldPaths[0] === 'checkIn.verifiedBy' &&
+        promoteFieldPaths[1] === 'updatedAt' &&
+        promoteFieldPaths[2] === 'status' &&
+        promoteBodyFields.status?.stringValue === 'completed' &&
+        parsedPromoteUrl.searchParams.get('currentDocument.updateTime') === '2026-12-31T02:00:00.000Z',
+      'patchActivityVerifiedBy deve atualizar apenas checkIn.verifiedBy/updatedAt em check-in simples e incluir status=completed atomicamente na promoção bilateral (FEAT-ACT-COMPLETE-01)'
+    );
+
+    // FEAT-ACT-COMPLETE-01: promoção bilateral usa Set de participantes válidos, permite retentativa/grupo em auto-completed e bloqueia completed manual (<2)
+    assert(
+      fnSrc.includes('const isAutoCompleted = status === \'completed\' && distinctCurrentVerifiedCount >= 2;') &&
+        fnSrc.includes("if (status !== 'confirmed' && !isAutoCompleted)") &&
+        fnSrc.includes("const shouldPromoteCompleted = status === 'confirmed' && distinctNextVerifiedCount >= 2;") &&
+        fnSrc.includes('Array.from(new Set([...currentVerifiedBy, verifiedUser.uid]))') &&
+        fnSrc.includes('distinctCurrentVerifiedCount') &&
+        fnSrc.includes('distinctNextVerifiedCount') &&
+        fnSrc.includes('status: nextStatus'),
+      'activity-checkin deve promover status para completed com >=2 participantes distintos válidos e preservar idempotência/grupo em auto-completed'
     );
 
     // Confirma que patchResult === 'ok' chama resetAttempts() resiliente e devolve HTTP 200
@@ -9645,8 +9821,9 @@ export async function runAsyncZeroCostTests(): Promise<{ passed: number; total: 
     assert(
       patchOkSlice.includes('await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId, ctx);') &&
         patchOkSlice.includes('200,') &&
-        patchOkSlice.includes('alreadyVerified: false'),
-      "Check-in já persistido (patchResult === 'ok') deve chamar resetAttempts() resiliente e devolver HTTP 200"
+        patchOkSlice.includes('alreadyVerified: false') &&
+        patchOkSlice.includes('status: nextStatus'),
+      "Check-in já persistido (patchResult === 'ok') deve chamar resetAttempts() resiliente e devolver HTTP 200 com status"
     );
 
     // Paridade exata da fórmula de hash entre cliente e Edge Function

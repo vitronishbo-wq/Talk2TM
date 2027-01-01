@@ -7,7 +7,9 @@
  *   (FIREBASE_SERVICE_ACCOUNT_JSON nos Secrets do servidor — zero segredos no cliente).
  * - Reproduz o hash exato `talk2tm:activity-checkin:v1:<activityId>:<normalizedCode>` (SHA-256 hex)
  *   e compara em tempo constante contra `checkIn.codeHash`.
- * - Escreve exclusivamente `checkIn.verifiedBy` e `updatedAt` com pré-condição `currentDocument.updateTime`.
+ * - Escreve `checkIn.verifiedBy` e `updatedAt` (e promove `status: 'completed'` atomicamente
+ *   quando >= 2 participantes distintos e válidos concluem o check-in) com pré-condição
+ *   `currentDocument.updateTime`.
  * - Nunca regista códigos em claro, tokens ou segredos e nunca expõe detalhes internos ao cliente.
  */
 
@@ -302,31 +304,38 @@ async function patchActivityVerifiedBy(
   activityId: string,
   accessToken: string,
   nextVerifiedBy: string[],
-  expectedUpdateTime: string
+  expectedUpdateTime: string,
+  nextStatus?: 'completed'
 ): Promise<'ok' | 'conflict' | 'error'> {
   const url = new URL(buildActivityDocUrl(projectId, activityId));
   url.searchParams.append('updateMask.fieldPaths', 'checkIn.verifiedBy');
   url.searchParams.append('updateMask.fieldPaths', 'updatedAt');
+  if (nextStatus === 'completed') {
+    url.searchParams.append('updateMask.fieldPaths', 'status');
+  }
   url.searchParams.set('currentDocument.updateTime', expectedUpdateTime);
 
-  const body = {
-    fields: {
-      checkIn: {
-        mapValue: {
-          fields: {
-            verifiedBy: {
-              arrayValue: {
-                values: nextVerifiedBy.map((uid) => ({ stringValue: uid })),
-              },
+  const fields: Record<string, FirestoreValue> = {
+    checkIn: {
+      mapValue: {
+        fields: {
+          verifiedBy: {
+            arrayValue: {
+              values: nextVerifiedBy.map((uid) => ({ stringValue: uid })),
             },
           },
         },
       },
-      updatedAt: {
-        timestampValue: new Date().toISOString(),
-      },
+    },
+    updatedAt: {
+      timestampValue: new Date().toISOString(),
     },
   };
+  if (nextStatus === 'completed') {
+    fields.status = { stringValue: 'completed' };
+  }
+
+  const body = { fields };
 
   const resp = await fetch(url.toString(), {
     method: 'PATCH',
@@ -616,8 +625,20 @@ async function handleRequest(
       return jsonResponse(403, { ok: false, code: 'NOT_PARTICIPANT' }, origin);
     }
 
+    const participantSet = new Set(participantIds);
+    const checkInFields = fields.checkIn?.mapValue?.fields || {};
+    const storedCodeHash =
+      typeof checkInFields.codeHash?.stringValue === 'string'
+        ? checkInFields.codeHash.stringValue.trim().toLowerCase()
+        : '';
+    const currentVerifiedBy = parseStringArray(checkInFields.verifiedBy);
+    const distinctCurrentVerifiedCount = new Set(
+      currentVerifiedBy.filter((uid) => participantSet.has(uid))
+    ).size;
+
     const status = typeof fields.status?.stringValue === 'string' ? fields.status.stringValue : '';
-    if (status !== 'confirmed') {
+    const isAutoCompleted = status === 'completed' && distinctCurrentVerifiedCount >= 2;
+    if (status !== 'confirmed' && !isAutoCompleted) {
       return jsonResponse(409, { ok: false, code: 'NOT_CONFIRMED' }, origin);
     }
 
@@ -633,13 +654,7 @@ async function handleRequest(
       return jsonResponse(409, { ok: false, code: 'WINDOW_CLOSED' }, origin);
     }
 
-    const checkInFields = fields.checkIn?.mapValue?.fields || {};
-    const storedCodeHash =
-      typeof checkInFields.codeHash?.stringValue === 'string'
-        ? checkInFields.codeHash.stringValue.trim().toLowerCase()
-        : '';
-    const currentVerifiedBy = parseStringArray(checkInFields.verifiedBy);
-
+    // Revalida o hash em tempo constante antes de confirmar/promover mesmo em retentativas.
     ctx.phase = 'hash_compare';
     if (!VALID_HEX_64_REGEX.test(storedCodeHash) || !constantTimeEquals(candidateHash, storedCodeHash)) {
       ctx.phase = 'rate_limit_record';
@@ -658,13 +673,44 @@ async function handleRequest(
       return jsonResponse(403, { ok: false, code: 'CHECKIN_INVALID_CODE' }, origin);
     }
 
+    const nextVerifiedBy = Array.from(new Set([...currentVerifiedBy, verifiedUser.uid]));
+    const distinctNextVerifiedCount = new Set(
+      nextVerifiedBy.filter((uid) => participantSet.has(uid))
+    ).size;
+    const shouldPromoteCompleted = status === 'confirmed' && distinctNextVerifiedCount >= 2;
+    const nextStatus = shouldPromoteCompleted ? 'completed' : status;
+
     if (currentVerifiedBy.includes(verifiedUser.uid)) {
+      if (shouldPromoteCompleted) {
+        if (!updateTime) {
+          return jsonResponse(502, { ok: false, code: 'BACKEND_ERROR' }, origin);
+        }
+        ctx.phase = 'firestore_patch';
+        const promoteResult = await patchActivityVerifiedBy(
+          firebaseProjectId,
+          activityId,
+          accessToken,
+          nextVerifiedBy,
+          updateTime,
+          'completed'
+        );
+        if (promoteResult === 'conflict' && attempt < MAX_CONCURRENCY_RETRIES - 1) {
+          continue;
+        }
+        if (promoteResult !== 'ok') {
+          return jsonResponse(
+            promoteResult === 'conflict' ? 409 : 502,
+            { ok: false, code: promoteResult === 'conflict' ? 'CONFLICT' : 'BACKEND_ERROR' },
+            origin
+          );
+        }
+      }
       ctx.phase = 'rate_limit_reset';
       await resetAttempts(supabaseAdmin, verifiedUser.uid, activityId, ctx);
       ctx.phase = 'done';
       return jsonResponse(
         200,
-        { ok: true, activityId, verifiedBy: currentVerifiedBy, alreadyVerified: true },
+        { ok: true, activityId, verifiedBy: nextVerifiedBy, status: nextStatus, alreadyVerified: true },
         origin
       );
     }
@@ -674,13 +720,13 @@ async function handleRequest(
     }
 
     ctx.phase = 'firestore_patch';
-    const nextVerifiedBy = [...currentVerifiedBy, verifiedUser.uid];
     const patchResult = await patchActivityVerifiedBy(
       firebaseProjectId,
       activityId,
       accessToken,
       nextVerifiedBy,
-      updateTime
+      updateTime,
+      shouldPromoteCompleted ? 'completed' : undefined
     );
 
     if (patchResult === 'ok') {
@@ -689,7 +735,7 @@ async function handleRequest(
       ctx.phase = 'done';
       return jsonResponse(
         200,
-        { ok: true, activityId, verifiedBy: nextVerifiedBy, alreadyVerified: false },
+        { ok: true, activityId, verifiedBy: nextVerifiedBy, status: nextStatus, alreadyVerified: false },
         origin
       );
     }

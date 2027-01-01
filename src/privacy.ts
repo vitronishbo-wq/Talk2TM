@@ -17,8 +17,10 @@ import { getCurrentAuthUser, getFirebaseDB, initFirebase, isAuthValidAndNonAnony
 import {
   AccountVisibilityLevel,
   DatingIntent,
+  DatingInterestTag,
   DatingPhotoStatus,
   DatingProfile,
+  DatingPromptQuestionId,
   ExplorableProfileTarget,
   PublicDirectoryEntry,
   UsernameDirectoryEntry,
@@ -27,6 +29,8 @@ import {
 import {
   isConfirmedNonHumanAccount,
   normalizeCandidatePhotoUrl,
+  normalizeDatingInterests,
+  normalizeDatingPrompts,
   sanitizeVisibleDatingBio,
 } from './dating';
 
@@ -557,6 +561,18 @@ export function mergeExplorableProfileTarget(
     city: base.city || enriched.city,
     intent: base.intent ?? enriched.intent,
     bio: base.bio || enriched.bio,
+    interests:
+      base.interests && base.interests.length > 0
+        ? base.interests
+        : enriched.interests && enriched.interests.length > 0
+          ? enriched.interests
+          : undefined,
+    prompts:
+      base.prompts && base.prompts.length > 0
+        ? base.prompts
+        : enriched.prompts && enriched.prompts.length > 0
+          ? enriched.prompts
+          : undefined,
     publicNote: base.publicNote || enriched.publicNote,
     matchId: base.matchId || enriched.matchId,
     conversationId: base.conversationId || enriched.conversationId,
@@ -567,12 +583,16 @@ export function mergeExplorableProfileTarget(
 }
 
 export function buildProfileIcebreakerSuggestions(
-  target: Pick<ExplorableProfileTarget, 'displayName' | 'city' | 'intent'>,
+  target: Pick<ExplorableProfileTarget, 'displayName' | 'city' | 'intent' | 'interests' | 'prompts'>,
   strings: {
+    byPrompt?: (questionLabel: string, answer: string, firstName: string) => string;
+    byInterest?: (interestLabel: string, firstName: string) => string;
     byCity: (city: string, firstName: string) => string;
     byIntent: (intentLabel: string, firstName: string) => string;
     generic: (firstName: string) => string;
     intentLabels: Record<DatingIntent, string>;
+    resolvePromptLabel?: (questionId: DatingPromptQuestionId) => string;
+    resolveInterestLabel?: (tag: DatingInterestTag) => string;
   }
 ): string[] {
   const cleanName = (target.displayName || '').trim();
@@ -584,6 +604,23 @@ export function buildProfileIcebreakerSuggestions(
       out.push(trimmed);
     }
   };
+
+  const prompts = normalizeDatingPrompts(target.prompts);
+  if (prompts.length > 0 && strings.byPrompt && strings.resolvePromptLabel) {
+    const firstPrompt = prompts[0];
+    const qLabel = strings.resolvePromptLabel(firstPrompt.questionId);
+    if (qLabel) {
+      pushUnique(strings.byPrompt(qLabel, firstPrompt.answer, firstName));
+    }
+  }
+
+  const interests = normalizeDatingInterests(target.interests);
+  if (interests.length > 0 && strings.byInterest && strings.resolveInterestLabel) {
+    const iLabel = strings.resolveInterestLabel(interests[0]);
+    if (iLabel) {
+      pushUnique(strings.byInterest(iLabel, firstName));
+    }
+  }
 
   const city = (target.city || '').trim();
   if (city) {
@@ -675,6 +712,10 @@ export async function fetchExplorableProfileDetails(
       result.intent = dp.intent;
       const cleanBio = sanitizeVisibleDatingBio(dp.bio);
       if (cleanBio) result.bio = cleanBio;
+      const cleanInterests = normalizeDatingInterests(dp.interests);
+      if (cleanInterests.length > 0) result.interests = cleanInterests;
+      const cleanPrompts = normalizeDatingPrompts(dp.prompts);
+      if (cleanPrompts.length > 0) result.prompts = cleanPrompts;
       if (dp.photoStatus === 'approved' && normalizeCandidatePhotoUrl(dp.photoUrl)) {
         result.photoUrl = dp.photoUrl;
       } else {

@@ -5,10 +5,12 @@ import type {
   DatingEvaluationDecision,
   DatingGender,
   DatingIntent,
+  DatingInterestTag,
   DatingLikeResult,
   DatingMatch,
   DatingProfile,
   DatingProfileInput,
+  DatingProfilePrompt,
   PendingPhotoUploadRecord,
   PublicDirectoryEntry,
 } from '../../types';
@@ -26,6 +28,8 @@ export interface UnifiedDiscoveryItem {
   city?: string;
   intent?: DatingIntent;
   bio?: string;
+  interests?: DatingInterestTag[];
+  prompts?: DatingProfilePrompt[];
   publicNote?: string;
   photoUrl?: string | null;
   updatedAt?: string;
@@ -183,6 +187,15 @@ export interface DatingPanelDomRefs {
   bioLabelEl: HTMLElement;
   bioCounterEl: HTMLElement;
   bioTextarea: HTMLTextAreaElement;
+  interestsLabelEl: HTMLElement;
+  interestsCounterEl: HTMLElement;
+  interestsHintEl: HTMLElement;
+  interestsGridEl: HTMLElement;
+  promptsLabelEl: HTMLElement;
+  promptsCounterEl: HTMLElement;
+  promptsHintEl: HTMLElement;
+  promptsListEl: HTMLElement;
+  promptAddBtn: HTMLButtonElement;
   photoLabelEl: HTMLElement;
   photoPreviewImgEl: HTMLImageElement;
   photoPlaceholderEl: HTMLElement;

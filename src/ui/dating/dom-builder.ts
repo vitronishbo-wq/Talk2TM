@@ -551,6 +551,46 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
   bioCol.appendChild(bioHead);
   bioCol.appendChild(bioTextarea);
 
+  const interestsCol = document.createElement('div');
+  interestsCol.className = 'ttm-dating-field';
+  const interestsHead = document.createElement('div');
+  interestsHead.className = 'ttm-dating-bio-head';
+  const interestsLabelEl = document.createElement('label');
+  interestsLabelEl.className = 'ttm-setting-label';
+  const interestsCounterEl = document.createElement('span');
+  interestsCounterEl.className = 'ttm-setting-label';
+  interestsHead.appendChild(interestsLabelEl);
+  interestsHead.appendChild(interestsCounterEl);
+  const interestsHintEl = document.createElement('div');
+  interestsHintEl.className = 'ttm-field-hint';
+  const interestsGridEl = document.createElement('div');
+  interestsGridEl.className = 'ttm-dating-interests-grid';
+  interestsCol.appendChild(interestsHead);
+  interestsCol.appendChild(interestsHintEl);
+  interestsCol.appendChild(interestsGridEl);
+
+  const promptsCol = document.createElement('div');
+  promptsCol.className = 'ttm-dating-field';
+  const promptsHead = document.createElement('div');
+  promptsHead.className = 'ttm-dating-bio-head';
+  const promptsLabelEl = document.createElement('label');
+  promptsLabelEl.className = 'ttm-setting-label';
+  const promptsCounterEl = document.createElement('span');
+  promptsCounterEl.className = 'ttm-setting-label';
+  promptsHead.appendChild(promptsLabelEl);
+  promptsHead.appendChild(promptsCounterEl);
+  const promptsHintEl = document.createElement('div');
+  promptsHintEl.className = 'ttm-field-hint';
+  const promptsListEl = document.createElement('div');
+  promptsListEl.className = 'ttm-dating-prompts-editor';
+  const promptAddBtn = document.createElement('button');
+  promptAddBtn.type = 'button';
+  promptAddBtn.className = 'ttm-btn-mini ttm-dating-prompt-add-btn';
+  promptsCol.appendChild(promptsHead);
+  promptsCol.appendChild(promptsHintEl);
+  promptsCol.appendChild(promptsListEl);
+  promptsCol.appendChild(promptAddBtn);
+
   const photoCol = document.createElement('div');
   photoCol.className = 'ttm-dating-field ttm-dating-photo-box';
   const photoLabelEl = document.createElement('label');
@@ -767,6 +807,8 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
   profileFormEl.appendChild(locRow);
   profileFormEl.appendChild(intentCol);
   profileFormEl.appendChild(bioCol);
+  profileFormEl.appendChild(interestsCol);
+  profileFormEl.appendChild(promptsCol);
   profileFormEl.appendChild(photoCol);
   profileFormEl.appendChild(microIntroColEl);
   profileFormEl.appendChild(visibilityGroupEl);
@@ -872,6 +914,15 @@ export function buildDatingPanelDom(actions: DatingDomBuilderActions): DatingPan
     bioLabelEl,
     bioCounterEl,
     bioTextarea,
+    interestsLabelEl,
+    interestsCounterEl,
+    interestsHintEl,
+    interestsGridEl,
+    promptsLabelEl,
+    promptsCounterEl,
+    promptsHintEl,
+    promptsListEl,
+    promptAddBtn,
     photoLabelEl,
     photoPreviewImgEl,
     photoPlaceholderEl,

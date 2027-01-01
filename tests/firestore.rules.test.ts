@@ -1405,6 +1405,94 @@ async function runEmulatorRulesTests(): Promise<void> {
       await assertFails(getDoc(doc(dbB, 'datingProfiles', uidA, 'evaluations', uidB)));
       await assertFails(getDocs(collection(dbB, 'datingProfiles', uidA, 'evaluations')));
       await assertFails(deleteDoc(doc(dbA, 'datingProfiles', uidA, 'evaluations', uidB)));
+
+      // FEAT-DAT-PROMPTS-01: interests (<= 5 únicos da lista) e prompts (<= 3 questionIds únicos, answer 1..120)
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          interests: ['coffee', 'music', 'books', 'travel', 'art'],
+          prompts: [
+            { questionId: 'perfect_weekend', answer: 'Café e livros junto ao mar.' },
+            { questionId: 'talk_about', answer: 'Música independente e viagens.' },
+            { questionId: 'green_flag', answer: 'Pontualidade e bom humor.' },
+          ],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          interests: ['coffee', 'music', 'books', 'travel', 'art', 'tech'],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          interests: ['coffee', 'coffee'],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          interests: ['unknown_tag'],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [
+            { questionId: 'perfect_weekend', answer: 'A' },
+            { questionId: 'perfect_weekend', answer: 'B' },
+          ],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [
+            { questionId: 'perfect_weekend', answer: 'A' },
+            { questionId: 'talk_about', answer: 'B' },
+            { questionId: 'simple_joy', answer: 'C' },
+            { questionId: 'first_date', answer: 'D' },
+          ],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [{ questionId: 'invalid_prompt', answer: 'Texto' }],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [{ questionId: 'perfect_weekend', answer: 'x'.repeat(121) }],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [{ questionId: 'perfect_weekend', answer: '' }],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          prompts: [{ questionId: 'perfect_weekend', answer: 'Ok', extra: true }],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbAdmin, 'datingProfiles', uidA), {
+          interests: ['coffee'],
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'datingProfiles', uidA), {
+          interests: [],
+          prompts: [],
+          updatedAt: new Date().toISOString(),
+        })
+      );
     });
 
     // -----------------------------------------------------------------------

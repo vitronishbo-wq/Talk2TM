@@ -8783,6 +8783,134 @@ html, body {
   color: #047857;
 }
 
+/* FEAT-DAT-PROMPTS-01: Interesses estruturados e Prompts interativos */
+.ttm-dating-interests-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ttm-dating-interest-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-input);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.ttm-dating-interest-chip:hover:not(:disabled) {
+  border-color: var(--accent-blue);
+}
+
+.ttm-dating-interest-chip.is-selected {
+  border-color: var(--accent-blue);
+  background-color: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.ttm-dating-interest-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ttm-dating-prompts-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ttm-dating-prompt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+.ttm-dating-prompt-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ttm-dating-prompt-row-head .ttm-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.ttm-dating-prompt-add-btn {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.ttm-profile-interests-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttm-profile-interest-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  background-color: rgba(59, 130, 246, 0.12);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.ttm-profile-prompts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ttm-profile-prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.ttm-profile-prompt-question {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ttm-profile-prompt-answer {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+:root[data-theme='alabaster'] .ttm-dating-interest-chip.is-selected {
+  color: #1d4ed8;
+  background-color: rgba(37, 99, 235, 0.12);
+}
+
+:root[data-theme='alabaster'] .ttm-dating-prompt-row,
+:root[data-theme='alabaster'] .ttm-profile-prompt-card {
+  background-color: rgba(15, 23, 42, 0.03);
+}
+
 
 
 

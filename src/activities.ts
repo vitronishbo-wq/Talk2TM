@@ -1285,6 +1285,8 @@ export async function verifyActivityCheckIn(
   const serverVerifiedBy = Array.isArray(payload.verifiedBy)
     ? payload.verifiedBy.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     : [myUid];
+  const serverStatus: Activity['status'] | null =
+    payload.status === 'completed' || payload.status === 'confirmed' ? payload.status : null;
 
   const db = await requireReadyFirestore();
   const docRef = doc(db, 'activities', activityId);
@@ -1301,6 +1303,7 @@ export async function verifyActivityCheckIn(
         const mergedVerifiedBy = Array.from(new Set([...normalizedDoc.checkIn.verifiedBy, ...serverVerifiedBy]));
         return {
           ...normalizedDoc,
+          status: serverStatus || normalizedDoc.status,
           checkIn: {
             codeHash: normalizedDoc.checkIn.codeHash,
             verifiedBy: mergedVerifiedBy,
@@ -1318,6 +1321,7 @@ export async function verifyActivityCheckIn(
   if (existing) {
     return {
       ...existing,
+      status: serverStatus || existing.status,
       checkIn: {
         codeHash: existing.checkIn.codeHash,
         verifiedBy: Array.from(new Set([...existing.checkIn.verifiedBy, ...serverVerifiedBy])),

@@ -1,5 +1,9 @@
 import { countMutualCheckInsForPeer, countOwnMutualCheckIns, hasVerifiedPresenceBadge } from '../../activities';
-import { sanitizeVisibleDatingBio } from '../../dating';
+import {
+  normalizeDatingInterests,
+  normalizeDatingPrompts,
+  sanitizeVisibleDatingBio,
+} from '../../dating';
 import { t } from '../../i18n';
 import { Activity, ExplorableProfileTarget } from '../../types';
 import { getCountryByIso, getCountryDisplayName } from '../../utils/phone';
@@ -23,6 +27,12 @@ export interface PublicProfileModalDomRefs {
   bioWrapEl: HTMLElement;
   bioLabelEl: HTMLElement;
   bioEl: HTMLElement;
+  interestsWrapEl: HTMLElement;
+  interestsLabelEl: HTMLElement;
+  interestsListEl: HTMLElement;
+  promptsWrapEl: HTMLElement;
+  promptsLabelEl: HTMLElement;
+  promptsListEl: HTMLElement;
   noteWrapEl: HTMLElement;
   noteLabelEl: HTMLElement;
   noteEl: HTMLElement;
@@ -188,6 +198,26 @@ export function buildPublicProfileModalDom(opts: {
   bioWrapEl.appendChild(bioEl);
   bioWrapEl.style.display = 'none';
 
+  const interestsWrapEl = document.createElement('div');
+  interestsWrapEl.className = 'ttm-public-profile-note-wrap';
+  const interestsLabelEl = document.createElement('div');
+  interestsLabelEl.className = 'ttm-public-profile-note-label';
+  const interestsListEl = document.createElement('div');
+  interestsListEl.className = 'ttm-profile-interests-list';
+  interestsWrapEl.appendChild(interestsLabelEl);
+  interestsWrapEl.appendChild(interestsListEl);
+  interestsWrapEl.style.display = 'none';
+
+  const promptsWrapEl = document.createElement('div');
+  promptsWrapEl.className = 'ttm-public-profile-note-wrap';
+  const promptsLabelEl = document.createElement('div');
+  promptsLabelEl.className = 'ttm-public-profile-note-label';
+  const promptsListEl = document.createElement('div');
+  promptsListEl.className = 'ttm-profile-prompts-list';
+  promptsWrapEl.appendChild(promptsLabelEl);
+  promptsWrapEl.appendChild(promptsListEl);
+  promptsWrapEl.style.display = 'none';
+
   const noteWrapEl = document.createElement('div');
   noteWrapEl.className = 'ttm-public-profile-note-wrap';
   const noteLabelEl = document.createElement('div');
@@ -320,6 +350,8 @@ export function buildPublicProfileModalDom(opts: {
   drawerBody.className = 'ttm-profile-drawer-body';
   drawerBody.appendChild(loadingEl);
   drawerBody.appendChild(bioWrapEl);
+  drawerBody.appendChild(interestsWrapEl);
+  drawerBody.appendChild(promptsWrapEl);
   drawerBody.appendChild(noteWrapEl);
   drawerBody.appendChild(icebreakersWrapEl);
   drawerBody.appendChild(activityBoxEl);
@@ -353,6 +385,12 @@ export function buildPublicProfileModalDom(opts: {
     bioWrapEl,
     bioLabelEl,
     bioEl,
+    interestsWrapEl,
+    interestsLabelEl,
+    interestsListEl,
+    promptsWrapEl,
+    promptsLabelEl,
+    promptsListEl,
     noteWrapEl,
     noteLabelEl,
     noteEl,
@@ -506,6 +544,43 @@ export function renderPublicProfileDrawerHeaderAndBio(opts: {
   } else {
     refs.bioEl.textContent = '';
     refs.bioWrapEl.style.display = 'none';
+  }
+
+  const interests = normalizeDatingInterests(target.interests);
+  refs.interestsListEl.innerHTML = '';
+  if (interests.length > 0) {
+    refs.interestsLabelEl.textContent = t('explore.interestsLabel');
+    for (const tag of interests) {
+      const chip = document.createElement('span');
+      chip.className = 'ttm-profile-interest-chip';
+      chip.textContent = t(`dating.interestTag.${tag}`);
+      refs.interestsListEl.appendChild(chip);
+    }
+    refs.interestsWrapEl.style.display = 'flex';
+  } else {
+    refs.interestsWrapEl.style.display = 'none';
+  }
+
+  const prompts = normalizeDatingPrompts(target.prompts);
+  refs.promptsListEl.innerHTML = '';
+  if (prompts.length > 0) {
+    refs.promptsLabelEl.textContent = t('explore.promptsLabel');
+    for (const entry of prompts) {
+      const card = document.createElement('div');
+      card.className = 'ttm-profile-prompt-card';
+      const qEl = document.createElement('div');
+      qEl.className = 'ttm-profile-prompt-question';
+      qEl.textContent = t(`dating.promptQuestion.${entry.questionId}`);
+      const aEl = document.createElement('div');
+      aEl.className = 'ttm-profile-prompt-answer';
+      aEl.textContent = entry.answer;
+      card.appendChild(qEl);
+      card.appendChild(aEl);
+      refs.promptsListEl.appendChild(card);
+    }
+    refs.promptsWrapEl.style.display = 'flex';
+  } else {
+    refs.promptsWrapEl.style.display = 'none';
   }
 
   if (target.publicNote && target.publicNote !== cleanBio) {
