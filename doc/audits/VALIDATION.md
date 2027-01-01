@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T18:39:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T18:45:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · `GOVERNANCE-L4: PASS` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: UNLOCKED`** · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -661,6 +661,28 @@
 - **Efeito:** **`ARQ-002-F10` → `DONE`**.
 - **Limite local mantido:** `.git` permanece `AUSENTE` neste contentor; `--strict-git` não é executado localmente e será validado no CI após `git push`.
 - **Gates após `§25`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
+## 26. Encerramento `GOVERNANCE-L4: PASS` & Desbloqueio (`PROMOVER-GOV-L4-PASS` — `a7d3cb4`)
+
+> **Estado:** **`GOVERNANCE-L4: PASS`** · **`Implementação funcional: UNLOCKED`** *(evidências remotas reportadas pelo operador humano — registo puramente documental; zero alteração em código, regras, scripts ou testes; `L5: BLOQUEADO` preservado)*.
+> **Nota de escopo:** `§1–§25` preservadas integralmente como histórico normativo e de auditoria; documentos permanentes `AEG-CONSTITUTION.md`, `OPERATING-PROTOCOL.md` e `CONTROL-TRACEABILITY.md` mantidos inalterados.
+
+### 26.1 Evidências Remotas Confirmadas (`main`, commit `a7d3cb4`)
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #141` | `a7d3cb4` | `1m 55s` | **`PASS`** | Exit `0` em runner remoto com **`.git` ativo** (`feat(governance): add SHA-256 pre/post advisory manifest support`) |
+| `Deploy to Firebase #145` | `a7d3cb4` | `1m 33s` | **`PASS`** | Exit `0` — publicação em produção concluída |
+
+### 26.2 Promoção Aplicada
+
+- **Critérios de fecho cumpridos integralmente:**
+  1. Ledger/manifesto SHA-256 pré/pós consultivo implementado em `scripts/check-governance.mjs` (`--write-manifest`/`--compare-manifest`, `advisoryOnly: true`, `replacesGit: false`, `grantsAuthority: false`) com `21/21 PASS` em `scripts/check-governance.test.mjs`.
+  2. Decisão humana formal de `ARQ-002-F10` registada (`DONE` — convivência dual `bun.lock` dev/Render + `package-lock.json` via `Sync package-lock.json` para `npm ci`).
+  3. Validação remota em runner com `.git` ativo aprovada em `CI #141` (`a7d3cb4`, `1m 55s`, `PASS`) e `Deploy #145` (`a7d3cb4`, `1m 33s`, `PASS`).
+- **Decisão de Gate:** **`GOVERNANCE-L4` → `PASS`** · **`Implementação funcional` → `UNLOCKED`**.
+- **Gates finais após `§26`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F10: DONE` · **`GOVERNANCE-L4: PASS`** · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: UNLOCKED`** · `L5: BLOQUEADO`.
+
 
 
 
