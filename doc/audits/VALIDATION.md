@@ -1,7 +1,7 @@
 # VALIDATION — Relatório de Evidências & Integridade (L4)
 
-> **Data/Hora UTC (validação atual):** `2026-12-31T18:06:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
-> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
+> **Data/Hora UTC (validação atual):** `2026-12-31T18:30:00Z` | **Ambiente:** `Linux 4.19.0-gvisor x86_64`, `Node v22.24.0`, `npm 10.9.9` | **`.git`:** `AUSENTE` | **Localização:** `doc/audits/VALIDATION.md`
+> **Gates Atuais:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · `Implementação funcional: LOCKED` · `L5: BLOQUEADO`.
 
 ## 1. Evidências Atuais (Execução Directa — `GOV-L4-EXERCISE`, `GOV-L3-EXERCISE` & `GOV-L2-AUTO`)
 
@@ -610,4 +610,29 @@
 - **Causa raiz corrigida:** `renderDeviceAccountsCardDom` (`src/ui/dom/chat-renderer.ts`) lia um snapshot `opts.removeConfirmUid` capturado no render (`null`), fazendo o 2.º clique em `removeBtn` reentrar em confirmação em vez de disparar `onConfirmForgetAccount` e exibir `#ttm-lock-screen`.
 - **Correção aplicada em produção:** leitura dinâmica via `getRemoveConfirmUid()` em `src/ui/dom/chat-renderer.ts` e passagem de `() => this.removeConfirmUid` + reset visual de outros botões `.ttm-device-remove-btn.is-confirming` em `src/ui/dom.ts`.
 - **Gates após `§23`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE (LOCAL)` · `ARQ-002-F11: DONE (LOCAL)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
+## 24. Promoção Pós-CI — `PERF-001-F06`, `PERF-001-F07` & `ARQ-002-F11` (`FECHO-DOC-PERF-ARQ`)
+
+> **Estado:** **`PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)`** · **`ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)`** *(evidências remotas reportadas pelo operador humano — registo puramente documental; zero alteração em código, regras, scripts ou testes)*.
+> **Nota de escopo:** `§1–§23` preservadas integralmente; `GOVERNANCE-L4: PARTIAL`, `L5: BLOQUEADO` e `Implementação funcional: LOCKED` mantidos sem promoção indevida.
+> **Limite local (`.git AUSENTE`):** neste contentor, `.git` está ausente, pelo que `ENV-GIT-CHECK` / whitelist Git não são executados localmente; `npm run check:governance` valida os invariantes estruturais de `doc/`, `TREE.md` e `.gitignore`.
+
+### 24.1 Execuções Verdes Consolidadas em `main`
+
+| Workflow / Execução | Commit | Duração | Resultado | Escopo Validado |
+| :--- | :--- | :--- | :--- | :--- |
+| `CI — Lint, Test, Rules & Build #138` | `9e71407` | `1m 55s` | **`PASS`** | Lint, testes unitários, Firestore Emulator, Playwright E2E multi-conta e build em exit `0` |
+| `Deploy to Firebase #142` | `9e71407` | `1m 19s` | **`PASS`** | Hosting, regras e índices publicados em produção |
+| `CI — Lint, Test, Rules & Build #139` | `30e523a` | `2m 29s` | **`PASS`** | Revalidação completa pós-`docs: update validation report and task planning records` em exit `0` |
+| `Deploy to Firebase #143` | `30e523a` | `1m 0s` | **`PASS`** | Publicação de produção concluída em exit `0` |
+
+### 24.2 Promoções Aplicadas & Requisitos Restantes de `GOVERNANCE-L4`
+
+- **Itens promovidos de `DONE (LOCAL)` → `DONE / PASS (CI & PRODUÇÃO)`:** `PERF-001-F06` (warmups pós-unlock + `import()` dinâmico de admin), `PERF-001-F07` (9 modais lazy `ensure*Modal()`) e `ARQ-002-F11` (decomposição em 16 submódulos sob `src/ui/dating/`, `src/ui/dom/` e `src/app/`).
+- **Requisitos pendentes para fechar `GOVERNANCE-L4` (`PARTIAL → PASS`):**
+  1. Implementar ledger/manifesto SHA-256 pré/pós consultivo em `scripts/check-governance.mjs` (com testes em `scripts/check-governance.test.mjs`) para cenários sem `.git`, sem substituir `.git` nem conceder autoridade.
+  2. Registar decisão humana formal sobre `ARQ-002-F10` (política de convivência `package-lock.json` remoto para `npm ci` vs `bun.lock` do contentor).
+  3. Validar `check-governance.mjs --strict-git` em ambiente com `.git` ativo (CI ou clone local), já que no contentor atual `.git` está ausente (`ENV-GIT-CHECK: NÃO EXECUTADO`).
+- **Gates finais após `§24`:** `SEC-001: DONE / PASS` · `DAT-001: DONE / PASS` · `UX-AUTH-01: DONE / PASS (CI & PRODUÇÃO)` · `INF/DOC-001: DONE / PASS` · `INF-CI-AUTO: DONE (CI & PRODUÇÃO)` · `QA-P1-ISO-03: DONE / PASS (CI & PRODUÇÃO)` · `PERF-001-F06/F07: DONE / PASS (CI & PRODUÇÃO)` · `ARQ-002-F11: DONE / PASS (CI & PRODUÇÃO)` · `GOVERNANCE-L4: PARTIAL` · `GOVERNANCE-L4-R: PASS` · `GOV-L4-R-FIX: PASS` · **`Implementação funcional: LOCKED`** · `L5: BLOQUEADO`.
+
 
