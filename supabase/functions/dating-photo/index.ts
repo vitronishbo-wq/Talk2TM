@@ -101,6 +101,43 @@ function isWebPMagicBytes(bytes: Uint8Array): boolean {
   );
 }
 
+function hasDisallowedWebPMetadata(bytes: Uint8Array): boolean {
+  if (!isWebPMagicBytes(bytes)) return false;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const c0 = bytes[offset];
+    const c1 = bytes[offset + 1];
+    const c2 = bytes[offset + 2];
+    const c3 = bytes[offset + 3];
+    const chunkId = String.fromCharCode(c0, c1, c2, c3);
+    const chunkSize =
+      (bytes[offset + 4] |
+        (bytes[offset + 5] << 8) |
+        (bytes[offset + 6] << 16) |
+        (bytes[offset + 7] << 24)) >>>
+      0;
+
+    if (chunkId === 'EXIF' || chunkId === 'XMP ') {
+      return true;
+    }
+    if (chunkId === 'VP8X' && chunkSize >= 1 && offset + 9 <= bytes.byteLength) {
+      const vp8xFlags = bytes[offset + 8];
+      // RFC 9649 VP8X flags: bit 3 (0x08) = EXIF metadata, bit 2 (0x04) = XMP metadata
+      if ((vp8xFlags & 0x0c) !== 0) {
+        return true;
+      }
+    }
+
+    const paddedSize = chunkSize + (chunkSize & 1);
+    const nextOffset = offset + 8 + paddedSize;
+    if (nextOffset <= offset || nextOffset > bytes.byteLength) {
+      break;
+    }
+    offset = nextOffset;
+  }
+  return false;
+}
+
 function constantTimeEquals(a: string, b: string): boolean {
   if (a.length !== b.length || a.length === 0) return false;
   let diff = 0;
@@ -111,13 +148,14 @@ function constantTimeEquals(a: string, b: string): boolean {
 }
 
 function generateCapabilityVersionId(): string {
-  const randomBytes = new Uint8Array(10);
+  // 128 bits aleatórios opacos (sem timestamp para evitar fuga de instante de upload)
+  const randomBytes = new Uint8Array(16);
   crypto.getRandomValues(randomBytes);
   let hex = '';
   for (const b of randomBytes) {
     hex += b.toString(16).padStart(2, '0');
   }
-  return `v_${Date.now().toString(36)}_${hex}`;
+  return `v_${hex}`;
 }
 
 function currentMonthKey(): string {
@@ -125,6 +163,99 @@ function currentMonthKey(): string {
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
   return `${y}-${m}`;
+}
+
+type StorageCleanupReason = 'replaced' | 'deleted' | 'rollback' | 'account_deleted' | 'moderation';
+
+async function enqueueStorageCleanup(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  bucketId: string,
+  paths: string[],
+  ownerUid: string,
+  reason: StorageCleanupReason
+): Promise<void> {
+  if (!paths.length || !VALID_UID_REGEX.test(ownerUid)) return;
+  if (bucketId !== 'talk2tm-media' && bucketId !== 'talk2tm-relay') return;
+  const nowIso = new Date().toISOString();
+  const rows = Array.from(new Set(paths.filter(Boolean))).map((objectPath) => ({
+    object_path: objectPath,
+    bucket_id: bucketId,
+    owner_uid: ownerUid,
+    reason,
+    attempts: 0,
+    next_retry_at: nowIso,
+  }));
+  if (!rows.length) return;
+  try {
+    await supabaseAdmin
+      .from('storage_cleanup_queue')
+      .upsert(rows, { onConflict: 'object_path' });
+  } catch {
+    // Tabela aditiva pode ainda não ter sido aplicada no ambiente remoto
+  }
+}
+
+async function removeStoragePathsWithRetryQueue(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  bucketId: string,
+  paths: string[],
+  ownerUid: string,
+  reason: StorageCleanupReason
+): Promise<{ ok: boolean; queued: number }> {
+  const cleanPaths = Array.from(new Set(paths.filter(Boolean)));
+  if (cleanPaths.length === 0) return { ok: true, queued: 0 };
+  try {
+    const { error } = await supabaseAdmin.storage.from(bucketId).remove(cleanPaths);
+    if (!error) return { ok: true, queued: 0 };
+  } catch {
+    // Segue para fila durável abaixo
+  }
+  await enqueueStorageCleanup(supabaseAdmin, bucketId, cleanPaths, ownerUid, reason);
+  return { ok: false, queued: cleanPaths.length };
+}
+
+async function processStorageCleanupQueue(
+  supabaseAdmin: ReturnType<typeof createClient>
+): Promise<void> {
+  try {
+    const nowIso = new Date().toISOString();
+    const { data: pending } = await supabaseAdmin
+      .from('storage_cleanup_queue')
+      .select('object_path, bucket_id, attempts')
+      .lte('next_retry_at', nowIso)
+      .order('next_retry_at', { ascending: true })
+      .limit(25);
+
+    if (!pending || pending.length === 0) return;
+
+    for (const row of pending as Array<{ object_path: string; bucket_id: string; attempts: number }>) {
+      let removed = false;
+      try {
+        const { error } = await supabaseAdmin.storage.from(row.bucket_id).remove([row.object_path]);
+        removed = !error;
+      } catch {
+        removed = false;
+      }
+      if (removed) {
+        await supabaseAdmin
+          .from('storage_cleanup_queue')
+          .delete()
+          .eq('object_path', row.object_path);
+      } else {
+        const nextAttempts = Math.min(20, Number(row.attempts || 0) + 1);
+        const backoffMs = Math.min(24 * 60 * 60 * 1000, 60_000 * Math.pow(2, Math.min(10, nextAttempts)));
+        await supabaseAdmin
+          .from('storage_cleanup_queue')
+          .update({
+            attempts: nextAttempts,
+            next_retry_at: new Date(Date.now() + backoffMs).toISOString(),
+          })
+          .eq('object_path', row.object_path);
+      }
+    }
+  } catch {
+    // Limpeza oportunista best-effort nunca deve quebrar o pedido principal
+  }
 }
 
 async function cleanupExpiredRelayObjects(
@@ -135,27 +266,51 @@ async function cleanupExpiredRelayObjects(
     const nowIso = new Date().toISOString();
     const { data: expiredRows } = await supabaseAdmin
       .from('relay_objects')
-      .select('transfer_id, chunk_index, object_path')
+      .select('transfer_id, chunk_index, sender_uid, object_path')
       .lt('expires_at', nowIso)
       .limit(40);
 
-    if (!expiredRows || expiredRows.length === 0) return;
-
-    const paths = expiredRows.map((r: any) => r.object_path).filter(Boolean);
-    if (paths.length > 0) {
-      await supabaseAdmin.storage.from(relayBucket).remove(paths).catch(() => {});
-    }
-    const transferIds = Array.from(new Set(expiredRows.map((r: any) => r.transfer_id)));
-    if (transferIds.length > 0) {
-      await supabaseAdmin
-        .from('relay_objects')
-        .delete()
-        .in('transfer_id', transferIds)
-        .lt('expires_at', nowIso);
+    if (expiredRows && expiredRows.length > 0) {
+      const paths = expiredRows.map((r: any) => r.object_path).filter(Boolean);
+      if (paths.length > 0) {
+        const byOwner = new Map<string, string[]>();
+        for (const r of expiredRows as any[]) {
+          if (!r?.object_path) continue;
+          const uid = VALID_UID_REGEX.test(String(r.sender_uid || '')) ? String(r.sender_uid) : 'unknown';
+          const list = byOwner.get(uid) || [];
+          list.push(String(r.object_path));
+          byOwner.set(uid, list);
+        }
+        try {
+          const { error } = await supabaseAdmin.storage.from(relayBucket).remove(paths);
+          if (error) {
+            for (const [ownerUid, ownerPaths] of byOwner.entries()) {
+              if (ownerUid !== 'unknown') {
+                await enqueueStorageCleanup(supabaseAdmin, relayBucket, ownerPaths, ownerUid, 'deleted');
+              }
+            }
+          }
+        } catch {
+          for (const [ownerUid, ownerPaths] of byOwner.entries()) {
+            if (ownerUid !== 'unknown') {
+              await enqueueStorageCleanup(supabaseAdmin, relayBucket, ownerPaths, ownerUid, 'deleted');
+            }
+          }
+        }
+      }
+      const transferIds = Array.from(new Set(expiredRows.map((r: any) => r.transfer_id)));
+      if (transferIds.length > 0) {
+        await supabaseAdmin
+          .from('relay_objects')
+          .delete()
+          .in('transfer_id', transferIds)
+          .lt('expires_at', nowIso);
+      }
     }
   } catch {
     // Limpeza oportunista best-effort nunca deve quebrar o pedido principal
   }
+  await processStorageCleanupQueue(supabaseAdmin);
 }
 
 interface VerifiedFirebaseUser {
@@ -508,9 +663,6 @@ Deno.serve(async (req: Request) => {
         available: !quotaFull,
         state: quotaFull ? 'quota_exceeded' : 'available',
         errorCode: quotaFull ? 'STORAGE_QUOTA_EXCEEDED' : undefined,
-        usedBytes,
-        maxBytes,
-        assetCount: Number(stateRow?.asset_count ?? 0),
         region,
         checkedAt,
       },
@@ -721,6 +873,9 @@ Deno.serve(async (req: Request) => {
     if (!isWebPMagicBytes(bytes)) {
       return jsonResponse(415, { ok: false, errorCode: 'PHOTO_WEBP_REQUIRED' }, origin);
     }
+    if (hasDisallowedWebPMetadata(bytes)) {
+      return jsonResponse(415, { ok: false, errorCode: 'PHOTO_METADATA_NOT_ALLOWED' }, origin);
+    }
 
     // Consulta estado de quota + registo anterior do utilizador
     const [{ data: stateRow, error: stateErr }, { data: prevAsset }] = await Promise.all([
@@ -794,8 +949,8 @@ Deno.serve(async (req: Request) => {
     );
 
     if (ledgerErr) {
-      // Rollback do novo objecto se não foi possível contabilizar no ledger Postgres
-      await supabaseAdmin.storage.from(bucket).remove([newObjectPath]).catch(() => {});
+      // Rollback do novo objecto com fila durável caso a remoção imediata falhe
+      await removeStoragePathsWithRetryQueue(supabaseAdmin, bucket, [newObjectPath], caller.uid, 'rollback');
       return jsonResponse(
         503,
         { ok: false, errorCode: 'STORAGE_TEMPORARILY_UNAVAILABLE' },
@@ -803,7 +958,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // Limpeza best-effort do objecto anterior apenas APÓS o novo ficheiro estar confirmado e registado
+    // Limpeza pós-commit com fila durável para evitar órfãos permanentes
     const stalePaths: string[] = [];
     if (prevAsset?.object_path && prevAsset.object_path !== newObjectPath) {
       stalePaths.push(prevAsset.object_path);
@@ -813,7 +968,7 @@ Deno.serve(async (req: Request) => {
       stalePaths.push(legacyAvatarPath);
     }
     if (stalePaths.length > 0) {
-      await supabaseAdmin.storage.from(bucket).remove(stalePaths).catch(() => {});
+      await removeStoragePathsWithRetryQueue(supabaseAdmin, bucket, stalePaths, caller.uid, 'replaced');
     }
 
     const { data: pub } = supabaseAdmin.storage.from(bucket).getPublicUrl(newObjectPath);
@@ -854,10 +1009,83 @@ Deno.serve(async (req: Request) => {
       }
       const paths = rows.map((r: any) => r.object_path).filter(Boolean);
       if (paths.length > 0) {
-        await supabaseAdmin.storage.from(relayBucket).remove(paths).catch(() => {});
+        const ownerUid = String((rows[0] as any)?.sender_uid || caller.uid);
+        await removeStoragePathsWithRetryQueue(supabaseAdmin, relayBucket, paths, ownerUid, 'deleted');
       }
       await supabaseAdmin.from('relay_objects').delete().eq('transfer_id', transferId);
       return jsonResponse(200, { ok: true, burned: true, count: paths.length }, origin);
+    }
+
+    if (action === 'relay-purge-user') {
+      let targetUid = (reqUrl.searchParams.get('uid') || '').trim();
+      if (!targetUid) targetUid = caller.uid;
+      if (!VALID_UID_REGEX.test(targetUid)) {
+        return jsonResponse(400, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const isOwner = targetUid === caller.uid;
+      const isAdmin = Boolean(caller.email && caller.email === adminEmail && caller.emailVerified);
+      if (!isOwner && !isAdmin) {
+        return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const [{ data: sentRows }, { data: recvRows }] = await Promise.all([
+        supabaseAdmin
+          .from('relay_objects')
+          .select('transfer_id, object_path, sender_uid')
+          .eq('sender_uid', targetUid)
+          .limit(200),
+        supabaseAdmin
+          .from('relay_objects')
+          .select('transfer_id, object_path, sender_uid')
+          .eq('recipient_uid', targetUid)
+          .limit(200),
+      ]);
+      const allRows = [...(sentRows || []), ...(recvRows || [])] as Array<{
+        transfer_id: string;
+        object_path: string;
+        sender_uid?: string;
+      }>;
+      const paths = Array.from(new Set(allRows.map((r) => r.object_path).filter(Boolean)));
+      const transferIds = Array.from(new Set(allRows.map((r) => r.transfer_id).filter(Boolean)));
+      let queued = 0;
+      if (paths.length > 0) {
+        const res = await removeStoragePathsWithRetryQueue(
+          supabaseAdmin,
+          relayBucket,
+          paths,
+          targetUid,
+          'account_deleted'
+        );
+        queued = res.queued;
+      }
+      if (transferIds.length > 0) {
+        await supabaseAdmin.from('relay_objects').delete().in('transfer_id', transferIds);
+      }
+      await processStorageCleanupQueue(supabaseAdmin);
+      return jsonResponse(200, { ok: true, purged: true, count: paths.length, queued }, origin);
+    }
+
+    if (action === 'photo-stale') {
+      const requestedPath = (reqUrl.searchParams.get('photoPath') || '').trim();
+      const match = VALID_PATH_REGEX.exec(requestedPath);
+      if (!match || match[1] !== caller.uid) {
+        return jsonResponse(403, { ok: false, errorCode: 'STORAGE_PERMISSION_DENIED' }, origin);
+      }
+      const { data: activeAsset } = await supabaseAdmin
+        .from('photo_assets')
+        .select('object_path')
+        .eq('uid', caller.uid)
+        .maybeSingle();
+      if (activeAsset?.object_path === requestedPath) {
+        return jsonResponse(200, { ok: true, deleted: false, reason: 'ACTIVE_ASSET' }, origin);
+      }
+      const res = await removeStoragePathsWithRetryQueue(
+        supabaseAdmin,
+        bucket,
+        [requestedPath],
+        caller.uid,
+        'rollback'
+      );
+      return jsonResponse(200, { ok: true, deleted: res.ok, queued: res.queued }, origin);
     }
 
     let targetUid = (reqUrl.searchParams.get('uid') || '').trim();
@@ -901,10 +1129,16 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    await supabaseAdmin.storage.from(bucket).remove(Array.from(toRemove)).catch(() => {});
+    const rmRes = await removeStoragePathsWithRetryQueue(
+      supabaseAdmin,
+      bucket,
+      Array.from(toRemove),
+      targetUid,
+      isOwner ? 'deleted' : 'moderation'
+    );
     await supabaseAdmin.from('photo_assets').delete().eq('uid', targetUid);
 
-    return jsonResponse(200, { ok: true, deleted: true, uid: targetUid }, origin);
+    return jsonResponse(200, { ok: true, deleted: rmRes.ok, queued: rmRes.queued, uid: targetUid }, origin);
   }
 
   return jsonResponse(405, { ok: false, error: 'METHOD_NOT_ALLOWED' }, origin);

@@ -155,6 +155,59 @@ export function buildDatingPhotoStoragePath(uid: string, versionId?: string): st
   return `datingPhotos/${cleanUid}/${cleanVer}.webp`;
 }
 
+/**
+ * Deteta metadados EXIF ou XMP em contentores WebP (RIFF....WEBP),
+ * incluindo flags VP8X (RFC 9649: bit 3 = EXIF, bit 2 = XMP).
+ */
+export function hasDisallowedWebPMetadataChunks(bytes: Uint8Array): boolean {
+  if (
+    !bytes ||
+    bytes.byteLength < 12 ||
+    bytes[0] !== 0x52 ||
+    bytes[1] !== 0x49 ||
+    bytes[2] !== 0x46 ||
+    bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 ||
+    bytes[9] !== 0x45 ||
+    bytes[10] !== 0x42 ||
+    bytes[11] !== 0x50
+  ) {
+    return false;
+  }
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const chunkId = String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3]
+    );
+    const chunkSize =
+      (bytes[offset + 4] |
+        (bytes[offset + 5] << 8) |
+        (bytes[offset + 6] << 16) |
+        (bytes[offset + 7] << 24)) >>>
+      0;
+
+    if (chunkId === 'EXIF' || chunkId === 'XMP ') {
+      return true;
+    }
+    if (chunkId === 'VP8X' && chunkSize >= 1 && offset + 9 <= bytes.byteLength) {
+      if ((bytes[offset + 8] & 0x0c) !== 0) {
+        return true;
+      }
+    }
+
+    const paddedSize = chunkSize + (chunkSize & 1);
+    const nextOffset = offset + 8 + paddedSize;
+    if (nextOffset <= offset || nextOffset > bytes.byteLength) {
+      break;
+    }
+    offset = nextOffset;
+  }
+  return false;
+}
+
 export const DEFAULT_PHOTO_STORAGE_ENDPOINT =
   'https://ekdwlfdtddquremiuoxc.supabase.co/functions/v1/dating-photo';
 
@@ -1571,12 +1624,18 @@ export async function uploadDatingPhotoWebP(
   }
 }
 
+export interface DeleteDatingPhotoOptions {
+  photoPath?: string | null;
+  staleOnly?: boolean;
+}
+
 export async function deleteDatingPhotoFromStorage(
   uid: string,
   appOverride?: FirebaseApp | null,
   idTokenOverride?: string | null,
   endpointOverride?: string | null,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  options?: DeleteDatingPhotoOptions
 ): Promise<void> {
   if (!uid) return;
   const endpoint = getPhotoStorageEndpoint(endpointOverride);
@@ -1604,10 +1663,21 @@ export async function deleteDatingPhotoFromStorage(
     }
     if (!token) return;
 
+    const query = new URLSearchParams();
+    if (options?.staleOnly && options?.photoPath) {
+      query.set('action', 'photo-stale');
+      query.set('photoPath', options.photoPath.trim());
+    } else {
+      query.set('uid', uid);
+      if (options?.photoPath && options.photoPath.trim()) {
+        query.set('photoPath', options.photoPath.trim());
+      }
+    }
+
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 5_000) : undefined;
     try {
-      await fetchFn(`${endpoint}?uid=${encodeURIComponent(uid)}`, {
+      await fetchFn(`${endpoint}?${query.toString()}`, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -1619,5 +1689,53 @@ export async function deleteDatingPhotoFromStorage(
     }
   } catch {
     // Best-effort cleanup para que Supabase pausado/offline nunca bloqueie remoção de foto, moderação ou Hard Delete
+  }
+}
+
+/**
+ * Purga best-effort de chunks pendentes no relay efémero (`talk2tm-relay`)
+ * pertencentes ao utilizador durante Hard Delete da conta.
+ */
+export async function purgeUserRelayObjects(
+  uid: string,
+  idTokenOverride?: string | null,
+  endpointOverride?: string | null,
+  fetchImpl?: typeof fetch
+): Promise<void> {
+  if (!uid) return;
+  const endpoint = getPhotoStorageEndpoint(endpointOverride);
+  if (!endpoint) return;
+  const fetchFn = fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchFn) return;
+
+  try {
+    let token = idTokenOverride || null;
+    if (!token) {
+      if (!getFirebaseApp()) {
+        await initFirebase().catch(() => {});
+      }
+      const auth = getFirebaseAuth();
+      token = auth?.currentUser
+        ? await auth.currentUser.getIdToken().catch(() => null)
+        : null;
+    }
+    if (!token) return;
+
+    const query = new URLSearchParams({ action: 'relay-purge-user', uid });
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5_000) : undefined;
+    try {
+      await fetchFn(`${endpoint}?${query.toString()}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        signal: controller?.signal,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    // Best-effort cleanup para nunca bloquear Hard Delete se Supabase estiver offline/pausado
   }
 }

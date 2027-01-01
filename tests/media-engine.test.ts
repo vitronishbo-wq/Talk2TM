@@ -32,6 +32,11 @@ import {
   UniversalMediaRouter,
   validateProfileMicroMediaAsset,
 } from '../src/media/engine';
+import {
+  deleteDatingPhotoFromStorage,
+  hasDisallowedWebPMetadataChunks,
+  purgeUserRelayObjects,
+} from '../src/media/photo';
 
 function assert(cond: boolean, message: string): void {
   if (!cond) {
@@ -1328,6 +1333,147 @@ export async function runMediaEnginePhase1Tests(): Promise<{ passed: number; tot
 
     coord.stop();
     coordBroken.stop();
+  });
+
+  // 9. Fase M1 — Privacidade & Ciclo de Vida de Mídia (anti-EXIF server-side, versionId opaco, fila durável e purga de relay)
+  await checkEngine('9. Fase M1: anti-EXIF/XMP WebP, fila storage_cleanup_queue, versionId opaco e relay-purge-user', async () => {
+    const buildWebP = (chunks: Array<{ id: string; payload: number[] }>): Uint8Array => {
+      const totalChunkBytes = chunks.reduce((acc, c) => acc + 8 + c.payload.length + (c.payload.length & 1), 0);
+      const out = new Uint8Array(12 + totalChunkBytes);
+      out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+      const riffSize = 4 + totalChunkBytes;
+      out[4] = riffSize & 0xff;
+      out[5] = (riffSize >> 8) & 0xff;
+      out[6] = (riffSize >> 16) & 0xff;
+      out[7] = (riffSize >> 24) & 0xff;
+      out.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+      let offset = 12;
+      for (const c of chunks) {
+        for (let i = 0; i < 4; i++) out[offset + i] = c.id.charCodeAt(i);
+        const len = c.payload.length;
+        out[offset + 4] = len & 0xff;
+        out[offset + 5] = (len >> 8) & 0xff;
+        out[offset + 6] = (len >> 16) & 0xff;
+        out[offset + 7] = (len >> 24) & 0xff;
+        out.set(c.payload, offset + 8);
+        offset += 8 + len + (len & 1);
+      }
+      return out;
+    };
+
+    const cleanVp8 = buildWebP([{ id: 'VP8 ', payload: [1, 2, 3, 4] }]);
+    const cleanVp8l = buildWebP([{ id: 'VP8L', payload: [0x2f, 1, 2, 3] }]);
+    const cleanVp8x = buildWebP([
+      { id: 'VP8X', payload: [0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, // apenas alpha (0x10), sem EXIF/XMP
+      { id: 'VP8 ', payload: [1, 2, 3, 4] },
+    ]);
+    const withExifChunk = buildWebP([
+      { id: 'VP8 ', payload: [1, 2, 3] }, // tamanho ímpar testa padding RIFF
+      { id: 'EXIF', payload: [0x45, 0x78, 0x69, 0x66] },
+    ]);
+    const withXmpChunk = buildWebP([
+      { id: 'VP8 ', payload: [1, 2, 3, 4] },
+      { id: 'XMP ', payload: [0x3c, 0x78, 0x3e] },
+    ]);
+    const withVp8xExifFlag = buildWebP([
+      { id: 'VP8X', payload: [0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    ]);
+    const withVp8xXmpFlag = buildWebP([
+      { id: 'VP8X', payload: [0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    ]);
+
+    assert(!hasDisallowedWebPMetadataChunks(cleanVp8), 'VP8 limpo deve ser aceite');
+    assert(!hasDisallowedWebPMetadataChunks(cleanVp8l), 'VP8L limpo deve ser aceite');
+    assert(!hasDisallowedWebPMetadataChunks(cleanVp8x), 'VP8X sem flags EXIF/XMP deve ser aceite');
+    assert(hasDisallowedWebPMetadataChunks(withExifChunk), 'Chunk EXIF (mesmo após padding ímpar) deve ser rejeitado');
+    assert(hasDisallowedWebPMetadataChunks(withXmpChunk), 'Chunk XMP deve ser rejeitado');
+    assert(hasDisallowedWebPMetadataChunks(withVp8xExifFlag), 'Flag VP8X EXIF (0x08) deve ser rejeitada');
+    assert(hasDisallowedWebPMetadataChunks(withVp8xXmpFlag), 'Flag VP8X XMP (0x04) deve ser rejeitada');
+
+    const sqlM1 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261231_media_privacy_m1.sql'),
+      'utf8'
+    );
+    const edgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/functions/dating-photo/index.ts'),
+      'utf8'
+    );
+    const identitySrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/identity.ts'),
+      'utf8'
+    );
+
+    assert(
+      sqlM1.includes('CREATE TABLE IF NOT EXISTS public.storage_cleanup_queue') &&
+        sqlM1.includes('ALTER TABLE public.storage_cleanup_queue ENABLE ROW LEVEL SECURITY') &&
+        sqlM1.includes('idx_relay_objects_sender'),
+      'Migration M1 deve criar storage_cleanup_queue com RLS estrito e índice sender_uid em relay_objects'
+    );
+    assert(
+      edgeSrc.includes('hasDisallowedWebPMetadata') &&
+        edgeSrc.includes('PHOTO_METADATA_NOT_ALLOWED') &&
+        !edgeSrc.includes('v_${Date.now().toString(36)}_') &&
+        edgeSrc.includes('removeStoragePathsWithRetryQueue') &&
+        edgeSrc.includes('processStorageCleanupQueue') &&
+        edgeSrc.includes("action === 'relay-purge-user'") &&
+        edgeSrc.includes("action === 'photo-stale'"),
+      'Edge Function deve validar EXIF/XMP, usar versionId opaco sem timestamp, enfileirar falhas de remove() e expor relay-purge-user/photo-stale'
+    );
+
+    const healthRespIdx = edgeSrc.indexOf("state: quotaFull ? 'quota_exceeded' : 'available'");
+    const healthRespBlock = edgeSrc.slice(healthRespIdx, healthRespIdx + 260);
+    assert(
+      healthRespIdx >= 0 && !healthRespBlock.includes('assetCount') && !healthRespBlock.includes('usedBytes'),
+      'GET público de saúde não deve expor assetCount nem usedBytes globais sem autenticação'
+    );
+
+    // Validação das chamadas cliente DELETE ?action=photo-stale e ?action=relay-purge-user
+    const calls: Array<{ url: string; method: string; auth?: string }> = [];
+    const mockFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers || {}) as Record<string, string>;
+      calls.push({ url: String(url), method: String(init?.method || 'GET'), auth: headers.Authorization });
+      return { ok: true, status: 200, text: async () => '{"ok":true}' } as Response;
+    }) as typeof fetch;
+
+    await deleteDatingPhotoFromStorage(
+      'uid_m1_1',
+      null,
+      'tok_m1',
+      'https://demo.supabase.co/functions/v1/dating-photo',
+      mockFetch,
+      { photoPath: 'datingPhotos/uid_m1_1/v_deadbeef12345678.webp', staleOnly: true }
+    );
+    await purgeUserRelayObjects(
+      'uid_m1_1',
+      'tok_m1',
+      'https://demo.supabase.co/functions/v1/dating-photo',
+      mockFetch
+    );
+
+    assert(
+      calls.length === 2 &&
+        calls[0].method === 'DELETE' &&
+        calls[0].url.includes('action=photo-stale') &&
+        calls[0].url.includes('photoPath=') &&
+        calls[0].auth === 'Bearer tok_m1',
+      'deleteDatingPhotoFromStorage com staleOnly deve enviar DELETE ?action=photo-stale&photoPath=... com Bearer'
+    );
+    assert(
+      calls[1].method === 'DELETE' &&
+        calls[1].url.includes('action=relay-purge-user') &&
+        calls[1].url.includes('uid=uid_m1_1') &&
+        calls[1].auth === 'Bearer tok_m1',
+      'purgeUserRelayObjects deve enviar DELETE ?action=relay-purge-user&uid=... com Bearer'
+    );
+
+    const fnStart = identitySrc.indexOf('export async function deleteOwnAccountCompletely');
+    const delBlock = identitySrc.slice(fnStart);
+    const idxPurgeRelay = delBlock.indexOf('await purgeUserRelayObjects(uid, preDeletePhotoToken)');
+    const idxUserDel = delBlock.indexOf('await user.delete()');
+    assert(
+      idxPurgeRelay !== -1 && idxUserDel !== -1 && idxPurgeRelay < idxUserDel,
+      'Hard Delete deve chamar purgeUserRelayObjects estritamente antes de user.delete()'
+    );
   });
 
   console.log(`\x1b[32m✔ Talk2TM Media Engine Phase 1 & 2: ${passed}/${total} cenários aprovados.\x1b[0m`);
